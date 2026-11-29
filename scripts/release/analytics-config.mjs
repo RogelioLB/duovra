@@ -137,7 +137,7 @@ export function splitProblems(panel, ingest) {
   if (panel?.assets?.run_worker_first !== true || panel?.assets?.directory !== './dashboard/dist') p.push('panel: assets desde ./dashboard/dist con run_worker_first');
   if (ingest?.assets) p.push('ingestión: sin assets (no sirve el panel)');
   if (pv.AUTH_MODE === 'google') {
-    if (!/^[0-9]{6,32}-[a-z0-9]{8,64}.apps.googleusercontent.com$/.test(pv.GOOGLE_CLIENT_ID ?? '')) p.push('panel: GOOGLE_CLIENT_ID debe ser el ID de cliente OAuth web de Google');
+    if (!/^[0-9]{6,32}-[a-z0-9]{8,64}\.apps\.googleusercontent\.com$/.test(pv.GOOGLE_CLIENT_ID ?? '')) p.push('panel: GOOGLE_CLIENT_ID debe ser el ID de cliente OAuth web de Google');
     if ('ACCESS_ISSUER' in pv || 'ACCESS_AUDIENCE' in pv) p.push('panel: en modo Google no se mezcla la configuración de Access');
   } else {
     if (pv.AUTH_MODE !== undefined && pv.AUTH_MODE !== 'access') p.push('panel: AUTH_MODE debe ser access o google');

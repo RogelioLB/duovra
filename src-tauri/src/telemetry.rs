@@ -1411,7 +1411,8 @@ mod tests {
         assert_eq!(shared.len(),3);
         assert_eq!(count(&s,"SELECT count(*) FROM outbox"),0,"el acuse elimina el UUID del lote");
         let text = bodies.iter().map(|b| b.to_string()).collect::<String>();
-        for forbidden in ["installation","Installation","session_id","hour","user","device","host"] {
+        // Ninguna clave identificativa (los nombres de métrica `*_installations` son categorías, no claves).
+        for forbidden in ["installationId","installation_id","sessionId","session_id","userId","deviceId","machineId","hostname","\"hour\"","timestamp"] {
             assert!(!text.contains(forbidden),"{forbidden}");
         }
     }

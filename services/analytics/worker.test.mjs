@@ -287,7 +287,7 @@ test("HTTP: stats y todos los assets requieren JWT válido, sin identificadores 
   for (let i = 0; i < 3; i++) { await ingest(db, base(), NOW); await ingest(db, base("optional"), NOW); }
   let served = 0, githubCalls = 0;
   const worker = createWorker({ clock: () => NOW, fetcher: async url => {
-    if (url.startsWith(ISSUER)) return certs();
+    if (new URL(url).origin === ISSUER) return certs();
     githubCalls++;
     assert.match(url, /^https:\/\/api\.github\.com\/repos\/yagues1\/duovra\/releases\?/);
     return Response.json([{ draft: false, assets: [{ id: 1, download_count: 7 }] }]);
@@ -361,7 +361,7 @@ test("Roles separados en workers.dev: ingestión pública aislada y panel privad
   const { db } = dbFixture(t);
   let served = 0;
   const worker = createWorker({ clock: () => NOW, fetcher: async url => {
-    if (url.startsWith(ISSUER)) return certs();
+    if (new URL(url).origin === ISSUER) return certs();
     return Response.json([]);
   } });
   const INGEST = "https://duovra-analytics-ingest.duovra.workers.dev", PANEL = "https://duovra-analytics.duovra.workers.dev";

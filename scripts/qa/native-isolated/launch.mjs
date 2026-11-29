@@ -168,7 +168,7 @@ try {
       const blocked=await page.evaluate(async nonce=>{
         const url='https://duovra-qa.invalid/'+nonce;
         const violation=new Promise(resolve=>{
-          const fn=e=>{if(e.effectiveDirective==='connect-src'&&e.blockedURI.startsWith('https://duovra-qa.invalid')){document.removeEventListener('securitypolicyviolation',fn);resolve(true);}};
+          const fn=e=>{if(e.effectiveDirective==='connect-src'&&new URL(e.blockedURI).origin==='https://duovra-qa.invalid'){document.removeEventListener('securitypolicyviolation',fn);resolve(true);}};
           document.addEventListener('securitypolicyviolation',fn);
           setTimeout(()=>{document.removeEventListener('securitypolicyviolation',fn);resolve(false);},2000);
         });

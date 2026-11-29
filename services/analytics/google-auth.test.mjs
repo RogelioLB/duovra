@@ -76,7 +76,7 @@ test("Google: flujo completo, sesión firmada y acceso a recursos; sin sesión, 
   let nonce;
   const { fetcher } = provider(async () => idToken({ nonce }));
   const worker = createWorker({ clock: () => NOW, fetcher: async (url, init) => {
-    if (url.startsWith("https://accounts.google.com")) throw new Error("no browser");
+    if (new URL(url).origin === "https://accounts.google.com") throw new Error("no browser");
     return fetcher(url, init);
   } });
   // Sin sesión: la navegación lleva al inicio de sesión; recursos y API, 403.

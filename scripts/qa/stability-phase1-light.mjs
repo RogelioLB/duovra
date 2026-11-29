@@ -87,7 +87,7 @@ test('Live Preview: saneamiento real parse5 y serialización final sin valores d
  const sanitized=sanitizeElementInfo(info),ref={id:'x',space:'s',kind:'element',info,capture:null};
  const final=contextText([ref],{label:'fixture',root:undefined});
  for(const text of [JSON.stringify(sanitized),final]){
-   assert(!text.includes('FIXTURE_'),text);assert(text.includes('Texto visible'));assert(text.includes('https://example.test/next'));assert(text.includes('rgb(1, 2, 3)'));
+   assert(!text.includes('FIXTURE_'),text);assert(text.includes('Texto visible'));assert(/https:\/\/example\.test\/next(?![\w.-])/.test(text));assert(text.includes('rgb(1, 2, 3)'));
  }
  assert.deepEqual(sanitizeElementInfo(sanitized),sanitized);assert.deepEqual(refAttachments([ref]),[]);
  assert(info.html.includes('FIXTURE_TEXTAREA'));
