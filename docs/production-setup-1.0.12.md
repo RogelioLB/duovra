@@ -1,6 +1,8 @@
 # Duovra 1.0.12 — Puesta en producción (guía para el responsable)
 
-> **Estado 29/11/2026 (tarde):** bloques 1 y 2 **ejecutados** con autorización expresa, con una arquitectura distinta de la descrita en 2.1-2.6: sin dominio propio ni Zero Trust (ver «Ejecución del 29/11/2026» al final). Pendiente del responsable: bloque 4 y la apertura de la recepción (2.7).
+> **Estado 29/11/2026 (tarde, arquitectura v2):** Analytics pasa a «anonimización desde el origen» (ver [telemetry-analytics.md](telemetry-analytics.md)). La D1 de producción estaba vacía; se aplicó `0002_anonymous_aggregates.sql` y se desplegaron los dos Workers v2 con la recepción cerrada. La build firmada **ya no falla** sin requisitos jurídicos: queda **inerte** (sin endpoint) hasta que `services/analytics/legal-basis.json` los declare cumplidos. Ver «Activación de Analytics v2» al final.
+>
+> **Estado anterior (29/11/2026, tarde):** bloques 1 y 2 **ejecutados** con autorización expresa, con una arquitectura distinta de la descrita en 2.1-2.6: sin dominio propio ni Zero Trust (ver «Ejecución del 29/11/2026» al final). Pendiente del responsable: bloque 4 y la apertura de la recepción (2.7).
 
 Preparada el 29/11/2026. **Nada de esto se ha ejecutado.** Cada bloque requiere tu autorización y lo ejecutas tú (o lo autorizas expresamente). Orden obligatorio: 0 → 1 → 2 → 3 → 4 → 5. Analytics forma parte del alcance obligatorio de 1.0.12: sin el bloque 2 terminado no se puede firmar la release (la build firmada falla a propósito sin endpoint de producción).
 
@@ -133,3 +135,17 @@ Siguen el plan ([release-1.0.12-plan.md](release-1.0.12-plan.md), fases D y E): 
 - Abrir la recepción (solo con el bloque 4 resuelto): en `services/analytics/wrangler.ingest.jsonc`, `INGEST_ENABLED: "true"`, y después `npx wrangler@4 deploy --config services/analytics/wrangler.ingest.jsonc`. Para cerrarla, lo mismo con `"false"`.
 - Cerrar todas las sesiones del panel: `npx wrangler@4 secret put SESSION_SECRET --config services/analytics/wrangler.jsonc` con un valor aleatorio nuevo.
 - Recomendado: `npx wrangler@4 secret put GITHUB_TOKEN --config services/analytics/wrangler.jsonc` con un token de GitHub de **solo lectura de repositorios públicos**. Las IP de salida de Cloudflare comparten el cupo anónimo de GitHub y a veces lo agotan; la métrica aparece entonces como «No disponible».
+
+## Activación de Analytics v2 (pendiente de decisiones del responsable)
+
+Ejecutado el 29/11/2026 con autorización: comprobación de la D1 vacía (0/0/0), `wrangler d1 migrations apply ANALYTICS --remote` (0002), `wrangler deploy` de `duovra-analytics-ingest` (`INGEST_ENABLED=false`) y `duovra-analytics`. Comprobado: ingestión 503, panel 302/403 sin sesión, ingestión en el panel 404, tablas v1 eliminadas.
+
+Para activar la recopilación, en este orden y con autorización expresa:
+
+1. **Identidad del responsable** (decisión pendiente, ver telemetry-analytics.md §3.5): persona física con correo específico, o entidad. Completar `docs/privacy.md` (sin `[PENDIENTE]`) y publicarla en `main` y, en su caso, en la web.
+2. **DPA de Cloudflare**: aceptarlo en el panel de la cuenta si no consta aceptado y anotar la base de las transferencias.
+3. **Acreditación** (opcional): para cada métrica candidata que deba ser automática, cambiar `category` a `automatic`, `accredited: true` y `evidence` con la referencia del análisis jurídico; si no, quedan como opcionales.
+4. Marcar en `legal-basis.json` → `requirements` los cuatro valores a `true` solo cuando sean ciertos. `node --test scripts/release/telemetry-regime.test.mjs` y la comprobación de `release.yml` muestran el estado.
+5. `INGEST_ENABLED=true` en `services/analytics/wrangler.ingest.jsonc` y `wrangler deploy --config services/analytics/wrangler.ingest.jsonc`.
+6. Build firmada (incrusta el endpoint y la lista automática) y validación en Windows Sandbox: sin decisión, 0 peticiones; tras elegir, lotes `schema 2` sin identificadores; tras rechazar u oponerse, 0 peticiones y cola local vacía.
+

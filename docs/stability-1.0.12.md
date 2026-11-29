@@ -883,3 +883,15 @@ No hubo correcciones de código: no se repitieron Vitest (344/344), TypeScript, 
 **DUO-AUD-0060: validada en producción.** `duovra-bug-reports` versión `97f86d14-eb77-47c9-8bcb-f29172faa17c` subida sin tráfico, probada en su URL de versión (GET 405, `POST {}` 400, `text/plain` 415) y promovida al 100 %. En producción: mismas respuestas; reporte sintético identificable `[QA sintetico] DUO-AUD-0060…` → 201 con incidencia #7; reenvío del mismo UUID → 200 con #7; fila en D1 con `issue_number=7`; incidencia cerrada como «not planned». Mismo contrato y ruta que 1.0.10/1.0.11. La rama del fallo de borrado no se provoca en producción (acreditada en local). Rollback `aa52f627…` verificado como versión anterior y no necesario. Estado de la auditoría: **87/87 corregidas y validadas**.
 
 **Analytics: infraestructura desplegada con la recepción cerrada.** Detalle en [telemetry-analytics.md](telemetry-analytics.md#despliegue-de-producción-29112026). Validación: Node 45/45 (Worker 13, Google 5, modelo 12, config 6, endpoints 3, régimen 6), smoke del panel en Edge 1/1, recepción sintética en un entorno QA aislado en Cloudflare 16/16 y agregación sobre esos datos 9/9 (`output/qa/analytics-deploy-1012/`); el entorno QA se borró. No se recompiló Rust: el cliente no cambia (el endpoint se incrusta en la build firmada).
+
+## Analytics v2 — anonimización desde el origen (29/11/2026, tarde, Claude Code)
+
+Decisión del responsable que sustituye la aceptación obligatoria. Detalle técnico y jurídico en [telemetry-analytics.md](telemetry-analytics.md); política en borrador v2 en [privacy.md](privacy.md). Las 87/87 incidencias de Stability & Quality y sus evidencias no cambian.
+
+- Cliente sin identificadores (instalación, usuario, sesión, equipo); agregados diarios con histogramas; solo días cerrados; instalaciones activas por contribución local limitada (1/día, 1/mes); lotes `automatic`/`optional` separados; UUID aleatorio por lote solo para deduplicar (≤ 8 días en el equipo, 10 en el servidor); migración de perfiles v1 que conserva rechazos.
+- Worker/D1: contrato v2 que rechaza v1 y campos identificativos; totales sumados al recibir; recibos de 10 días; umbral de publicación de 3; sin consulta horaria. Producción migrada (D1 vacía comprobada antes) y desplegada con la recepción cerrada.
+- Aviso: dos opciones del mismo tamaño y estilo; sin «Continuar» como consentimiento; Escape solo oculta en la sesión; el rechazo no se repite.
+- Publicación: la build firmada solo incrusta el endpoint con los cuatro requisitos generales cumplidos; hoy queda inerte.
+- Validación: Node 45/45, smoke del panel en Edge, Vitest 346/346, tsc 0, QA visual 258/258 (`output/qa/telemetry-notice/2026-11-29T15-21-02/`), Rust en GitHub Actions (ver PR #24).
+- Seguridad: corregidas 6 alertas de CodeQL (expresión de hostnames sin escapar en `analytics-config.mjs` y comparaciones de URL por subcadena en pruebas y QA).
+

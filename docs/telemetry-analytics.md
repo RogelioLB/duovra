@@ -1,16 +1,204 @@
 # Duovra Telemetry & Analytics — 1.0.12
 
+**Estado (29/11/2026, tarde): arquitectura v2 «anonimización desde el origen», implementada, desplegada con la recepción cerrada y con la recopilación bloqueada por requisitos jurídicos pendientes.** Sustituye a la aceptación obligatoria decidida esa misma mañana y al diseño v1 con identificador de instalación (conservado al final como histórico). La build firmada de 1.0.12 solo incrusta el endpoint de Analytics cuando `services/analytics/legal-basis.json` declara cumplidos todos los requisitos generales; hoy no lo están, de modo que **una 1.0.12 firmada hoy se publicaría con Analytics inerte** (sin aviso, sin base local, sin envíos). Este documento es una revisión técnica documental, **no una certificación jurídica**.
+
+## 1. Decisión del responsable (29/11/2026, tarde)
+
+- Conservar las 15 métricas y obtener automáticamente todas las que puedan recopilarse legítimamente sin consentimiento.
+- Eliminar el seguimiento individual y los identificadores persistentes; agregar en el equipo.
+- Sustituye expresamente el requisito anterior de aceptación obligatoria (que se retira: ya no existe un aviso sin opción de rechazo).
+- Evitar, si es jurídicamente posible, publicar nombre, apellidos, domicilio y correo personales del desarrollador.
+- No retrasar innecesariamente 1.0.12; no activar estadísticas reales ni publicar una política incompleta o engañosa.
+
+## 2. Arquitectura v2
+
+### 2.1 Cliente (`src-tauri/src/telemetry.rs`)
+
+- **Sin identificadores.** No existe identificador de instalación, usuario, sesión ni equipo; no se usan hashes persistentes, identificadores rotatorios, IP ni huellas. Las columnas heredadas del formato v1 (`installation_id`, `id_day`, `session_*`) quedan siempre a NULL.
+- **Agregación local diaria.** Contadores y categorías cerradas por **día UTC** (sin hora ni marcas de tiempo). Las medidas (duración de sesión, arranque, RAM, CPU) solo existen como **histogramas de 9 intervalos**; no se envían valores exactos ni sumas.
+- **Solo días cerrados.** El día UTC en curso no sale del equipo hasta que termina (`SEND_LAG_DAYS = 1`). Consecuencia: un dispositivo envía como máximo un lote por categoría y día, y los datos de hoy aparecen en el panel a partir de mañana.
+- **Contribución local limitada por periodo** para instalaciones activas: cada perfil aporta como máximo `active_installations/day = 1` por día UTC y `active_installations/month = 1` por mes natural (el primer día activo del mes), y `new_installations = 1` una sola vez. La memoria de lo ya aportado (`activity`: último día, último mes, ya contada) **nunca sale del equipo** y se conserva aunque se retire la participación, para no contar dos veces el mismo perfil; no contiene identificadores.
+- **Separación técnica de categorías.** Cada lote es `automatic` u `optional` y solo contiene métricas de su categoría; hay un lote pendiente por categoría; oponerse borra solo lo automático y retirar el consentimiento solo lo opcional.
+- **Transporte.** HTTPS obligatorio, cola SQLite limitada (32 MiB, 82 días), funcionamiento sin conexión, envíos agrupados (≤ 100 filas), reintentos con backoff de hasta 2 h, cierre con un intento acotado. El lote pendiente es inmutable y se reenvía con su mismo `batchId` (UUID v4 aleatorio) para que el servidor lo deduplique; tras el acuse (HTTP 202) se borra. Un lote sin acuse se reintenta como máximo **8 días** y después se descarta sin enviar (pérdida de datos aceptada frente al riesgo de duplicarlo cuando el servidor ya no recuerde su UUID).
+- **Migración de perfiles v1** (`PRAGMA user_version` 2): se eliminan la cola y el lote pendiente v1 (con identificador y horas) sin enviarlos; los identificadores se borran; un **rechazo previo se conserva** (y, si aparece el régimen automático, se trata como oposición); una aceptación previa **no se reutiliza**, porque las condiciones cambian materialmente, y se vuelve a preguntar una vez. `NOTICE_REVISION` pasa a 2.
+
+Contrato del lote (`schema: 2`): `{ schema, batchId, version, scope, events[] }`; cada fila `{ day, metric, key, value }` (contadores) o `{ day, metric, key, counts[9] }` (medidas). Nada más.
+
+### 2.2 Recepción, D1 y panel (`services/analytics`)
+
+- `contract.mjs` rechaza el formato v1 y cualquier campo identificativo (`installationId`, `userId`, `sessionId`, `deviceId`, `machineId`, `hostname`, `ip`, `email`, `hour`, `timestamp`, `samples`), métricas opcionales en lotes `automatic`, horas, días fuera de la ventana y duplicados.
+- `migrations/0002_anonymous_aggregates.sql` elimina el esquema v1 y crea:
+  - `analytics_totals(day, version, scope, metric, category, value, reports, c0..c8)`: cada lote se **suma al recibirlo** a la fila de su día; no se conservan filas por lote, así que no se puede reconstruir qué aportó cada envío. `reports` cuenta cuántos lotes contribuyeron.
+  - `analytics_receipts(batch_id, payload_hash, received_day, receipt_nonce)`: solo para deduplicar reintentos; **10 días** de conservación; no guarda contenido ni datos del emisor.
+- Presupuesto global diario (5.000 filas, 1.000 lotes), limitadores, transacción única y defensa en profundidad (`ingest` revalida el contrato).
+- `readStats`: **umbral mínimo de publicación** de 3 lotes contribuyentes (configurable solo al alza, 3-20): por debajo, la cifra se devuelve como `suppressed`. Las versiones con menos de 3 aportaciones no se ofrecen como filtro. Sin consulta horaria.
+- Panel: mismo diseño. Se retira el filtro «Últimas 24 horas», las medias de medidas se presentan como **aproximadas** (punto medio de cada intervalo; el último, abierto, por su límite inferior) y la tarjeta de instalaciones activas pasa a «Instalaciones activas (media diaria)», con el mes natural cuando el periodo lo cubre desde su primer día.
+
+### 2.3 Publicación (`scripts/release/telemetry-regime.mjs`)
+
+`legal-basis.json` (esquema 2) declara por métrica `external`, `automatic`, `automatic_candidate` u `optional`, y cuatro requisitos generales: `controllerIdentified`, `processorAgreement`, `privacyPolicyPublished`, `collectionAuthorized` (además, `docs/privacy.md` sin `[PENDIENTE]`).
+
+| Situación | Build firmada |
+| --- | --- |
+| Falta algún requisito general (estado actual) | Sin endpoint de Analytics: inerte. Sin aviso, sin base local, sin envíos. La release puede firmarse. |
+| Requisitos cumplidos, ninguna métrica acreditada como automática | Endpoint incrustado; las 14 métricas del cliente, solo con consentimiento. |
+| Requisitos cumplidos y métricas `automatic` acreditadas con evidencia | Esas métricas, automáticas tras el aviso informativo; el resto, opcionales. |
+| Manifiesto incoherente, métrica no elegible marcada como automática, automática sin acreditar o con requisitos pendientes | La build firmada falla. |
+
+Esto no elimina bloqueos jurídicos: los convierte en un estado seguro (inerte) en lugar de un fallo de compilación, y sigue impidiendo cualquier activación no acreditada.
+
+## 3. Análisis jurídico
+
+### 3.1 Fuentes consultadas el 29/11/2026
+
+- **LSSI** (BOE-A-2002-13758, texto consolidado; leído hoy): art. 2-4 (ámbito), art. 10.1 (información general: nombre o denominación social, residencia o domicilio, correo electrónico, NIF…), art. 22.2 (dirigido a «los prestadores de servicios»; consentimiento informado salvo almacenamiento o acceso técnico «al solo fin de efectuar la transmisión de una comunicación» o estrictamente necesario para un servicio «expresamente solicitado por el destinatario»), Anexo a) (servicios no remunerados «en la medida en que constituyan una actividad económica»).
+- **CEPD, Directrices 2/2023 sobre el alcance técnico del art. 5.3 de la Directiva ePrivacy, v2.0 (7/10/2024)** (PDF oficial leído hoy): ap. 12 (la «información» incluye datos personales y no personales), ap. 32-33 (distribuir software que llama proactivamente a una API con información del equipo entra «claramente» en el art. 5.3), ap. 42 (identificadores de enrutamiento como la IP), ap. 44 (el uso local no es acceso mientras la información, «o cualquier derivación», no salga del equipo).
+- **AEPD, «Uso de cookies para herramientas de medición de audiencia» (v. enero de 2024)** (PDF oficial leído hoy): exención del art. 22.2 LSSI solo para medición «estrictamente limitada» a la audiencia «del sitio o de la aplicación», en nombre exclusivo del editor, para «datos estadísticos anónimos», sin cotejo ni cesión; lista cerrada de mediciones (audiencia; tiempo de carga agregado por hora; tiempo dedicado, acciones de los usuarios —clics, selecciones— y otras agregadas diariamente); «cualquier otro tratamiento» requiere consentimiento; garantías: informar (p. ej. en la política), vida útil de 13 meses sin prórroga, conservación máxima de 25 meses, revisión periódica y, con proveedor, contrato del art. 28 RGPD que prohíba reutilizar los datos.
+- **CEPD, Directrices 01/2025 sobre seudonimización**: consulta pública cerrada (17/1-14/3/2025); no he localizado una versión final adoptada. El CEPD no ha publicado unas directrices finales de anonimización; la referencia sigue siendo el Dictamen 05/2014 del GT29 (WP216), que no he vuelto a leer hoy.
+- **RGPD** (Reglamento (UE) 2016/679): EUR-Lex no respondió hoy; se citan cdo. 26, 30 y art. 2.2.c, 4.1, 4.2, 4.5, 6, 7, 11 y 13 según el texto oficial (DOUE L 119) ya consultado el 28-29/11 para la versión anterior de este documento.
+- **Cloudflare** (leído hoy): cabeceras `CF-Connecting-IP`/`X-Forwarded-For`; `request.cf` (país, ciudad, ASN… disponibles para el Worker); Workers Logs (Free: 3 días si se activan; en el despliegue están desactivados); `wrangler tail` (en directo, no almacena); métricas agregadas por Worker (hasta 3 meses; no consta si dependen de la observabilidad); limitador nativo (clave elegida por el desarrollador, local por ubicación, aproximado, periodos de 10 o 60 s; no consta dónde ni cuánto se guardan los contadores); D1 Time Travel 7 días en Free; DPA de clientes v6.4 (aplica cuando Cloudflare actúa como encargado; forma parte del acuerdo self-serve y se describe como efectivo al firmarse o aceptarse —**no consta de forma literal su incorporación automática a una cuenta Free**—; SCC y DPF); política de privacidad (Cloudflare es responsable de los «Network Data» que observa para operar y proteger su red; no publica un plazo fijo de conservación de esos registros).
+
+### 3.2 Distinciones
+
+| Concepto | Aplicación en Duovra v2 |
+| --- | --- |
+| **Dato personal** (art. 4.1, cdo. 30) | La **dirección IP** de cada envío (y los metadatos de red asociados) mientras se transporta y se procesa en Cloudflare. Es dato personal del usuario para quien dispone de medios razonables de identificarlo (cdo. 26; jurisprudencia Breyer). |
+| **Seudonimizado** (art. 4.5) | El formato v1 (UUID de instalación). **Eliminado** en v2. |
+| **Anónimo** (cdo. 26) | Objetivo para los **totales diarios** almacenados: sin identificadores, fundidos con los de otros lotes, sin horas y con publicación limitada por umbral. No se afirma anonimato absoluto: con muy pocos usuarios, un total diario puede corresponder a una sola persona, aunque nadie pueda vincularlo con ella sin información adicional; el umbral de 3 lo reduce en el panel, no en la base. |
+| **Agregado** | Los totales del panel. Agregado no implica anónimo por sí solo. |
+| **IP en el transporte** | Inevitable para entregar la petición. La ven Cloudflare (como encargado del Worker y como responsable de sus Network Data) y el Worker (`CF-Connecting-IP`), que la usa solo como clave efímera del limitador. No se guarda en D1 ni se registra (observabilidad desactivada), no se combina con el contenido y no genera estadísticas. **Es un tratamiento de datos personales**, aunque sea breve. |
+| **Acceso al equipo** (art. 5.3 ePrivacy / 22.2 LSSI) | Existe en todas las métricas del cliente: la aplicación genera información derivada del equipo y la envía a un servidor (CEPD 2/2023, ap. 33 y 44). Se aplica aunque la información no sea dato personal (ap. 12). **Anonimizar no lo evita.** |
+| **Exenciones de consentimiento** | Art. 22.2 LSSI: transmisión de una comunicación o estrictamente necesario para un servicio solicitado. La AEPD encuadra en la segunda la medición de audiencia que cumple sus condiciones. Ni el interés legítimo ni el carácter agregado o anónimo crean una exención distinta. |
+| **Identificación del responsable** | Art. 13.1.a RGPD (si hay tratamiento de datos personales) y art. 10 LSSI (si Duovra es un prestador de servicios de la sociedad de la información). Ver 3.5. |
+
+### 3.3 Base jurídica y consentimiento por métrica
+
+- **Métricas candidatas al régimen automático** (aperturas, instalaciones nuevas, instalaciones activas, mensajes, duración de sesiones, tiempo de arranque, familias de modelos, funciones): encajan en la lista de la AEPD (audiencia, tiempo dedicado, acciones/selecciones, tiempo de carga). El acceso al equipo podría quedar exento del art. 22.2 LSSI **si se acreditan todas las condiciones**: aplicación por analogía a una aplicación de escritorio (la guía cita sitios web y aplicaciones móviles), información previa al usuario con identificación del responsable, contrato del art. 28 con Cloudflare con prohibición de reutilización, revisión periódica. Para el tratamiento de la IP en el transporte, la base del RGPD sería el interés legítimo (art. 6.1.f) con su ponderación documentada; el interés legítimo **no** sustituye por sí solo al art. 22.2. Mientras no se acredite, solo pueden recopilarse con consentimiento.
+- **Métricas opcionales** (idioma, RAM, CPU, cierres inesperados, códigos de errores internos, operaciones fallidas): no figuran en la lista de la AEPD → consentimiento (art. 22.2 LSSI; art. 6.1.a RGPD para la IP del envío). El consentimiento debe ser libre: rechazar no limita ninguna función, con aceptación y rechazo equivalentes (art. 4.11 y 7.4 RGPD).
+- **Descargas de GitHub**: fuente externa agregada; no accede a equipos ni trata datos personales.
+- **Aviso informativo**: cumple el deber de información; **no es base jurídica ni consentimiento** y no se registra como tal.
+
+### 3.4 ¿Está Duovra sujeta a la LSSI?
+
+- El art. 22.2 se dirige a los **prestadores de servicios de la sociedad de la información**. Según el Anexo a), lo son también los servicios no remunerados por sus destinatarios **en la medida en que constituyan una actividad económica** para el prestador.
+- Actividad efectiva observada: aplicación gratuita y de código abierto, sin publicidad, sin venta ni suscripción, distribuida en GitHub, con web en Vercel y una **sección de apoyo económico voluntario** en la web (publicada en 1.0.10). No he encontrado ingresos u otra contraprestación.
+- Conclusión prudente: **no puede descartarse con seguridad** que la LSSI sea aplicable. Las donaciones y la vocación de difundir un producto podrían interpretarse como actividad económica; no conozco un criterio oficial que lo resuelva para este supuesto, y no invento una excepción. Además, la obligación del art. 5.3 de la Directiva ePrivacy, que el art. 22.2 LSSI transpone, protege el equipo del usuario con independencia del carácter del proyecto. **Por eso la arquitectura se diseña como si el art. 22.2 fuera aplicable**: ninguna métrica se recopila sin consentimiento salvo las acreditadas bajo la exención de la AEPD.
+- Si la LSSI es aplicable, el art. 10.1 exige poner a disposición, entre otros, **nombre o denominación social, residencia o domicilio y correo electrónico**. Esta obligación no depende de Analytics, sino de la condición de prestador (web, servicio de reportes, Analytics).
+
+### 3.5 Privacidad del desarrollador: ¿puede evitarse publicar su identidad?
+
+1. **Tratamiento personal residual inevitable.** Cualquier servicio en red operado por el desarrollador recibe la IP de quien lo usa. En Analytics v2 la IP solo se usa unos segundos como clave del limitador, pero sigue siendo un tratamiento de datos personales del que el desarrollador es responsable (decide medios y fines). Lo mismo ocurre, con más intensidad, en el **servicio de reportes** (texto libre y capturas que pueden contener datos personales, publicados como incidencias de GitHub, e IP en su limitador) y en la **web** (Vercel Analytics y Speed Insights).
+2. **Art. 13.1.a RGPD.** Exige facilitar «la identidad y los datos de contacto del responsable». Para una persona física, la identidad es su nombre: **un alias o la marca «Duovra» no sustituyen esa identidad**. No existe una excepción para proyectos gratuitos o personales (la excepción doméstica del art. 2.2.c no cubre la distribución pública de software y servicios), y el art. 11 RGPD reduce obligaciones de identificar a los interesados, no las de información del responsable.
+3. **Qué sí puede evitarse:**
+   - **Correo personal:** basta un **correo específico de contacto y privacidad** (p. ej. un buzón dedicado a Duovra) que se atienda de verdad.
+   - **Domicilio particular:** el art. 13 RGPD pide «datos de contacto», no una dirección postal; un correo dedicado es suficiente para el RGPD. La dirección solo sería exigible por el **art. 10 LSSI**, y solo si Duovra es prestador de servicios de la sociedad de la información (incertidumbre del apartado 3.4). En ese caso, el texto admite «residencia o domicilio o, en su defecto, la dirección de uno de sus establecimientos permanentes en España»; no he verificado que un apartado de correos o un domicilio de notificaciones cumpla ese requisito y no lo afirmo.
+   - **Otros datos** (teléfono, NIF): el NIF solo lo exige el art. 10.1.e LSSI si esta se aplica.
+4. **Conclusión:** con la arquitectura actual **no es jurídicamente posible** que Duovra trate datos personales (aunque sea solo la IP) sin identificar al responsable. Mientras esa identificación no exista, ninguna estadística del cliente puede activarse legítimamente, y el mismo problema afecta ya a los reportes y a la web.
+
+**Alternativas concretas (decisión del responsable, antes de publicar):**
+
+| Opción | Qué se publica | Efecto |
+| --- | --- | --- |
+| A. Identificarse como persona física con datos mínimos | Nombre y apellidos + correo específico de Duovra. Sin domicilio salvo que se concluya que la LSSI es aplicable. | Desbloquea Analytics (opcionales) y regulariza reportes y web. Es la vía más rápida. |
+| B. Constituir una persona jurídica (p. ej. una asociación o una sociedad) como responsable | Denominación, domicilio social y correo de la entidad. El nombre del desarrollador puede figurar en registros públicos de la entidad (p. ej. como representante). | Minimiza la exposición personal, pero exige trámites, tiempo y posibles costes; retrasa 1.0.12. No se ha creado ninguna entidad. |
+| C. Publicar 1.0.12 con Analytics inerte | Nada nuevo sobre Analytics. | Release sin estadísticas del cliente (solo descargas de GitHub). **No resuelve** las obligaciones ya existentes de reportes y web, que conviene regularizar o suspender. |
+| D. Suspender también los servicios con datos personales | — | Retirar el envío de reportes (o redirigirlos a incidencias que el usuario abre por sí mismo en GitHub, donde GitHub es responsable) y desactivar Vercel Analytics/Speed Insights de la web. Combinable con C para no publicar identidad. |
+
+La recomendación técnica, si el objetivo es no retrasar 1.0.12 sin publicar la identidad, es **C + D** ahora y **A o B** cuando se decida activar Analytics. Requiere confirmación del responsable y, en caso de duda, asesoramiento jurídico.
+
+### 3.6 Otras obligaciones independientes de Analytics
+
+| Servicio | Tratamiento | Obligaciones |
+| --- | --- | --- |
+| Reportes (`duovra-bug-reports`) | Texto libre, metadatos técnicos y captura opcional elegidos por el usuario; se publican como incidencias de GitHub; IP como clave del limitador; capturas en D1 | Información del art. 13 (identidad y contacto del responsable, finalidad, base —probablemente la ejecución de lo solicitado o el consentimiento al enviar—, destinatario GitHub, conservación, transferencias), aviso de que lo enviado puede ser público, contrato con Cloudflare. Hoy no existe política para este servicio. |
+| Actualizaciones | El actualizador consulta `latest.json` y descarga desde GitHub Releases; GitHub recibe la IP | Es una comunicación técnica solicitada por el usuario (art. 22.2 LSSI, servicio solicitado); conviene informar en la política. GitHub trata los datos como responsable propio. |
+| Web (Vercel) | Alojamiento, Vercel Web Analytics y Speed Insights | Política de privacidad y, si la LSSI es aplicable, aviso legal del art. 10. Las analíticas de la web requieren su propio análisis de consentimiento o exención. **La web no publica hoy una política de privacidad.** |
+| Panel privado (Google) | Inicio de sesión del propio responsable | Afecta solo a la cuenta del responsable; no hay datos de usuarios. |
+
+## 4. Las 15 métricas en v2
+
+Leyenda de régimen: **Externa** · **Candidata automática** (recopilable sin consentimiento solo tras acreditar la exención de la AEPD; hasta entonces, opcional) · **Opcional** (consentimiento).
+
+| # | Métrica (nombre v2) | Régimen | Método e información local | Transmitido | Granularidad y precisión | Riesgo de identificación | Base y consentimiento | Limitaciones |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| 1 | Descargas de GitHub | Externa | API pública de GitHub en el servidor; nada en el equipo | Nada desde el equipo | Total acumulado en el momento de la consulta | Ninguno | No aplica; sin consentimiento | Incluye descargas repetidas y de actualizaciones; sin serie histórica |
+| 2 | Aperturas | Candidata automática | +1 al hidratar la interfaz | `opens/total` por día | Recuento exacto por día UTC | Bajo | Exención AEPD (audiencia) si se acredita; si no, consentimiento | Excluye procesos auxiliares |
+| 3 | Instalaciones nuevas → **«Perfiles que aportan por primera vez»** | Candidata automática | Marca local `installed` | `new_installations/total = 1` una vez por perfil | Recuento por día | Bajo | Ídem | No es la fecha real de instalación; una reinstalación limpia vuelve a contar; un perfil que nunca participa no cuenta |
+| 4 | Instalaciones activas → **«Instalaciones activas por día» y «por mes natural»** | Candidata automática | Último día y mes aportados (local) | `active_installations/day = 1` (1 por día) y `/month = 1` (1 por mes) | Exacta por día y por mes **bajo el supuesto** de que el perfil local se conserva; el panel muestra la **media diaria** del periodo y el mes natural solo si el periodo lo cubre desde el día 1 | Bajo (un 1 por lote, sin identificador) | Ídem | No hay usuarios únicos de periodos arbitrarios (no se suman días). Borrar el perfil o reinstalar en limpio puede contar dos veces en el mismo día/mes; el lote se envía al día siguiente: un perfil que no vuelve a abrirse no aporta ese día |
+| 5 | Modelos utilizados | Candidata automática | Familia cerrada al iniciar turno | `models/<familia>` | Recuento por día | Bajo; categorías raras suprimidas por el umbral | Ídem (selecciones) | Sin alias ni modelo exacto; desconocidos → `other` |
+| 6 | Mensajes enviados | Candidata automática | +1 al iniciar turno o steering confirmado, sin texto | `messages/total` | Recuento por día | Bajo | Ídem (acciones) | Una cola aún no iniciada no cuenta |
+| 7 | Duración de sesiones | Candidata automática | Segundos monotónicos; punto de control periódico | Histograma de 9 intervalos (60 s … 8 h, abierto) | Media **aproximada** (puntos medios) y percentiles por intervalos | Bajo | Ídem (tiempo dedicado) | Incluye inactividad; se atribuye al día de inicio; pérdida máxima de un intervalo en cierres no limpios |
+| 8 | Funcionalidades utilizadas | Candidata automática | Identificadores estáticos de función | `features/<función>` | Recuento por día | Bajo; categorías raras suprimidas | Ídem (acciones) | Solo puntos instrumentados |
+| 9 | Idioma | Opcional | ES/EN al empezar y al cambiar | `language/<es|en>` | Recuento por día | Bajo | Consentimiento | Observaciones, no usuarios |
+| 10 | Tiempo de arranque | Candidata automática | Reloj monotónico del WebView | Histograma (250 ms … 32 s) | Aproximada por intervalos; diaria (la AEPD admitiría horaria) | Bajo | Ídem (tiempo de carga) | No incluye el arranque del sistema |
+| 11 | Consumo de RAM | Opcional | Working set del proceso propio y de los procesos de Duovra | Histograma por componente (32 MiB … 4 GiB) | Aproximada por intervalos | Bajo (sin datos del equipo) | Consentimiento | Sin muestras si el componente no es medible |
+| 12 | Consumo de CPU | Opcional | Tiempo de CPU del proceso propio / tiempo de pared / núcleos (el nº de núcleos no se envía) | Histograma por componente (1 % … 90 %) | Aproximada por intervalos | Bajo | Consentimiento | Aproximación agregada |
+| 13 | Cierres inesperados | Opcional | Sesión sin cierre limpio detectada en la apertura siguiente | `unexpected_closes/unclean` | Recuento por día | Bajo | Consentimiento | Incluye apagados y cierres forzados; no son crashes confirmados |
+| 14 | Códigos de errores internos | Opcional | Categoría cerrada | `errors/<categoría>` | Recuento por día | Bajo | Consentimiento | Nunca mensajes ni trazas; no exhaustivo |
+| 15 | Operaciones fallidas | Opcional | Familia cerrada | `failed_operations/<familia>` | Recuento por día | Bajo | Consentimiento | Cancelar no cuenta como fallo |
+
+**Pérdidas de precisión declaradas:** sin horas; medias de medidas estimadas por intervalos; instalaciones activas sin conteo único de periodos arbitrarios; datos del día en curso visibles al día siguiente; cifras con menos de 3 aportaciones ocultas; lotes no confirmados en 8 días descartados. Ninguna métrica queda desactivada: todas tienen una vía lícita (consentimiento) y 8 pueden pasar a automáticas cuando se acredite la exención.
+
+## 5. Riesgos residuales
+
+- **IP en el transporte y limitador** (apartado 3.2). Cloudflare puede conservar metadatos de red bajo su propia política sin plazo publicado. Mitigación: observabilidad, Logpush y Tail Workers desactivados; la IP no se escribe ni se combina con el contenido.
+- **`batchId`**: aleatorio, uno por lote, sin relación entre lotes; vive en el equipo hasta el acuse (≤ 8 días) y en `analytics_receipts` 10 días junto al hash del contenido. Quien conociera el contenido exacto de un lote podría confirmar que llegó; no permite vincular lotes entre sí ni con una persona.
+- **Correlación por contenido o por momento de llegada**: un mismo dispositivo envía como mucho un lote por categoría y día; la IP no se almacena y los totales se funden al recibirlos, de modo que la base no conserva la secuencia. Durante la recepción, Cloudflare ve IP y hora de cada petición.
+- **Pocos usuarios**: con muy poca audiencia, un total diario puede proceder de un solo perfil. El umbral de 3 lo oculta en el panel y la API; D1 sí lo conserva (sin identificadores) hasta 82 días.
+- **Manipulación**: la recepción es pública y no autentica instalaciones; cualquiera puede fabricar lotes válidos o inflar «instalaciones activas». Mitigación: limitadores por IP (10/min) y global (120/min), presupuesto diario, validación estricta y recepción cerrada por defecto. No es una prueba de autenticidad; no se usa la IP para recuperar funciones eliminadas.
+
+## 6. Cloudflare: tratamiento por capa
+
+| Capa | Qué se trata | Estado en Duovra |
+| --- | --- | --- |
+| Red y proxy (Cloudflare como responsable de sus Network Data) | IP, cabeceras, metadatos de conexión, puntuación de amenazas | Inevitable. Fuera del control del Worker. |
+| Cabeceras al Worker | `CF-Connecting-IP`, `X-Forwarded-For`, `request.cf` (país, ciudad, ASN…) | El Worker solo lee `CF-Connecting-IP` para el limitador; no lee `request.cf`. |
+| Rate limiting | Clave = IP, ventanas de 60 s, local a cada ubicación | Necesario para frenar abusos; no consta el almacenamiento de los contadores. |
+| D1 | Totales, recibos (10 días), presupuesto | Sin IP ni identificadores. Time Travel 7 días. |
+| Workers Logs / observabilidad / Logpush / Tail | — | Desactivados (`observability.enabled = false`); `wrangler tail` solo en directo y no se usa en producción. |
+| Métricas del panel de Cloudflare | Recuentos agregados por Worker (hasta 3 meses) | Agregados de Cloudflare, sin acceso a IP desde la cuenta. |
+| Errores | — | El Worker devuelve 503 sin registrar cuerpo, IP ni error SQL. |
+| DPA y transferencias | — | **Pendiente de confirmar** la aceptación del DPA v6.4 en la cuenta (no consta su incorporación automática a Free) y la base de transferencias (SCC/DPF). |
+
+Coste: 0 €/mes (Workers Free, D1 Free).
+
+## 7. Validación (29/11/2026, tarde)
+
+| Prueba | Resultado | Evidencia |
+| --- | --- | --- |
+| Contratos Node (Worker 13, Google 5, modelo del panel 12, endpoints 3, régimen 6, configuración 6) | 45/45 | `node --test …` |
+| Worker con SQL real: rechazo del formato v1 y de campos identificativos, agregación al recibir, imposibilidad de reconstruir lotes, IP ausente de D1, umbral, mes natural, presupuesto, concurrencia, retención de totales y recibos | Incluido en 13/13 | `services/analytics/worker.test.mjs` |
+| Smoke del panel en Edge (móvil 390×844, sin filtro horario, ES/EN, sin caché, cierre de sesión) | Correcto | `services/analytics/dashboard/browser.test.mjs` |
+| Vitest (suite completa) | 346/346 | `npx vitest run` |
+| TypeScript | 0 errores | `npx tsc --noEmit` |
+| QA visual del aviso (solo opcionales y mixto; ES/EN; Dominó, Menta, Violeta, alto contraste; 8 tamaños/escalas; redimensionado; teclado; Escape; opciones de igual tamaño y estilo; lima exacta `rgb(196, 242, 90)`; política) | 258/258 | `output/qa/telemetry-notice/2026-11-29T15-21-02/` |
+| Rust en GitHub Actions (suite completa, incluido el extremo a extremo cliente real ↔ Worker real con SQL de producción por loopback) | Ver apartado 8 | PR #24 |
+| Producción: D1 vacía antes de migrar (0 lotes, 0 eventos, 0 presupuesto); migración 0002 aplicada; Workers v2 desplegados; ingestión 503; panel 302/403 sin sesión; ingestión en el panel 404; tablas v1 eliminadas | Correcto | `wrangler d1 execute`, `curl` |
+
+## 8. Rust en GitHub Actions (PR #24, commit cb18c5b)
+
+- `cargo test --lib`: **219/219**, 0 fallos, 2 mediciones `#[ignore]` (run 46278488439). Incluye las 22 pruebas unitarias del cliente v2 (sin identificadores en los lotes y lotes no vinculables, contribución 1/día y 1/mes, solo días cerrados, histogramas, caducidad del lote pendiente, migración v1, separación automático/opcional, aviso que no es consentimiento, oposición, cambio material) y `telemetry::e2e_tests::el_cliente_real_y_el_worker_real_comparten_contrato_reintento_y_revocacion` (cliente Rust real ↔ Worker real con las migraciones 0001+0002 sobre SQLite por loopback: 503 inyectado y reintento idéntico aceptado una vez, ningún lote rechazado, claves `batchId/events/schema/scope/version`, instalaciones activas 1/1, un recibo por lote aceptado, revocación con cola vacía).
+- Paso «Pruebas del cliente de telemetría»: 27/27.
+- Build sin firmar: correcta.
+- Intermitencia ajena: en el primer intento falló `qa_isolation::tests::el_puente_cdp_autentica_y_sirve_una_sola_sesion` (límite de 4 s en el runner); pasó al repetir el job sin cambios. No se modificó.
+
+No verificado: CPU por petición frente al límite de 10 ms (sin `tail`), instalación PWA en iPhone, artefactos firmados en Windows Sandbox con la build v2.
+
+## Histórico — diseño v1 y aceptación obligatoria (sustituidos el 29/11/2026)
+
+> Todo lo que sigue describe el diseño anterior (identificador de instalación, granularidad horaria, régimen de consentimiento y, por la mañana del 29/11, aceptación obligatoria). Se conserva como evidencia; **no describe el comportamiento actual**.
+
 Estado (29/11/2026): **Analytics forma parte del lanzamiento público de 1.0.12**; no se aplaza a otra versión. Cliente, Worker, D1, dashboard y política están preparados en local; la infraestructura de producción (fase C de [release-1.0.12-plan.md](release-1.0.12-plan.md)) aún no se ha desplegado y requiere autorización. La build firmada no puede generarse sin el endpoint de producción (`scripts/release/production-endpoints.mjs`) ni con un régimen jurídico incoherente o no acreditado (`scripts/release/telemetry-regime.mjs`). La [política pública](privacy.md) debe completarse con los datos del responsable antes de abrir la recepción.
 
 **Cambio de requisitos (29/11/2026).** El objetivo pasa a ser la recopilación **automática y obligatoria** de las 15 métricas, con un aviso informativo mostrado una vez, *en la medida en que exista una base jurídica válida*. El cliente, el frontend, Ajustes, la política y la release quedan preparados para un **régimen por métrica** (automático o con consentimiento). Tras la revisión de fuentes oficiales (apartado «Régimen jurídico por métrica»), ninguna métrica del cliente tiene hoy acreditada una base que permita recopilarla sin consentimiento, así que la activación automática en producción **permanece bloqueada** y 1.0.12 funciona, si se publica así, con el régimen de consentimiento: Analytics operativo desde el lanzamiento, todas las métricas conservadas y ninguna automática hasta acreditarla. Ver «Modelo de recopilación por régimen».
 
-## Arquitectura y límites
+### Arquitectura y límites
 
 React comunica exclusivamente eventos tipados a Rust mediante IPC. El motor Rust registra contadores y sumas/muestras por categoría y periodo UTC; las mediciones de rendimiento emplean histogramas de intervalos cerrados. La cola SQLite independiente del workspace conserva un lote inmutable pendiente con UUID v4; se reintenta con el mismo UUID para deduplicar. Cada 15 minutos se intenta enviar por HTTPS, con backoff hasta dos horas tras fallos. Cierre: intento acotado y no se da por entregado un lote sin HTTP 202. La aplicación no depende del servidor. Se excluyen QA, debug, desarrollo y perfiles no productivos. Sin endpoint y decisión afirmativa no se generan identificadores ni eventos.
 
 El Worker recibe exclusivamente POST /api/v1/ingest, valida campos, versiones, categorías, fechas, tamaños y valores, aplica limitadores de IP y servicio y escribe el lote con sus filas de forma transaccional. D1 compara hash canónico para aceptar el reenvío exacto y rechaza un UUID reutilizado con contenido diferente. GET /api/v1/stats solo acepta JWT de Access con firma RS256, audiencia, emisor, caducidad y correo autorizado; no acepta cabeceras de identidad no verificadas. El panel PWA usa exclusivamente la API del mismo origen, sin almacenar datos privados en cachés o service worker. El dashboard agrega consultas de las métricas, no expone UUIDs ni filas individuales.
 
-## Catálogo y decisión jurídica
+### Catálogo y decisión jurídica
 
 Definiciones técnicas de las métricas. El régimen jurídico de cada una (automático o con consentimiento) y su fundamentación están en «Régimen jurídico por métrica»; la columna «Base / limitación» describe el régimen vigente mientras no se acredite el automático. Las comunicaciones técnicas indispensables (operaciones solicitadas con proveedores, actualizador, reportes explícitos, transporte de red) son separadas y no justifican Analytics.
 
@@ -43,15 +231,15 @@ Referencias jurídicas consultadas el 28/11/2026:
 
 La decisión es conservadora, no una certificación jurídica. Antes del despliegue deben resolverse identidad/contacto del responsable, derechos, información del art. 13, DPA/transferencias, evaluación de riesgos y configuración real de Cloudflare.
 
-## Esquema y seguridad
+### Esquema y seguridad
 
 Fuentes normativas del contrato: src-tauri/src/telemetry.rs y services/analytics/contract.mjs. Lote máximo 100 filas, 32 KiB de JSON, UUID aleatorio v4 de lote e instalación, versión en allowlist pública, fecha/hora UTC y métrica/categoría cerradas. Los contadores y muestras son enteros limitados; no hay atributos adicionales, texto libre ni nombres de modelo. Las cubetas de rendimiento permiten distribuir valores sin enviar muestras individuales. Las categorías de errores/operaciones no incorporan sus mensajes. La versión debe ampliarse explícitamente al preparar una release nueva. La recepción pública no autentica instalaciones: cualquiera que reproduzca el contrato puede fabricar eventos, generar UUIDs o rotar IP; los límites, validación, deduplicación y cierre por defecto reducen abuso, no constituyen prueba de autenticidad. No se distribuye ningún secreto administrativo.
 
-## Conservación
+### Conservación
 
 La retención máxima objetivo es 90 días. Se limita el almacenamiento vivo a 82 días UTC y se ejecuta purga cada 15 minutos para dejar margen a los siete días de recuperación D1 Free. Se eliminan filas y lotes/identificadores antiguos; las consultas excluyen datos expirados aun antes del cron. No se conservan agregados históricos separados. La cola local usa la misma ventana. Revocar borra datos pendientes y el UUID de participación local; no puede retirar peticiones que ya hayan llegado al servidor. La recuperación de un backup antiguo requiere purgar de nuevo antes de reabrir la recepción. No activar exportaciones, backups adicionales, logs de peticiones ni trazas. Un equipo apagado no puede purgar su disco hasta el siguiente inicio; una interrupción prolongada de infraestructura puede impedir cumplir el objetivo, y debe tratarse como incidente.
 
-## Despliegue inicial previsto (histórico; sustituido por el procedimiento definitivo)
+### Despliegue inicial previsto (histórico; sustituido por el procedimiento definitivo)
 
 1. Crear una cuenta/proyecto Free y una D1 dedicada, distintos de reportes y actualizaciones. Usar entornos y bases separados para pruebas/producción; no copiar datos reales a desarrollo.
 2. Generar dashboard con node services/analytics/dashboard/build.mjs. Copiar wrangler.example.jsonc a wrangler.jsonc local ignorado, configurar ID de D1 y dominio administrado. Mantener workers_dev y preview_urls desactivados y run_worker_first activado; servir solo dashboard/dist. No publicar assets por separado.
@@ -61,7 +249,7 @@ La retención máxima objetivo es 90 días. Se limita el almacenamiento vivo a 8
 6. Completar y publicar la política de privacidad; documentar el procedimiento de derechos y transferencias. Mantener INGEST_ENABLED=false hasta resolver esos requisitos. Después, solo mediante autorización expresa, habilitar recepción y fijar STUDIO_TELEMETRY_ENDPOINT en la compilación de distribución revisada. El empaquetador actual elimina esta variable heredada, por lo que incluso un entorno con una configuración antigua no activará accidentalmente Analytics. La activación requerirá cambio explícito y revisión del proceso de release.
 7. Probar extremo a extremo con identidad sintética y navegador aislado; verificar que la instalación personal no se toca. No habilitar en producción ni publicar artefactos desde esta misión.
 
-## Capacidad Free
+### Capacidad Free
 
 Límites consultados el 28/11/2026: Workers 100.000 solicitudes/día y 10 ms CPU por HTTP; D1 5 millones de filas leídas y 100.000 escritas/día, 500 MB por base, recuperación de 7 días. Access Free hasta 50 usuarios (aquí solo uno). El dominio puede tener coste si no existe ya uno adecuado; no se contrata ninguno. Los límites son compartidos por cuenta/plan y pueden cambiar.
 
@@ -79,7 +267,7 @@ La capacidad efectiva depende de actividad, categorías, lotes vacíos omitidos,
 
 Fuentes: https://developers.cloudflare.com/workers/platform/limits/ ; https://developers.cloudflare.com/d1/platform/pricing/ ; https://developers.cloudflare.com/d1/platform/limits/ ; https://developers.cloudflare.com/d1/reference/time-travel/ ; https://www.cloudflare.com/products/zero-trust/access/
 
-## Mantenimiento y validaciones
+### Mantenimiento y validaciones
 
 Ejecutar pruebas de contrato, SQLite real en memoria, JWT sintético, dashboard, Rust y suite de Duovra. Conservar resultados en output/qa y docs/stability-1.0.12.md. No se consideran verificadas la instalación PWA en iPhone, la política Access real, la capacidad Free en producción ni las mediciones de impacto nativo sin ejecución acreditada. El código de pruebas no utiliza datos privados ni proveedores reales.
 
@@ -87,7 +275,7 @@ Validación local 28/11/2026: API 12/12, modelo de dashboard 10/10, smoke Edge a
 
 El catálogo de versiones del servidor empieza en 1.0.12. Para versiones posteriores debe ampliarse la allowlist y migrar la cola local para conservar la versión original de filas acumuladas o descartar explícitamente la cola de la versión anterior; nunca relabelar eventos históricos. El tamaño de cola de esta versión está acotado por la cardinalidad de métricas/categorías por hora y la retención de 82 días, además del lote inmutable de 100 filas.
 
-## Validación extremo a extremo local — 28/11/2026 (tarde)
+### Validación extremo a extremo local — 28/11/2026 (tarde)
 
 Contrato comprobado entre el cliente Rust real y la recepción real, sin desplegar nada: `telemetry::e2e_tests::el_cliente_real_y_el_worker_real_comparten_contrato_reintento_y_revocacion` arranca `scripts/qa/analytics-loopback.mjs`, que ejecuta `services/analytics/worker.mjs` con su SQL de producción (`migrations/0001_initial.sql`) sobre SQLite en memoria y escucha solo en `127.0.0.1`. La ruta `GET /__qa/stats` pertenece al arnés, no al Worker. Ejecutada en la suite Rust acreditada (198/198, `rust-run` `output/qa/managed/preflight-20261128-122418-062-session.json`).
 
@@ -103,14 +291,14 @@ Contrato comprobado entre el cliente Rust real y la recepción real, sin despleg
 
 Siguen sin verificarse: despliegue real en Cloudflare (Workers, D1, Access, dashboard público o privado), PWA en iPhone y capacidad Free en producción. Requieren autorización expresa y no forman parte de los defectos locales pendientes. En distribución la telemetría sigue desactivada: el empaquetador elimina `STUDIO_TELEMETRY_ENDPOINT` y el binario no incrusta ningún endpoint.
 
-## Cierre local — 28/11/2026 (noche)
+### Cierre local — 28/11/2026 (noche)
 
 - **Distribución:** el módulo de telemetría está compilado pero inerte. Sin `STUDIO_TELEMETRY_ENDPOINT` en compilación no hay transporte, la decisión queda «no disponible», no arranca el temporizador de envío, no se genera identificador ni eventos. No es ausencia de código.
 - **Rendimiento:** la A/B (15,6 ms frente a 500 ms en 60 s) es una carga acelerada (5 eventos/s y envío cada 5 s). Costes unitarios medidos (`output/qa/telemetry-ab/costs-20261128.json`): reposo 0 ms en 30 s, evento aislado 5,4 ms, ráfaga de 5 eventos 6,2 ms, ciclo de envío completo 25,8 ms, 20 KiB en disco. El coste lo marca la durabilidad SQLite por evento real; no se optimiza para no alterar persistencia ni integridad. Detalle e interpretación en `docs/stability-1.0.12.md`.
 - **Validación ejecutada en este cierre:** Rust 204/204 (incluidas las 9 pruebas del cliente y el extremo a extremo con el Worker real por loopback), Worker 12/12, modelo del dashboard 12/12.
 - **Pendiente de autorización:** fase C del plan de lanzamiento. Nada de esto se ha desplegado.
 
-## Procedimiento definitivo de despliegue (1.0.12)
+### Procedimiento definitivo de despliegue (1.0.12)
 
 Preparado y sin ejecutar. Forma parte de la fase C del lanzamiento de 1.0.12, antes del commit final y de la firma.
 
@@ -136,7 +324,7 @@ Consolida «Despliegue futuro» en una secuencia revisable. Cada fase necesita a
 
 **Histórico — comportamiento del paquete sin endpoint antes del rediseño (Windows Sandbox, 28/11/2026). Corregido: ver «Aviso de consentimiento (1.0.12)».** Sin endpoint, el estado es `available=false` con decisión `pending`: el primer arranque **sí muestra** el aviso, indica «Esta compilación no tiene el servicio de estadísticas activado» y solo ofrece «Continuar sin estadísticas». Al pulsarlo se crea `telemetry-v1.sqlite3` con la decisión `disabled`, sin identificador, sin eventos y sin lotes. La frase anterior «la decisión queda «no disponible»» era imprecisa. Consecuencia: quien pulse ese botón en 1.0.12 no volverá a ver el aviso cuando el servicio exista. Ya no ocurre: sin servicio configurado el aviso no aparece y no se guarda ninguna decisión.
 
-## Aviso de consentimiento (1.0.12)
+### Aviso de consentimiento (1.0.12)
 
 > 29/11/2026: este apartado describe el modo **solicitud de consentimiento**, vigente mientras ninguna métrica tenga acreditado el régimen automático. El modo **informativo** y su persistencia están en «Modelo de recopilación por régimen».
 
@@ -172,7 +360,7 @@ Rediseño del 28/11/2026 (noche) sobre `src/components/settings/TelemetryPrivacy
 
 No acreditado todavía en la aplicación nativa: el recinto web monta la vista real con los estilos reales, pero no WebView2 ni el backend. Queda para la validación de los artefactos firmados en Windows Sandbox (fase E, pasos 32-35), que además es la única que puede mostrar el aviso con servicio configurado.
 
-## Configuración del cliente de producción
+### Configuración del cliente de producción
 
 - `scripts/release/production-endpoints.mjs` concentra los endpoints públicos de la build firmada: reportes (sin cambios) y Analytics (vacío hasta la fase C). `telemetryEndpointProblem` replica las reglas de `validated_endpoint` (HTTPS, sin credenciales, consulta, fragmento ni puerto, ruta `/api/v1/ingest`) y además rechaza `workers.dev`, `pages.dev`, loopback y hosts de pruebas.
 - `build-windows.mjs` descarta cualquier `STUDIO_*_ENDPOINT` heredado y fija los de producción solo sin `--unsigned`; con el de Analytics vacío, la build firmada falla.
@@ -181,11 +369,11 @@ No acreditado todavía en la aplicación nativa: el recinto web monta la vista r
 - `release.yml` verifica el régimen antes de instalar dependencias y `ci.yml`/`release.yml` ejecutan `scripts/release/telemetry-regime.test.mjs`.
 - Sin conexión o con respuestas de error: el lote queda en disco y se reintenta con el mismo UUID (deduplicación en D1) con backoff de hasta 2 h; un cierre intenta un envío acotado; la cola caduca a los 82 días.
 
-## Rendimiento: conclusión para 1.0.12
+### Rendimiento: conclusión para 1.0.12
 
 Las mediciones ya estaban contextualizadas y no se repiten (ver «Procedimiento definitivo», párrafo *Mediciones A/B*): los 500 ms frente a 15,6 ms son 60 s de carga acelerada (300 eventos y 12 envíos), no uso normal; reposo 0 ms en 30 s; evento 5,4 ms; envío completo 25,8 ms; ≈ 0,5 MiB de RAM; 20 KiB en disco. El coste dominante es la durabilidad SQLite por evento y se mantiene por integridad. El rediseño del aviso no añade trabajo en segundo plano: sin consentimiento no hay temporizador, base ni eventos.
 
-## Modelo de recopilación por régimen (cambio de requisitos, 29/11/2026)
+### Modelo de recopilación por régimen (cambio de requisitos, 29/11/2026)
 
 Sustituye, en la medida en que exista base jurídica válida, el requisito anterior de recopilación exclusivamente voluntaria. No cambia las categorías de datos, el contrato del Worker, D1, el dashboard ni las 15 métricas: cambia **cuándo** se registra cada métrica.
 
@@ -227,7 +415,7 @@ Con el manifiesto actual **no hay ninguna métrica automática**: la build firma
 
 **Interfaz.** `TelemetryNotice` conserva el diseño validado; en modo informativo muestra el título, la descripción y los tres puntos acordados y un único «Continuar» de ancho completo en `--brand-lime`. Ajustes → Datos y diagnóstico → «Privacidad y estadísticas» informa del estado del servicio, métricas por régimen, servidor, finalidad, conservación, identificadores, derechos y contacto. Para lo automático ofrece **oposición** (no un interruptor de consentimiento); el consentimiento solo aparece para las métricas que lo requieren.
 
-## Régimen jurídico por métrica (revisión del 29/11/2026)
+### Régimen jurídico por métrica (revisión del 29/11/2026)
 
 Revisión técnica documental, **no certificación jurídica**. Fuentes oficiales leídas el 29/11/2026:
 
@@ -277,7 +465,7 @@ Las 15 se conservan íntegras; las que requieren consentimiento mantienen su imp
 
 Mientras no se cumplan, `automaticMetrics(legalBasis)` devuelve una lista vacía y la build firmada lleva `STUDIO_TELEMETRY_AUTOMATIC` vacío.
 
-## Validación del cambio de modelo (29/11/2026)
+### Validación del cambio de modelo (29/11/2026)
 
 | Prueba | Resultado | Evidencia |
 | --- | --- | --- |
@@ -288,11 +476,11 @@ Mientras no se cumplan, `automaticMetrics(legalBasis)` devuelve una lista vacía
 | Contratos Node con el validador de configuración de producción (`scripts/release/analytics-config.test.mjs`) | 36/36 (33 + 3) | `node --test …` |
 | Rust (cliente de telemetría y suite) | **216/216** (206 anteriores + las 10 del régimen), 0 fallos, 2 mediciones `#[ignore]` excluidas a propósito. Ejecutado en local el 29/11 tras liberar memoria; detalle en `docs/stability-1.0.12.md` | `output/qa/managed/preflight-20261129-010029-445-session.json` (compilación) → `…010220-999-session.json` (ejecución) |
 
-## Configuración de producción preparada (29/11/2026)
+### Configuración de producción preparada (29/11/2026)
 
 `scripts/release/analytics-config.mjs --write …` genera `services/analytics/wrangler.jsonc` (privado) desde la plantilla con el dominio propio, Access (equipo, AUD y un único correo) y la D1 real, y `--check` lo valida con las mismas reglas que `configuredOrigin`/`accessConfig` del Worker y `telemetryEndpointProblem` del cliente: recepción cerrada, sin `workers.dev`, sin observabilidad, cron `*/15`, limitadores, presupuestos máximos, sin secretos en `vars` y sin reutilizar la D1 de reportes. Procedimiento completo para el responsable: [production-setup-1.0.12.md](production-setup-1.0.12.md).
 
-## Despliegue de producción (29/11/2026)
+### Despliegue de producción (29/11/2026)
 
 Ejecutado con autorización expresa. Coste: 0 €/mes. Se usan Workers Free, D1 Free y Google OAuth en modo de prueba. No hay dominio, ni Zero Trust (su activación exigía registrar un método de pago), ni otros servicios facturables.
 
@@ -332,10 +520,16 @@ Ejecutado con autorización expresa. Coste: 0 €/mes. Se usan Workers Free, D1 
 - CPU por petición frente al límite de 10 ms.
 - Descargas de GitHub: la API respondió 403 por el cupo anónimo agotado en algunas IP de Cloudflare. Se resuelve con el secreto opcional `GITHUB_TOKEN` de solo lectura.
 
-## Aceptación obligatoria (decisión del responsable, 29/11/2026)
+### Aceptación obligatoria (decisión del responsable, 29/11/2026)
 
 El responsable decidió que las 13 estadísticas del cliente sean **obligatorias**: el aviso inicial se muestra una sola vez por perfil con un único botón «Aceptar y continuar», sin opción de rechazo, y Escape no lo cierra. Nada se recoge ni se envía antes de aceptar; la aceptación se guarda (`setTelemetryConsent(true)`) y el aviso no reaparece. La retirada del consentimiento en Ajustes se conserva (art. 7.3 RGPD) y no vuelve a mostrar el aviso. El régimen automático sigue sin métricas (`legal-basis.json` sin cambios) y el modo informativo no se usa en esta build.
 
 **Riesgo comunicado y asumido expresamente por el responsable.** Condicionar el uso de la aplicación a aceptar estadísticas que no son necesarias para prestar el servicio puede invalidar el consentimiento por no ser libre (art. 4.11 y 7.4 y considerando 43 del RGPD; Directrices 05/2020 del CEPD, apartados 13-41) y, con ello, la base exigida por el art. 22.2 LSSI. La política describe el comportamiento real sin presentarlo como consentimiento libre ni optativo. No es una certificación jurídica.
 
 Validación: Vitest 346/346, TypeScript 0 errores, contratos Node 50/50 y QA visual del aviso 183/183 (`output/qa/telemetry-notice/2026-11-29T13-16-32/`: un único botón de ancho completo en ES/EN, Escape no cierra ni decide, reintento tras fallo, tamaños, escalas y contraste). Sin cambios en Rust.
+
+#### Purga programada en producción (29/11/2026)
+
+`wrangler tail` no pudo conectar desde el equipo de desarrollo (ETIMEDOUT hacia Cloudflare). Comprobación alternativa: una fila de `telemetry_budget` con `day='2000-01-01'` (no es una estadística ni aparece en el panel) se insertó en la D1 de producción a las 13:57:43 UTC y a las 14:01:37 UTC ya no existía: la ejecución `*/15` de las 14:00 aplicó `purge()`. La base volvió a quedar vacía.
+
+Sin verificar: CPU por petición frente al límite de 10 ms del plan Free (sin acceso a `tail`). Las peticiones del panel esperan sobre todo a D1, que no cuenta como CPU.

@@ -92,7 +92,7 @@ Windows SmartScreen may appear because the installer and executable lack an Auth
 
 ## Privacy and permissions
 
-Version 1.0.12 prepares optional, consent-based analytics. No analytics are collected or transmitted by builds without a configured service. See the [privacy policy](docs/privacy.md) and [technical specification](docs/telemetry-analytics.md).
+Version 1.0.12 prepares analytics anonymized at the source: daily totals computed on your computer, sent without installation, user, session or device identifiers. Collection stays disabled until its legal requirements are complete; builds without a configured service collect and transmit nothing. See the [privacy policy](docs/privacy.md) and [technical specification](docs/telemetry-analytics.md).
 
 Duovra keeps its workspace data locally in SQLite. The CLIs handle authentication and may send prompts, conversation context, attachments or project information to their providers during a turn. Review commands and file changes before approving them. [Local data and privacy](docs/distribution.md#reportes-y-privacidad) · [Report a security issue](SECURITY.md)
 

@@ -1,129 +1,119 @@
 # Política de privacidad / Privacy policy — Duovra Analytics
 
-**Versión 1.1 para Duovra 1.0.12. Pendiente de publicación.** Este documento describe el tratamiento real implementado en el cliente, el Worker, la base de datos y el panel de Analytics. Los campos marcados con `[PENDIENTE: …]` los debe facilitar el responsable antes de publicarla; no se han inventado. La recepción de estadísticas permanece cerrada hasta que estén completos y la política esté publicada. Este documento no constituye una certificación de cumplimiento jurídico.
+**Versión 2.0 (borrador) para Duovra 1.0.12. No publicada.** Describe el tratamiento implementado en el cliente, la recepción, la base de datos y el panel de Analytics (arquitectura «anonimización desde el origen»). Los campos `[PENDIENTE: …]` los debe facilitar el responsable antes de publicarla; no se han inventado. Mientras existan, la build firmada no activa ninguna estadística del cliente y la recepción permanece cerrada. Este documento no constituye una certificación de cumplimiento jurídico.
 
-*Fecha de entrada en vigor: `[PENDIENTE: fecha de publicación de Duovra 1.0.12]`.*
+*Fecha de entrada en vigor: `[PENDIENTE: fecha de publicación]`.*
 
 ## Español
 
 ### 1. Responsable
 
-- Responsable del tratamiento: `[PENDIENTE: nombre y apellidos o razón social]`.
-- Dirección postal o de contacto: `[PENDIENTE: dirección]`.
-- Correo electrónico para privacidad, derechos y oposición: `[PENDIENTE: correo de contacto]`.
-- Delegado de protección de datos: no designado (no es obligatorio para este tratamiento) `[PENDIENTE: confirmar]`.
+- Responsable del tratamiento: `[PENDIENTE: nombre y apellidos o denominación de la entidad responsable]`.
+- Correo de contacto y privacidad (buzón específico de Duovra): `[PENDIENTE: correo específico]`.
+- Delegado de protección de datos: no designado `[PENDIENTE: confirmar]`.
 
-Duovra es una aplicación de escritorio de código abierto (licencia MIT, `github.com/yagues1/duovra`). Esta política cubre **solo** las estadísticas de Duovra (Analytics). Tus conversaciones, proyectos y archivos se guardan en tu equipo; lo que envías a Claude Code o Codex lo tratan esos proveedores según sus propias condiciones, y los reportes de errores que envías manualmente y las actualizaciones son servicios aparte, sin relación con estas estadísticas.
+Duovra es una aplicación de escritorio de código abierto (licencia MIT, `github.com/yagues1/duovra`). Esta política cubre **solo** las estadísticas de Duovra (Analytics). Tus conversaciones, proyectos y archivos se quedan en tu equipo; lo que envías a Claude Code o Codex lo tratan esos proveedores según sus propias condiciones. Los reportes de errores y las actualizaciones son servicios aparte.
 
 ### 2. Finalidad
 
-Conocer de forma agregada cómo se usa Duovra y cómo se comporta para **mejorar la estabilidad, optimizar la aplicación y desarrollar nuevas funcionalidades**. Los datos se usan solo para Duovra: no para publicidad, venta de datos, perfiles comerciales, decisiones automatizadas ni seguimiento entre aplicaciones o servicios, y no se cruzan con otros tratamientos.
+Conocer de forma agregada cómo se usa Duovra y cómo se comporta para **mejorar la estabilidad, optimizar la aplicación y desarrollar nuevas funcionalidades**. Sin publicidad, venta de datos, perfiles, decisiones automatizadas ni seguimiento entre aplicaciones, y sin cruzar los datos con otros tratamientos.
 
-### 3. Qué se recopila, con qué base jurídica y cómo se activa
+### 3. Cómo funciona
 
-| Estadística | Base jurídica | Cómo se activa / cómo se detiene |
+- Duovra calcula en tu equipo **totales por día UTC** (contadores e intervalos). No envía la hora, valores exactos de rendimiento ni eventos individuales.
+- Los envíos **no llevan ningún identificador** de instalación, usuario, sesión, equipo ni cuenta, ni hashes o huellas digitales. Cada envío lleva un código aleatorio propio que solo sirve para no contarlo dos veces si se reintenta; se descarta al confirmarse y no permite relacionar envíos entre sí.
+- Para contar instalaciones activas, tu equipo aporta como máximo «1» por día y «1» por mes natural; lo que ya ha aportado se recuerda solo en tu equipo.
+- Las estadísticas automáticas y las opcionales viajan en envíos separados.
+- En el servidor, cada envío se suma a los totales del día y no se guarda por separado. Las cifras con menos de 3 aportaciones no se muestran en el panel.
+
+### 4. Qué se recopila y con qué base
+
+| Estadística | Base | Cómo se activa / cómo se detiene |
 | --- | --- | --- |
-| Aperturas, instalaciones nuevas, mensajes (sin contenido), duración de las sesiones, tiempo de arranque, familias de modelos, funciones utilizadas, idioma de la interfaz, memoria RAM y uso de CPU, cierres inesperados, errores internos y operaciones fallidas (13 estadísticas) | Consentimiento (art. 6.1.a RGPD y art. 22.2 LSSI) | En el primer inicio, Duovra muestra una sola vez el aviso «Ayúdanos a mejorar Duovra». **Aceptar el envío de estadísticas es necesario para empezar a usar Duovra**: el aviso no tiene opción de rechazo y no se cierra con Escape. Nada se recoge ni se envía antes de pulsar «Aceptar y continuar». La aceptación se guarda y el aviso no vuelve a mostrarse al abrir, reiniciar ni actualizar. Puedes **retirar el consentimiento** en cualquier momento en Ajustes → Datos y diagnóstico; desde ese momento no se recoge ni se envía nada y Duovra sigue funcionando |
-| Instalaciones activas | La de los lotes recibidos | Se calcula en el servidor a partir del identificador de los lotes; no añade datos |
-| Descargas | No aplica | Contadores públicos de GitHub Releases; no se accede a tu equipo ni se tratan datos personales |
+| Aperturas, perfiles que aportan por primera vez, instalaciones activas por día y por mes, mensajes enviados (sin contenido), duración de las sesiones (intervalos), tiempo de arranque (intervalos), familias de modelos y funciones utilizadas | `[PENDIENTE: según la acreditación — medición de audiencia exenta (art. 22.2 LSSI y guía de la AEPD) e interés legítimo (art. 6.1.f RGPD), o consentimiento (art. 6.1.a RGPD y art. 22.2 LSSI)]` | Si son automáticas: tras un aviso inicial mostrado una vez; puedes **oponerte** en cualquier momento en Ajustes → Datos y diagnóstico. Si no lo son: solo si las aceptas. |
+| Idioma de la interfaz, memoria RAM y uso de CPU (intervalos), cierres inesperados, códigos de errores internos y operaciones fallidas (diagnóstico opcional) | Consentimiento (art. 6.1.a RGPD y art. 22.2 LSSI) | Solo si eliges «Compartir». Aceptar y rechazar son igual de sencillos; **rechazar no limita ninguna función** y no se vuelve a preguntar. Puedes cambiar de opinión en Ajustes. |
+| Descargas | No aplica | Contadores públicos de GitHub Releases; no se accede a tu equipo. |
 
-Duovra no tiene activa ninguna estadística automática (sin aceptación) en esta versión.
+**Nunca** se envían: conversaciones, prompts, respuestas, código, nombres o contenidos de archivos, rutas, proyectos o repositorios, credenciales, claves, tokens, contraseñas, tu correo o identidad, ubicación, nombre del equipo, configuración individual, variables de entorno, comandos, terminal, capturas ni trazas.
 
-### 4. Datos que se tratan
+### 5. Tu dirección IP y la infraestructura
 
-Solo estas categorías cerradas, agregadas por día u hora UTC:
+- **Cloudflare, Inc.** (Workers y D1) recibe los envíos como encargado del tratamiento `[PENDIENTE: confirmar la aceptación del acuerdo de tratamiento de datos (DPA) en la cuenta]`.
+- Para entregar cada envío, tu **dirección IP** llega a Cloudflare. Duovra la usa solo unos segundos como clave de un limitador contra abusos; **no la guarda**, no la registra, no la combina con el contenido y no la usa para estadísticas. Es un tratamiento de datos personales breve, basado en el interés legítimo de proteger el servicio (art. 6.1.f RGPD). Cloudflare también trata metadatos de red para operar y proteger su red bajo su propia política de privacidad.
+- Cloudflare puede tratar datos fuera del Espacio Económico Europeo (incluido EE. UU.). Transferencias amparadas en `[PENDIENTE: confirmar — Marco de Privacidad de Datos UE-EE. UU. y/o cláusulas contractuales tipo del DPA de Cloudflare]`.
+- **Google** se usa solo para que el responsable acceda al panel privado; no recibe tus estadísticas.
 
-- Un **identificador aleatorio de instalación** (UUID v4). No deriva de tu equipo, cuenta ni correo, y Duovra no usa técnicas de huella digital (*fingerprinting*). Permite contar instalaciones activas y deduplicar envíos. Es un dato **seudónimo, no anónimo**.
-- Versión pública de Duovra.
-- Recuentos de aperturas, instalaciones nuevas, mensajes enviados (sin su contenido), familias de modelos (por ejemplo «Claude Sonnet», sin alias propios), funciones usadas e idioma de la interfaz (ES/EN).
-- Tiempos de sesión y de arranque, y consumo aproximado de memoria y CPU de los procesos de Duovra, en intervalos.
-- Recuentos de cierres inesperados, errores internos y operaciones fallidas por categorías cerradas, sin mensajes ni trazas.
+### 6. Conservación
 
-**Nunca** se envían: conversaciones, prompts, respuestas de modelos, código, nombres o contenidos de archivos, rutas, nombres de proyectos o repositorios, credenciales, claves de API, tokens, contraseñas, tu correo o identidad, ubicación, historial de navegación, variables de entorno, comandos, capturas ni trazas.
+Totales diarios: hasta **90 días** (82 activos + 7 de copias de recuperación). Códigos de deduplicación: 10 días. En tu equipo, los totales pendientes caducan con la misma ventana y un envío no confirmado se descarta a los 8 días.
 
-### 5. Infraestructura, destinatarios y transferencias
+### 7. Tus derechos
 
-- **Cloudflare, Inc.** (Workers y D1) recibe y almacena los lotes como encargado del tratamiento, conforme a su acuerdo de tratamiento de datos (DPA) `[PENDIENTE: confirmar aceptación del DPA en la cuenta]`. Para entregar la conexión, tu **dirección IP** llega a Cloudflare; Duovra la usa solo como clave efímera de los limitadores de abuso y **no la guarda** en la base de estadísticas. Los registros de peticiones y la observabilidad del Worker están desactivados; Cloudflare puede tratar metadatos de red propios de su servicio según su política.
-- Cloudflare puede tratar datos fuera del Espacio Económico Europeo (incluido EE. UU.). Las transferencias se amparan en `[PENDIENTE: confirmar — Marco de Privacidad de Datos UE-EE. UU. y/o cláusulas contractuales tipo del DPA de Cloudflare]`.
-- **Google** se usa solo para que el responsable inicie sesión en el panel privado (inicio de sesión con Google verificado por el propio servicio); no recibe tus estadísticas.
-- No se comparten datos con anunciantes ni se ceden a terceros ajenos a la prestación del servicio, salvo obligación legal.
-
-### 6. Conservación y eliminación
-
-Hasta **90 días**: los datos activos se borran automáticamente a los 82 días (purga cada 15 minutos) y las copias de recuperación de D1 caducan a los 7 días. No hay archivo histórico. En tu equipo, la cola pendiente caduca con la misma ventana. Retirar el consentimiento borra la cola local y el identificador; una nueva participación usa otro identificador. La retirada no borra automáticamente lotes ya recibidos: puedes pedirlo (apartado 7).
-
-### 7. Tus derechos y cómo oponerte
-
-- **Retirada del consentimiento**: en Ajustes → Datos y diagnóstico → «Retirar consentimiento». Surte efecto inmediato en tu equipo, se conserva tras reiniciar o actualizar y no afecta a la licitud del tratamiento previo.
-- Acceso, rectificación, supresión, limitación, portabilidad y oposición también escribiendo a `[PENDIENTE: correo de contacto]`. El servicio no conoce tu identidad y Duovra no muestra el identificador de instalación, por lo que normalmente no es posible asociar lotes recibidos a una persona; en ese caso se aplica el art. 11 RGPD y se te informará de ello. No envíes conversaciones ni credenciales. Respuesta en el plazo de un mes.
+- **Oposición** a las estadísticas automáticas y **retirada del consentimiento** de las opcionales: en Ajustes → Datos y diagnóstico. Surten efecto inmediato y borran lo pendiente en tu equipo.
+- Lo ya recibido son totales diarios sin identificadores, que no pueden asociarse a ti (art. 11 RGPD). Puedes ejercer igualmente tus derechos de acceso, rectificación, supresión, limitación, oposición y portabilidad escribiendo a `[PENDIENTE: correo específico]`; responderemos en un mes. No envíes conversaciones ni credenciales.
 - Puedes reclamar ante la Agencia Española de Protección de Datos (aepd.es) o la autoridad de tu país.
 
 ### 8. Seguridad
 
-HTTPS obligatorio; validación estricta del formato (lotes de hasta 100 filas y 32 KiB, solo métricas y versiones permitidas); limitadores por IP y globales; deduplicación; panel y API de consulta en un servicio separado de la recepción, accesibles solo tras iniciar sesión con Google con un único usuario autorizado, con verificación de la firma, audiencia, emisor, caducidad y correo del token y sesión firmada de corta duración; respuestas sin caché; ningún secreto administrativo en la aplicación. Analytics está aislado de los reportes de errores y de las actualizaciones.
+HTTPS obligatorio; formato cerrado y validado (se rechaza cualquier campo identificativo); limitadores y presupuesto diario; recepción y panel en servicios separados; panel accesible solo tras iniciar sesión con Google con un único usuario autorizado; respuestas sin caché; registros del servicio desactivados; ningún secreto administrativo en la aplicación.
 
 ### 9. Cambios
 
-Cualquier cambio material del tratamiento se publicará aquí con su fecha y se pedirá una aceptación nueva.
+Cualquier cambio material se publicará aquí con su fecha y se mostrará de nuevo el aviso inicial una sola vez.
 
 ## English
 
 ### 1. Controller
 
-- Controller: `[PENDING: full name or legal name]`.
-- Postal or contact address: `[PENDING: address]`.
-- Email for privacy, rights and objections: `[PENDING: contact email]`.
-- Data protection officer: not appointed (not required for this processing) `[PENDING: confirm]`.
+- Controller: `[PENDING: full name or name of the responsible entity]`.
+- Contact and privacy email (Duovra-specific mailbox): `[PENDING: dedicated email]`.
+- Data protection officer: not appointed `[PENDING: confirm]`.
 
-Duovra is an open-source desktop app (MIT, `github.com/yagues1/duovra`). This policy covers **only** Duovra's statistics (Analytics). Your conversations, projects and files stay on your computer; what you send to Claude Code or Codex is processed by those providers under their own terms, and bug reports you send manually and updates are separate services, unrelated to these statistics.
+Duovra is an open-source desktop app (MIT, `github.com/yagues1/duovra`). This policy covers **only** Duovra's statistics (Analytics). Your conversations, projects and files stay on your computer; what you send to Claude Code or Codex is processed by those providers under their own terms. Bug reports and updates are separate services.
 
 ### 2. Purpose
 
-Aggregated understanding of how Duovra is used and how it behaves in order to **improve stability, optimize the application and develop new features**. Data is used only for Duovra: not for advertising, data sales, commercial profiling, automated decisions or tracking across apps or services, and it is not combined with other processing.
+Aggregated understanding of how Duovra is used and how it behaves, to **improve stability, optimize the app and develop new features**. No advertising, data sales, profiling, automated decisions, cross-app tracking or combination with other processing.
 
-### 3. What is collected, on which legal basis and how it is activated
+### 3. How it works
 
-| Statistic | Legal basis | How it starts / how it stops |
+- Duovra computes **per-UTC-day totals** (counters and ranges) on your computer. It does not send times of day, exact performance values or individual events.
+- Uploads **carry no identifier** for installation, user, session, device or account, and no hashes or fingerprints. Each upload carries its own random code used only to avoid counting it twice when retried; it is discarded once confirmed and cannot link uploads together.
+- To count active installations, your computer contributes at most "1" per day and "1" per calendar month; what it has already contributed is remembered only on your computer.
+- Automatic and optional statistics travel in separate uploads.
+- On the server, each upload is added to the day's totals and is not stored separately. Figures with fewer than 3 contributions are not shown on the dashboard.
+
+### 4. What is collected and on which basis
+
+| Statistic | Basis | How it starts / how it stops |
 | --- | --- | --- |
-| Launches, new installations, messages (no content), session duration, startup time, model families, features used, interface language, RAM and CPU usage, unexpected closes, internal errors and failed operations (13 statistics) | Consent (GDPR Art. 6(1)(a) and Spanish LSSI Art. 22(2)) | On first launch Duovra shows the "Help us improve Duovra" notice once. **Accepting the sending of statistics is required to start using Duovra**: the notice has no decline option and cannot be closed with Escape. Nothing is collected or sent before you click "Accept and continue". The acceptance is saved and the notice is not shown again on launch, restart or update. You can **withdraw consent** at any time in Settings → Data and diagnostics; from then on nothing is collected or sent and Duovra keeps working |
-| Active installations | That of the received batches | Computed on the server from the batches' identifier; adds no data |
-| Downloads | Not applicable | Public GitHub Releases counters; your device is not accessed and no personal data is processed |
+| Launches, profiles contributing for the first time, active installations per day and per month, messages sent (no content), session duration (ranges), startup time (ranges), model families and features used | `[PENDING: depending on accreditation — exempt audience measurement (Spanish LSSI Art. 22(2) and AEPD guidance) and legitimate interest (GDPR Art. 6(1)(f)), or consent (GDPR Art. 6(1)(a) and LSSI Art. 22(2))]` | If automatic: after an initial notice shown once; you can **object** at any time in Settings → Data and diagnostics. Otherwise: only if you accept them. |
+| Interface language, RAM and CPU usage (ranges), unexpected closes, internal error codes and failed operations (optional diagnostics) | Consent (GDPR Art. 6(1)(a) and LSSI Art. 22(2)) | Only if you choose "Share". Accepting and declining are equally easy; **declining does not limit any feature** and you will not be asked again. You can change your mind in Settings. |
+| Downloads | Not applicable | Public GitHub Releases counters; your computer is not accessed. |
 
-No automatic statistic (without acceptance) is active in this version.
+**Never** sent: conversations, prompts, responses, code, file names or contents, paths, projects or repositories, credentials, keys, tokens, passwords, your email or identity, location, computer name, individual configuration, environment variables, commands, terminal, screenshots or traces.
 
-### 4. Data processed
+### 5. Your IP address and the infrastructure
 
-Only these closed categories, aggregated per UTC day or hour:
-
-- A **random installation identifier** (UUID v4). It is not derived from your device, account or email, and Duovra uses no fingerprinting techniques. It allows counting active installations and deduplicating uploads. It is **pseudonymous, not anonymous**.
-- Public Duovra version.
-- Counts of launches, new installations, messages sent (without their content), model families (e.g. "Claude Sonnet", no custom aliases), features used and interface language (ES/EN).
-- Session and startup times and approximate memory and CPU usage of Duovra's processes, in ranges.
-- Counts of unexpected closes, internal errors and failed operations by closed categories, without messages or traces.
-
-**Never** sent: conversations, prompts, model responses, code, file names or contents, paths, project or repository names, credentials, API keys, tokens, passwords, your email or identity, location, browsing history, environment variables, commands, screenshots or traces.
-
-### 5. Infrastructure, recipients and transfers
-
-- **Cloudflare, Inc.** (Workers and D1) receives and stores batches as processor under its data processing addendum `[PENDING: confirm DPA acceptance on the account]`. To deliver the connection your **IP address** reaches Cloudflare; Duovra uses it only as a short-lived key for abuse rate limiting and **does not store it** in the statistics database. Request logs and Worker observability are disabled; Cloudflare may process network metadata inherent to its service under its own policy.
+- **Cloudflare, Inc.** (Workers and D1) receives uploads as processor `[PENDING: confirm acceptance of the data processing addendum (DPA) on the account]`.
+- To deliver each upload, your **IP address** reaches Cloudflare. Duovra uses it only for a few seconds as the key of an abuse rate limiter; it **does not store it**, log it, combine it with the content or use it for statistics. This is a brief processing of personal data based on the legitimate interest in protecting the service (GDPR Art. 6(1)(f)). Cloudflare also processes network metadata to operate and protect its network under its own privacy policy.
 - Cloudflare may process data outside the European Economic Area (including the US). Transfers rely on `[PENDING: confirm — EU-US Data Privacy Framework and/or standard contractual clauses in Cloudflare's DPA]`.
-- **Google** is used only for the controller to sign in to the private dashboard (Google sign-in verified by the service itself); it does not receive your statistics.
-- No data is shared with advertisers or disclosed to third parties unrelated to providing the service, unless legally required.
+- **Google** is used only for the controller to access the private dashboard; it does not receive your statistics.
 
-### 6. Retention and deletion
+### 6. Retention
 
-Up to **90 days**: active data is deleted automatically after 82 days (purge every 15 minutes) and D1 recovery copies expire after 7 days. No historical archive. On your computer the pending queue expires within the same window. Withdrawing consent deletes the local queue and the identifier; a new participation uses a new identifier. Withdrawal does not automatically erase batches already received: you can request it (section 7).
+Daily totals: up to **90 days** (82 live + 7 of recovery copies). Deduplication codes: 10 days. On your computer, pending totals expire within the same window and an unconfirmed upload is discarded after 8 days.
 
-### 7. Your rights and how to object
+### 7. Your rights
 
-- **Withdrawal of consent**: Settings → Data and diagnostics → "Withdraw consent". It takes effect immediately on your computer, persists across restarts and updates and does not affect earlier lawful processing.
-- Access, rectification, erasure, restriction, portability and objection also by writing to `[PENDING: contact email]`. The service does not know your identity and Duovra does not display the installation identifier, so received batches normally cannot be linked to a person; in that case GDPR Art. 11 applies and you will be told so. Do not send conversations or credentials. Reply within one month.
+- **Objection** to automatic statistics and **withdrawal of consent** for optional ones: Settings → Data and diagnostics. They take effect immediately and delete what is pending on your computer.
+- What has already been received are daily totals without identifiers that cannot be linked to you (GDPR Art. 11). You may still exercise your rights of access, rectification, erasure, restriction, objection and portability by writing to `[PENDING: dedicated email]`; we will reply within one month. Do not send conversations or credentials.
 - You may complain to the Spanish Data Protection Agency (aepd.es) or your local authority.
 
 ### 8. Security
 
-Mandatory HTTPS; strict format validation (batches of up to 100 rows and 32 KiB, only allowed metrics and versions); per-IP and global rate limits; deduplication; dashboard and query API in a service separate from ingestion, reachable only after Google sign-in by a single authorized user, with verification of token signature, audience, issuer, expiry and email and a short-lived signed session; no-cache responses; no administrative secret in the app. Analytics is isolated from bug reports and updates.
+Mandatory HTTPS; closed, validated format (any identifying field is rejected); rate limits and daily budget; ingestion and dashboard in separate services; dashboard reachable only after Google sign-in by a single authorized user; no-cache responses; service logs disabled; no administrative secret in the app.
 
 ### 9. Changes
 
-Any material change to the processing will be published here with its date and a new acceptance will be requested.
+Any material change will be published here with its date, and the initial notice will be shown once again.
