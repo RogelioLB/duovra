@@ -50,7 +50,7 @@ jobs:
       # Trazabilidad del cambio de modelo de telemetría de 1.0.12: lista y resultado de las pruebas del
       # cliente (régimen automático, aviso informativo, oposición y extremo a extremo con el Worker real).
       - name: Pruebas del cliente de telemetría (régimen por métrica)
-        run: cargo test --locked --manifest-path src-tauri/Cargo.toml --lib telemetry:: -- --test-threads=1
+        run: "cargo test --locked --manifest-path src-tauri/Cargo.toml --lib telemetry:: -- --test-threads=1"
       - run: npm run build:windows -- --unsigned
       - name: Verify package hashes
         id: packages
