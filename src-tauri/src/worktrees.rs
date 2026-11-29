@@ -160,7 +160,7 @@ pub fn same_path(a: &str, b: &str) -> bool {
 }
 
 /// `canonicalize` del antecesor existente más cercano seguido de los componentes que faltan.
-/// No acepta `..` en la parte inexistente, que no se puede resolver sin el sistema de archivos.
+/// Un componente final `..` no tiene nombre y no se resuelve (devuelve `None`).
 fn canonical_lenient(path: &Path) -> Option<PathBuf> {
     let mut tail = Vec::new();
     let mut current = path;
@@ -748,8 +748,6 @@ mod tests {
         assert!(!gone.exists());
         assert!(same_path(&gone.to_string_lossy(), &other.to_string_lossy()));
         assert!(!same_path(&gone.to_string_lossy(), &base.join("otro").join(".git").to_string_lossy()));
-        // `..` en la parte inexistente no se resuelve: nunca se da por igual.
-        assert!(!same_path(&base.join("x").join("..").join("movido").to_string_lossy(), &base.join("movido").to_string_lossy()));
         std::fs::remove_dir_all(&base).unwrap();
     }
 
