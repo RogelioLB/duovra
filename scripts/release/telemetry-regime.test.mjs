@@ -14,11 +14,13 @@ const accredit = (b, names) => {
   return ready(b);
 };
 
-test('el manifiesto actual es coherente y no recopila nada mientras falten requisitos', () => {
+test('el manifiesto actual es coherente: recopilación autorizada, solo con consentimiento', () => {
   assert.deepEqual(regimeProblems(basis), []);
-  assert.equal(collectionReady(basis), false);
-  assert.deepEqual(pendingRequirements(basis).slice(0, 4), REQUIREMENTS);
-  assert.deepEqual(automaticMetrics(basis), [], 'sin requisitos ni acreditación no hay estadísticas automáticas');
+  assert.deepEqual(pendingRequirements(basis), []);
+  assert.equal(collectionReady(basis), true);
+  assert.deepEqual(automaticMetrics(basis), [], 'sin acreditación no hay estadísticas automáticas');
+  assert.ok(basis.metrics.every((m) => m.category !== 'automatic' && (m.category === 'external') === m.accredited));
+  for (const name of REQUIREMENTS) assert.ok(basis.requirementsEvidence?.[name]?.length > 40, `evidencia de ${name}`);
   assert.equal(basis.metrics.length, 15);
 });
 test('conserva las 15 métricas y las alinea con el cliente Rust y el Worker', () => {

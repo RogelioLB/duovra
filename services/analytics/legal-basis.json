@@ -1,13 +1,19 @@
 {
   "schema": 2,
   "reviewedOn": "2026-11-29",
-  "reviewNote": "Revisión técnica documental, no certificación jurídica. Ver docs/telemetry-analytics.md («Régimen jurídico por métrica, arquitectura v2»). Solo el responsable, con asesoramiento, puede marcar requisitos y acreditaciones como cumplidos.",
+  "reviewNote": "Revisión técnica documental, no certificación jurídica. Ninguna métrica del cliente tiene acreditada una base distinta del consentimiento: todas se recogen solo si el usuario acepta. Ver docs/telemetry-analytics.md («Régimen jurídico por métrica, arquitectura v2»). Solo el responsable, con asesoramiento, puede marcar requisitos y acreditaciones como cumplidos.",
   "noticeRevision": 2,
   "requirements": {
-    "controllerIdentified": false,
-    "processorAgreement": false,
-    "privacyPolicyPublished": false,
-    "collectionAuthorized": false
+    "controllerIdentified": true,
+    "processorAgreement": true,
+    "privacyPolicyPublished": true,
+    "collectionAuthorized": true
+  },
+  "requirementsEvidence": {
+    "controllerIdentified": "Responsable Javier Yagües (España), correo duovra.dev@gmail.com; datos facilitados y autorizados por el responsable el 29/11/2026 (docs/privacy.md, apartado 1).",
+    "processorAgreement": "Cloudflare Customer DPA v6.4 (efectivo 03/04/2026), incorporado por referencia en el Self-Serve Subscription Agreement (sección 6.1), aceptado con el uso de la cuenta; transferencias por DPF con SCC subsidiarias (secciones 6.2 y 6.4).",
+    "privacyPolicyPublished": "docs/privacy.md v2.0 sin marcadores pendientes, publicada en main (PRIVACY_POLICY_URL) al integrar 1.0.12 y antes de la build firmada.",
+    "collectionAuthorized": "Autorización expresa del responsable el 29/11/2026 para habilitar la recepción una vez satisfechos los requisitos; las 14 métricas del cliente solo se recogen con consentimiento."
   },
   "metrics": [
     { "metric": "github_downloads", "category": "external", "accredited": true, "evidence": "API pública de GitHub con recuentos agregados de las releases; no accede al equipo del usuario ni trata datos personales." },

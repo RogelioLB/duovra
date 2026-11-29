@@ -34,9 +34,11 @@ jobs:
           $version = (Get-Content package.json -Raw | ConvertFrom-Json).version
           if ($version -cne $env:RELEASE_VERSION) { throw "La versión solicitada debe coincidir con package.json" }
       - name: Verificar los endpoints de producción (reportes y Analytics)
-        run: node -e "import('./scripts/release/production-endpoints.mjs').then(m => { const p = m.telemetryEndpointProblem(m.TELEMETRY_ENDPOINT); if (p) { console.error(p); process.exit(1); } console.log('Analytics:', m.TELEMETRY_ENDPOINT); })"
+        run: |
+          node -e "import('./scripts/release/production-endpoints.mjs').then(m => { const p = m.telemetryEndpointProblem(m.TELEMETRY_ENDPOINT); if (p) { console.error(p); process.exit(1); } console.log('Analytics:', m.TELEMETRY_ENDPOINT); })"
       - name: Verificar el régimen jurídico de Analytics (consentimiento salvo métricas acreditadas)
-        run: node -e "import('./scripts/release/telemetry-regime.mjs').then(m => { const b = m.loadLegalBasis(); const p = m.regimeProblems(b); if (p.length) { console.error(p.join('\n')); process.exit(1); } console.log('Recopilación:', m.collectionReady(b) ? 'autorizada' : 'inerte (pendiente: ' + m.pendingRequirements(b).join(', ') + ')'); console.log('Automáticas:', m.automaticMetrics(b).join(',') || 'ninguna'); })"
+        run: |
+          node -e "import('./scripts/release/telemetry-regime.mjs').then(m => { const b = m.loadLegalBasis(); const p = m.regimeProblems(b); if (p.length) { console.error(p.join('\n')); process.exit(1); } console.log('Recopilación:', m.collectionReady(b) ? 'autorizada' : 'inerte (pendiente: ' + m.pendingRequirements(b).join(', ') + ')'); console.log('Automáticas:', m.automaticMetrics(b).join(',') || 'ninguna'); })"
       - run: npm ci
       - run: npm test
       - run: node --test services/analytics/worker.test.mjs services/analytics/google-auth.test.mjs services/analytics/dashboard/model.test.mjs scripts/release/production-endpoints.test.mjs scripts/release/telemetry-regime.test.mjs scripts/release/analytics-config.test.mjs
