@@ -13,7 +13,17 @@ type Res<T> = Result<T, String>;
 type S<'a> = State<'a, Arc<Studio>>;
 
 fn e<E: std::fmt::Display>(err: E) -> String {
-    format!("{err:#}")
+    crate::agents::redact_secrets(&format!("{err:#}"))
+}
+
+// Los clientes nuevos distinguen explícitamente la configuración CLI (null)
+// de una llamada histórica que no especifica cuenta.
+fn selected_target(studio: &Studio, agent: &str, selection: Option<crate::agents::queue::AccountSelection>, legacy_id: Option<String>) -> Res<crate::agents::queue::ProviderTarget> {
+    match selection {
+        Some(selection) => studio.provider_target(agent, selection.account_id.as_deref()),
+        None if legacy_id.is_some() => studio.provider_target(agent, legacy_id.as_deref()),
+        None => studio.active_provider_target(agent),
+    }.map_err(e)
 }
 
 #[tauri::command]
@@ -40,7 +50,9 @@ pub async fn bootstrap(app: AppHandle) -> Res<Value> {
             "accounts": db.list_accounts().map_err(e)?,
             "activeRuns": studio.active_runs(),
             "appVersion": app.package_info().version.to_string(),
-            "qaMode": if app.config().identifier == crate::RC1_QA_IDENTIFIER {
+            "qaMode": if app.config().identifier == crate::qa_isolation::IDENTIFIER {
+                Some("fixture")
+            } else if app.config().identifier == crate::RC1_QA_IDENTIFIER {
                 Some(if std::env::var_os("DUOVRA_RC1_TEST_PROFILE").is_some() { "fixture" } else { "native" })
             } else { None },
         }))
@@ -73,10 +85,21 @@ pub fn rename_project(studio: S<'_>, id: String, name: String) -> Res<()> {
 }
 
 #[tauri::command]
-pub fn delete_project(studio: S<'_>, id: String) -> Res<()> {
+pub fn delete_project(studio: S<'_>, lp: tauri::State<'_, crate::live_preview::LivePreview>, id: String) -> Res<()> {
     // Solo elimina el proyecto de la aplicación; nunca toca la carpeta del disco.
+    let _reservation = studio.reserve_workspace_mutation(&id).map_err(e)?;
+    // DUO-AUD-0041: un servidor de Live Preview en marcha en el proyecto o en sus worktrees quedaría
+    // sin control desde Workbench. Se pide detenerlo antes; nunca se detiene sin que el usuario lo decida.
+    let worktrees = studio.db.list_worktrees().map_err(e)?;
+    let mut spaces: Vec<&str> = worktrees.iter().filter(|w| w.project_id == id).map(|w| w.id.as_str()).collect();
+    spaces.push(&id);
+    if lp.servers.running_in(&spaces) {
+        return Err(LIVE_PREVIEW_RUNNING.into());
+    }
     studio.db.delete_project(&id).map_err(e)
 }
+
+const LIVE_PREVIEW_RUNNING: &str = "Detén el servidor de Live Preview de este espacio antes de eliminarlo.";
 
 // ---------- Conversaciones ----------
 
@@ -97,6 +120,8 @@ pub fn rename_conversation(studio: S<'_>, id: String, title: String) -> Res<()> 
 
 #[tauri::command]
 pub fn delete_conversation(studio: S<'_>, id: String) -> Res<()> {
+    let project = studio.db.get_conversation(&id).map_err(e)?.project_id;
+    let _reservation = studio.reserve_workspace_mutation(&project).map_err(e)?;
     if studio.active_runs().iter().any(|r| r["conversationId"] == id.as_str()) {
         return Err("Detén la ejecución activa antes de eliminar la conversación".into());
     }
@@ -175,7 +200,11 @@ pub fn forget_provider_session(studio: S<'_>, conversation_id: String, agent: St
 
 #[tauri::command]
 pub async fn set_setting(studio: S<'_>, key: String, value: Value) -> Res<()> {
-    studio.db.set_setting(&key, &value).map_err(e)?;
+    if let Some(agent) = key.strip_prefix("accounts.active.").filter(|agent| AGENTS.contains(agent)) {
+        studio.persist_active_provider(agent, &value).map_err(e)?;
+    } else {
+        studio.db.set_setting(&key, &value).map_err(e)?;
+    }
     if key.starts_with("agents.codex.") {
         studio.restart_codex().await;
     }
@@ -200,25 +229,28 @@ pub async fn detect_agents(studio: S<'_>) -> Res<Value> {
 }
 
 #[tauri::command]
-pub async fn agent_models(studio: S<'_>, agent: String, refresh: Option<bool>) -> Res<Value> {
+pub async fn agent_models(studio: S<'_>, agent: String, refresh: Option<bool>, account_selection: Option<crate::agents::queue::AccountSelection>) -> Res<Value> {
     let studio = studio.inner().clone();
-    crate::agents::capabilities::catalog(&studio, &agent, refresh.unwrap_or(false)).await.map_err(e)
+    let target = selected_target(&studio, &agent, account_selection, None)?;
+    crate::agents::capabilities::catalog(&studio, &agent, refresh.unwrap_or(false), target).await.map_err(e)
 }
 
 /// Registro de capacidades de un agente (Ajustes → Agentes y modelos). Bajo demanda y en caché.
 #[tauri::command]
-pub async fn agent_capabilities(studio: S<'_>, agent: String, refresh: Option<bool>) -> Res<Value> {
+pub async fn agent_capabilities(studio: S<'_>, agent: String, refresh: Option<bool>, account_selection: Option<crate::agents::queue::AccountSelection>) -> Res<Value> {
     let studio = studio.inner().clone();
-    Ok(crate::agents::capabilities::report(&studio, &agent, refresh.unwrap_or(false)).await)
+    let target = selected_target(&studio, &agent, account_selection, None)?;
+    Ok(crate::agents::capabilities::report(&studio, &agent, refresh.unwrap_or(false), target).await)
 }
 
 #[tauri::command]
-pub async fn agent_account(studio: S<'_>, agent: String) -> Res<Value> {
+pub async fn agent_account(studio: S<'_>, agent: String, account_id: Option<String>, account_selection: Option<crate::agents::queue::AccountSelection>) -> Res<Value> {
     let studio = studio.inner().clone();
+    let target = selected_target(&studio, &agent, account_selection, account_id)?;
     match agent.as_str() {
-        "codex" => codex::account_status(&studio).await.map_err(e),
+        "codex" => codex::account_status(&studio, target.config_dir).await.map_err(e),
         "claude" => {
-            let status = claude::auth_status(&studio).await.map_err(e)?;
+            let status = claude::auth_status_for(&studio, target.config_dir.as_deref()).await.map_err(e)?;
             Ok(json!({ "status": status }))
         }
         _ => Err("Agente desconocido".into()),
@@ -226,17 +258,20 @@ pub async fn agent_account(studio: S<'_>, agent: String) -> Res<Value> {
 }
 
 #[tauri::command]
-pub async fn codex_rate_limits(studio: S<'_>) -> Res<Value> {
-    codex::rate_limits(&studio.inner().clone()).await.map_err(e)
+pub async fn codex_rate_limits(studio: S<'_>, account_selection: Option<crate::agents::queue::AccountSelection>) -> Res<Value> {
+    let studio = studio.inner().clone();
+    let target = selected_target(&studio, "codex", account_selection, None)?;
+    codex::rate_limits(&studio, target.config_dir).await.map_err(e)
 }
 
 #[tauri::command]
-pub async fn start_login(studio: S<'_>, agent: String) -> Res<Value> {
+pub async fn start_login(studio: S<'_>, agent: String, account_id: Option<String>, account_selection: Option<crate::agents::queue::AccountSelection>) -> Res<Value> {
     let studio = studio.inner().clone();
+    let target = selected_target(&studio, &agent, account_selection, account_id)?;
     match agent.as_str() {
-        "codex" => codex::start_login(&studio).await.map_err(e),
+        "codex" => codex::start_login(&studio, target.config_dir).await.map_err(e),
         "claude" => {
-            claude::open_login_terminal(&studio).map_err(e)?;
+            claude::open_login_terminal(&studio, target.config_dir.as_deref()).map_err(e)?;
             Ok(json!({ "terminal": true }))
         }
         _ => Err("Agente desconocido".into()),
@@ -283,14 +318,7 @@ pub fn add_account(studio: S<'_>, agent: String, label: String, config_dir: Opti
 
 #[tauri::command]
 pub async fn remove_account(studio: S<'_>, id: String) -> Res<Value> {
-    let accounts = studio.db.list_accounts().map_err(e)?;
-    if let Some(acc) = accounts.iter().find(|a| a.id == id) {
-        let key = format!("accounts.active.{}", acc.agent);
-        if studio.db.get_setting_str(&key).as_deref() == Some(id.as_str()) {
-            studio.db.set_setting(&key, &Value::Null).map_err(e)?;
-        }
-    }
-    studio.db.remove_account(&id).map_err(e)?;
+    studio.remove_inactive_account(&id).map_err(e)?;
     Ok(json!({ "accounts": studio.db.list_accounts().map_err(e)? }))
 }
 
@@ -338,8 +366,8 @@ pub async fn steer_run(studio: S<'_>, run_id: String, text: String, attachments:
 
 /// Interrumpir y continuar (1.0.11, fase 5): detiene la ejecución, espera su cierre y envía el mensaje.
 #[tauri::command]
-pub async fn interrupt_and_submit(studio: S<'_>, run_id: String, request: SendRequest) -> Res<Value> {
-    studio.inner().interrupt_and_submit(&run_id, request).await.map_err(e)
+pub async fn interrupt_and_submit(studio: S<'_>, run_id: String, request: SendRequest, account_id: Option<String>) -> Res<Value> {
+    studio.inner().interrupt_and_submit(&run_id, request, account_id.as_deref()).await.map_err(e)
 }
 
 #[tauri::command]
@@ -382,8 +410,9 @@ pub async fn dismiss_question(studio: S<'_>, interaction_id: String) -> Res<()> 
 #[tauri::command]
 pub async fn decide_plan(
     studio: S<'_>, interaction_id: String, action: String, feedback: Option<String>, request: Option<SendRequest>,
+    account_selection: Option<crate::agents::queue::AccountSelection>,
 ) -> Res<serde_json::Value> {
-    studio.inner().decide_plan(&interaction_id, &action, feedback, request).await.map_err(e)
+    studio.inner().decide_plan(&interaction_id, &action, feedback, request, account_selection).await.map_err(e)
 }
 
 // ---------- Archivos (panel de consulta) ----------
@@ -460,17 +489,24 @@ pub async fn worktree_preflight(studio: S<'_>, project_id: String, request: Opti
 
 #[tauri::command]
 pub async fn worktree_create(studio: S<'_>, project_id: String, request: CreateRequest) -> Res<crate::db::worktrees::Worktree> {
-    let repo = repo_for_project(&studio, &project_id).await?;
-    let check = wt::preflight(&repo, worktree_location(&studio).as_deref(), Some(&request)).await.map_err(e)?;
+    create_worktree(&studio, &project_id, &request).await
+}
+
+/// Crea el worktree con Git y lo registra; un fallo SQLite posterior conserva carpeta y rama (DUO-AUD-0034).
+pub(crate) async fn create_worktree(studio: &Studio, project_id: &str, request: &CreateRequest) -> Res<crate::db::worktrees::Worktree> {
+    let project_id = project_id.to_owned();
+    let _reservation = studio.reserve_workspace_mutation(&project_id).map_err(e)?;
+    let repo = repo_for_project(studio, &project_id).await?;
+    let check = wt::preflight(&repo, worktree_location(studio).as_deref(), Some(request)).await.map_err(e)?;
     if !check.errors.is_empty() {
         return Err(check.errors.join(" "));
     }
-    wt::create(&repo, &request).await.map_err(e)?;
+    wt::create(&repo, request).await.map_err(e)?;
     let base = request.new_branch.then(|| request.base.clone().unwrap_or_else(|| "HEAD".into()));
     studio.db.insert_worktree(crate::db::worktrees::NewWorktree {
         id: &new_id(), project_id: &project_id, path: request.path.trim(), branch: Some(request.branch.trim()),
         label: request.name.trim(), managed: true, base_ref: base.as_deref(),
-    }).map_err(e)
+    }).map_err(|err| format!("Git creó el worktree, pero Duovra no pudo registrarlo. La carpeta y la rama se conservan; usa Importar worktree para recuperar el registro. {}", e(err)))
 }
 
 /// Worktrees que Git conoce y Duovra todavía no tiene registrados (excepto el principal).
@@ -487,7 +523,12 @@ pub async fn worktree_importable(studio: S<'_>, project_id: String) -> Res<Vec<w
 
 #[tauri::command]
 pub async fn worktree_import(studio: S<'_>, project_id: String, path: String) -> Res<crate::db::worktrees::Worktree> {
-    let repo = repo_for_project(&studio, &project_id).await?;
+    import_worktree(&studio, project_id, path).await
+}
+
+pub(crate) async fn import_worktree(studio: &Studio, project_id: String, path: String) -> Res<crate::db::worktrees::Worktree> {
+    let _reservation = studio.reserve_workspace_mutation(&project_id).map_err(e)?;
+    let repo = repo_for_project(studio, &project_id).await?;
     let found = wt::list(&repo).await.map_err(e)?.into_iter().find(|w| wt::same_path(&w.path, &path))
         .ok_or("Esa carpeta no es un worktree de este repositorio.")?;
     if wt::same_path(&found.path, &repo.main.to_string_lossy()) {
@@ -537,37 +578,69 @@ pub async fn worktree_removal_check(studio: S<'_>, id: String) -> Res<wt::Remova
 
 /// Retira el worktree de Duovra y, solo si se pide y es seguro, elimina su carpeta y su rama.
 #[tauri::command]
-pub async fn worktree_remove(studio: S<'_>, id: String, delete_dir: bool, delete_branch: bool) -> Res<()> {
+pub async fn worktree_remove(studio: S<'_>, lp: tauri::State<'_, crate::live_preview::LivePreview>, id: String, delete_dir: bool, delete_branch: bool) -> Res<Value> {
+    remove_worktree(&studio, &lp.servers, &id, delete_dir, delete_branch).await
+}
+
+/// Retirada con comprobación de rama previa a cualquier mutación y resultado parcial explícito (DUO-AUD-0080).
+pub(crate) async fn remove_worktree(studio: &Studio, servers: &crate::live_preview::server::Servers, id: &str, delete_dir: bool, delete_branch: bool) -> Res<Value> {
+    let id = id.to_owned();
     let worktree = studio.db.get_worktree(&id).map_err(e)?;
+    let _reservation = studio.reserve_workspace_mutation(&worktree.project_id).map_err(e)?;
+    if servers.running_in(&[id.as_str()]) {
+        return Err(LIVE_PREVIEW_RUNNING.into());
+    }
+    let usage = studio.db.worktree_usage(&id).map_err(e)?;
+    if usage.1 > 0 || usage.2 > 0 {
+        return Err("Retira los encargos pendientes y detén las ejecuciones antes de retirar el worktree.".into());
+    }
+    let (mut directory_removed, mut branch_removed, mut warning) = (false, false, None);
     if delete_dir || delete_branch {
-        let repo = repo_for_project(&studio, &worktree.project_id).await?;
-        let usage = studio.db.worktree_usage(&id).map_err(e)?;
-        let check = wt::removal_check(&repo, &worktree.path, worktree.branch.as_deref(), usage, worktree_running(&studio, &id)).await.map_err(e)?;
+        let repo = repo_for_project(studio, &worktree.project_id).await?;
+        let check = wt::removal_check(&repo, &worktree.path, worktree.branch.as_deref(), usage, worktree_running(studio, &id)).await.map_err(e)?;
+        if delete_branch && !check.can_delete_branch {
+            return Err(check.branch_note.unwrap_or_else(|| "La rama no se puede borrar de forma segura.".into()));
+        }
+        if delete_branch && !delete_dir && check.exists {
+            return Err("Elimina primero la carpeta del worktree: Git no borra una rama en uso.".into());
+        }
         if delete_dir {
             if !check.can_remove_dir {
                 return Err(if check.blockers.is_empty() { "La carpeta ya no existe.".into() } else { check.blockers.join(" ") });
             }
             wt::remove_dir(&repo, &worktree.path).await.map_err(e)?;
+            directory_removed = true;
         }
         if delete_branch {
             let branch = worktree.branch.as_deref().ok_or("Este worktree no tiene una rama propia.")?;
-            if !check.can_delete_branch {
-                return Err(check.branch_note.unwrap_or_else(|| "La rama no se puede borrar de forma segura.".into()));
+            match wt::delete_branch(&repo, branch).await {
+                Ok(()) => branch_removed = true,
+                Err(err) if directory_removed => warning = Some(e(err)),
+                Err(err) => return Err(e(err)),
             }
-            if std::path::Path::new(&worktree.path).is_dir() {
-                return Err("Elimina primero la carpeta del worktree: Git no borra una rama en uso.".into());
-            }
-            wt::delete_branch(&repo, branch).await.map_err(e)?;
         }
     }
-    studio.db.retire_worktree(&id).map_err(e)
+    let retired = match studio.db.retire_worktree(&id) {
+        Ok(()) => true,
+        Err(err) if directory_removed || branch_removed => {
+            warning = Some(format!("{} {}", warning.unwrap_or_default(), e(err)));
+            false
+        }
+        Err(err) => return Err(e(err)),
+    };
+    Ok(json!({"retired":retired, "directoryRemoved":directory_removed, "branchRemoved":branch_removed,
+        "conversations":usage.0, "warning":warning}))
 }
 
 #[tauri::command]
 pub async fn worktree_repair(studio: S<'_>, id: String, path: String) -> Res<crate::db::worktrees::Worktree> {
     let worktree = studio.db.get_worktree(&id).map_err(e)?;
+    let _reservation = studio.reserve_workspace_mutation(&worktree.project_id).map_err(e)?;
     let repo = repo_for_project(&studio, &worktree.project_id).await?;
-    let branch = wt::repair(&repo, &path).await.map_err(e)?;
+    if studio.db.list_worktrees().map_err(e)?.iter().any(|w| w.id != id && wt::same_path(&w.path, &path)) {
+        return Err("La ruta ya pertenece a otro worktree registrado.".into());
+    }
+    let branch = wt::repair(&repo, &worktree.path, worktree.branch.as_deref(), &path).await.map_err(e)?;
     studio.db.update_worktree_location(&id, &path, branch.as_deref()).map_err(e)?;
     studio.db.get_worktree(&id).map_err(e)
 }
@@ -604,7 +677,7 @@ pub fn memory_archive(studio: S<'_>, id: String, archived: bool) -> Res<crate::d
 
 #[tauri::command]
 pub fn memory_delete(studio: S<'_>, id: String) -> Res<()> {
-    studio.db.delete_memory(&id).map_err(e)
+    studio.db.delete_memory_keeping(&id, studio.memory_in_flight(&id)).map_err(e)
 }
 
 #[tauri::command]

@@ -87,8 +87,8 @@ export function ProjectsView() {
               </button>
             </div>
             <div className="flex items-center justify-between px-5 pb-2 pt-4">
-              <span className="text-[13px] muted">Conversaciones</span>
-              <button className="btn" aria-label={tr('Nueva conversación')} data-tip={tr('Nueva conversación')} onClick={() => void newConversation(current.id)}>
+              <span className="text-[13px] muted">{tr('Conversaciones')}</span>
+              <button className="btn" aria-label={tr('Nueva conversación')} data-tip={tr('Nueva conversación')} onClick={() => void newConversation(current.id, null)}>
                 <MessageSquarePlus size={14} /> <span className="btn-label">{tr('Nueva conversación')}</span>
               </button>
             </div>
@@ -107,7 +107,7 @@ export function ProjectsView() {
                       </span>
                       <span className="block truncate text-[12px] faint">
                         {agent ? `${AGENT_NAME[agent]} ${run?.model ?? c.lastModel ?? ''}` : tr('Sin mensajes')}
-                        {c.draft ? ' · borrador guardado' : ''}
+                        {c.draft ? ` · ${tr('borrador guardado')}` : ''}
                       </span>
                     </span>
                     <span className="text-[12px] faint">{fmtRelative(c.updatedAt)}</span>

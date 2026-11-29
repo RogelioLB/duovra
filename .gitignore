@@ -67,6 +67,9 @@ src-tauri/gen/schemas/
 .wrangler/
 .dev.vars*
 services/bug-reports/wrangler.jsonc
+services/analytics/wrangler.jsonc
+services/analytics/wrangler.ingest.jsonc
+services/analytics/dashboard/dist/
 docs/qa/capturas/
 /AUDITORIA_TERRA_6_1_MAX.md
 /assets/references/*.png

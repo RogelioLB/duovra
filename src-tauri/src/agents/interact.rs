@@ -56,18 +56,38 @@ fn text(v: &Value, max: usize) -> Option<String> {
     (!s.is_empty()).then(|| s.chars().take(max).collect())
 }
 
+/// Valor nativo literal (DUO-AUD-0070): se conserva tal como lo envió el proveedor para construir la
+/// respuesta; `text` solo limita lo que se muestra. Vacío o sin texto visible no se admite.
+fn native(v: &Value) -> Option<String> {
+    let s = v.as_str()?;
+    (!s.trim().is_empty()).then(|| s.to_owned())
+}
+
+/// Opciones con valor nativo literal y etiqueta visible; dos etiquetas visibles iguales serían una
+/// elección ambigua y la pregunta se rechaza.
+fn options_of(list: &[Value]) -> Option<Vec<Value>> {
+    let mut seen = std::collections::HashSet::new();
+    list.iter().map(|o| {
+        let label = text(&o["label"], 200)?;
+        if !seen.insert(label.clone()) { return None; }
+        Some(json!({ "label": label, "value": native(&o["label"])?, "description": text(&o["description"], 600) }))
+    }).collect()
+}
+
 /// Preguntas de `AskUserQuestion` (esquema estándar de la 2.1.325: 1-4 preguntas de 2-4 opciones).
 /// La CLI siempre ofrece «Otro»: se admite una respuesta personalizada.
 pub fn claude_questions(input: &Value) -> Option<Value> {
     let list = input["questions"].as_array().filter(|l| !l.is_empty() && l.len() <= 4)?;
     let mut out = vec![];
+    let mut keys = std::collections::HashSet::new();
     for (i, q) in list.iter().enumerate() {
-        let options: Vec<Value> = q["options"].as_array()?.iter().map(|o| Some(json!({
-            "label": text(&o["label"], 200)?, "description": text(&o["description"], 600),
-        }))).collect::<Option<_>>()?;
+        let options = options_of(q["options"].as_array()?)?;
         if options.is_empty() { return None; }
+        // La clave de la respuesta es el texto literal de la pregunta: dos iguales serían ambiguas.
+        let key = native(&q["question"])?;
+        if !keys.insert(key.clone()) { return None; }
         out.push(json!({
-            "id": i.to_string(), "question": text(&q["question"], 2_000)?, "header": text(&q["header"], 60),
+            "id": i.to_string(), "key": key, "question": text(&q["question"], 2_000)?, "header": text(&q["header"], 60),
             "options": options, "multiSelect": q["multiSelect"] == true, "custom": true, "secret": false,
         }));
     }
@@ -78,14 +98,18 @@ pub fn claude_questions(input: &Value) -> Option<Value> {
 pub fn codex_questions(params: &Value) -> Option<Value> {
     let list = params["questions"].as_array().filter(|l| !l.is_empty() && l.len() <= 10)?;
     let mut out = vec![];
+    let mut keys = std::collections::HashSet::new();
     for q in list {
         let options: Vec<Value> = match q["options"].as_array() {
-            Some(list) => list.iter().map(|o| Some(json!({ "label": text(&o["label"], 200)?, "description": text(&o["description"], 600) })))
-                .collect::<Option<_>>()?,
+            Some(list) => options_of(list)?,
             None => vec![],
         };
+        // El identificador literal de Codex es la clave; uno repetido o que converge al mostrarse se rechaza.
+        let key = native(&q["id"])?;
+        let id = text(&q["id"], 200)?;
+        if !keys.insert(key.clone()) || !keys.insert(format!("visible:{id}")) { return None; }
         out.push(json!({
-            "id": text(&q["id"], 200)?, "question": text(&q["question"], 2_000)?, "header": text(&q["header"], 60),
+            "id": id, "key": key, "question": text(&q["question"], 2_000)?, "header": text(&q["header"], 60),
             "options": options, "multiSelect": false,
             "custom": q["isOther"] == true || options.is_empty(), "secret": q["isSecret"] == true,
         }));
@@ -111,13 +135,18 @@ pub fn build_answers(agent: &str, payload: &Value, native_input: Option<&Value>,
     let mut provider = Map::new();
     let mut stored = vec![];
     for (q, a) in questions.iter().zip(answers) {
-        let labels: Vec<&str> = q["options"].as_array().into_iter().flatten().filter_map(|o| o["label"].as_str()).collect();
+        let options: Vec<&Value> = q["options"].as_array().into_iter().flatten().collect();
         let mut chosen: Vec<String> = vec![];
+        // DUO-AUD-0070: lo que viaja al proveedor es el valor literal de la opción elegida.
+        let mut natives: Vec<String> = vec![];
         for s in &a.selected {
-            if !labels.contains(&s.as_str()) {
+            let Some(option) = options.iter().find(|o| o["label"].as_str() == Some(s.as_str())) else {
                 bail!("La respuesta no coincide con las opciones de la pregunta.");
+            };
+            if !chosen.contains(s) {
+                chosen.push(s.clone());
+                natives.push(option["value"].as_str().unwrap_or(s).to_owned());
             }
-            if !chosen.contains(s) { chosen.push(s.clone()); }
         }
         let custom = a.custom.as_deref().map(str::trim).filter(|c| !c.is_empty()).map(str::to_owned);
         if custom.as_ref().is_some_and(|c| c.chars().count() > MAX_CUSTOM_CHARS) {
@@ -133,17 +162,20 @@ pub fn build_answers(agent: &str, payload: &Value, native_input: Option<&Value>,
         if count > 1 && q["multiSelect"] != true {
             bail!("Esta pregunta admite una sola respuesta.");
         }
-        let mut values = chosen.clone();
+        let mut values = natives;
         values.extend(custom.clone());
         let secret = q["secret"] == true;
+        // Interacciones anteriores a 1.0.12 no guardan `key`: se usa el texto o el id mostrado.
+        let key = q["key"].as_str().or_else(|| if agent == "claude" { q["question"].as_str() } else { q["id"].as_str() }).unwrap_or_default();
+        if provider.contains_key(key) {
+            bail!("La solicitud contiene preguntas con la misma clave.");
+        }
         match agent {
             "claude" => {
-                let question = q["question"].as_str().unwrap_or_default();
-                provider.insert(question.to_owned(), json!(values.join(", ")));
+                provider.insert(key.to_owned(), json!(values.join(", ")));
             }
             _ => {
-                let id = q["id"].as_str().unwrap_or_default();
-                provider.insert(id.to_owned(), json!({ "answers": values }));
+                provider.insert(key.to_owned(), json!({ "answers": values }));
             }
         }
         stored.push(json!({
@@ -165,6 +197,14 @@ pub fn build_answers(agent: &str, payload: &Value, native_input: Option<&Value>,
 /// La sesión que implementa no es la que propuso el plan: la versión aprobada viaja en el turno.
 pub fn needs_plan_text(plan: &Interaction, agent: &str, session: Option<&str>) -> bool {
     plan.agent != agent || plan.session_id.as_deref() != session || session.is_none()
+}
+
+/// Textos del turno para la sesión existente y para una sesión nueva (DUO-AUD-0019).
+pub fn plan_texts(base: String, plan: Option<&Interaction>, agent: &str, session: Option<&str>) -> (String, String) {
+    let Some(plan) = plan else { return (base.clone(), base) };
+    let block = approved_plan_block(plan);
+    let resume = if needs_plan_text(plan, agent, session) { format!("{base}{block}") } else { base.clone() };
+    (resume, format!("{base}{block}"))
 }
 
 pub fn approved_plan_block(plan: &Interaction) -> String {
@@ -303,22 +343,39 @@ impl Studio {
         if it.kind != "question" {
             bail!("Esta solicitud no es una pregunta.");
         }
-        let Some(live) = self.take_live(id) else {
-            bail!("Esta pregunta ya no admite respuesta.");
-        };
+        // DUO-AUD-0021: mismo orden y exclusión que answer_question. El canal nativo solo se retira
+        // después de guardar la decisión; si la escritura falla, la pregunta conserva su canal.
+        let run_id = self.live.lock().get(id).map(|l| l.run_id.clone()).ok_or_else(|| anyhow!("Esta pregunta ya no admite respuesta."))?;
+        let run = self.run(&run_id).ok_or_else(|| anyhow!("La ejecución que hizo la pregunta ya no está activa."))?;
+        let _io = run.approval_io.lock().await;
+        if !self.live.lock().contains_key(id) {
+            bail!("Esta pregunta ya se respondió.");
+        }
         if !self.db.transition_interaction(id, &["pending"], "dismissed", None)? {
             bail!("Esta pregunta ya se respondió.");
         }
+        let live = self.take_live(id).ok_or_else(|| anyhow!("Esta pregunta ya se respondió."))?;
         let response = match &live.native {
             Native::Claude { .. } => deny("El usuario prefirió no responder a estas preguntas. Continúa sin esa información o pregunta de otra forma en el chat."),
             Native::Codex { .. } => json!({ "answers": {} }),
         };
-        let _ = self.send_native(&live.native, response).await;
+        if let Err(err) = self.send_native(&live.native, response).await {
+            let _ = self.db.transition_interaction(id, &["dismissed"], "interrupted", None);
+            self.interaction_changed(id);
+            return Err(err);
+        }
         self.interaction_changed(id);
         Ok(())
     }
 
     // ---------- Planes ----------
+
+    /// Espera máxima a que el agente que propuso el plan se detenga antes de iniciar el turno de destino.
+    /// Las pruebas de simulación usan un plazo corto para reproducir DUO-AUD-0018 sin esperar 20 s.
+    #[cfg(not(test))]
+    const PLAN_HANDOFF_TIMEOUT: Duration = Duration::from_secs(20);
+    #[cfg(test)]
+    const PLAN_HANDOFF_TIMEOUT: Duration = Duration::from_secs(3);
 
     async fn wait_idle(&self, conversation_id: &str, timeout: Duration) -> bool {
         let start = std::time::Instant::now();
@@ -337,7 +394,7 @@ impl Studio {
     /// - En cualquier otro caso (plan de Codex, solicitud interrumpida u otro agente), la decisión inicia
     ///   un turno nuevo con `send`. Si el plan era de Claude Code y su solicitud sigue abierta, antes se
     ///   rechaza y se detiene esa ejecución: nunca trabajan dos agentes sobre el mismo plan.
-    pub async fn decide_plan(self: &Arc<Self>, id: &str, action: &str, feedback: Option<String>, send: Option<SendRequest>) -> Result<Value> {
+    pub async fn decide_plan(self: &Arc<Self>, id: &str, action: &str, feedback: Option<String>, send: Option<SendRequest>, account: Option<super::queue::AccountSelection>) -> Result<Value> {
         let it = self.db.get_interaction(id)?;
         if it.kind != "plan" {
             bail!("Esta solicitud no es un plan.");
@@ -383,7 +440,7 @@ impl Studio {
                 req.work_mode = Some("plan".into());
                 req.approved_plan = None;
                 req.text = feedback.clone();
-                self.decide_with_turn(&it, "changes_requested", &response, live_run, req).await
+                self.decide_with_turn(&it, "changes_requested", &response, live_run, req, account.as_ref()).await
             }
             "approve" => {
                 let target = send.as_ref().map(|s| s.agent.clone()).unwrap_or_else(|| it.agent.clone());
@@ -411,7 +468,7 @@ impl Studio {
                 req.work_mode = Some("build".into());
                 req.approved_plan = Some(id.to_owned());
                 req.purpose = None;
-                self.decide_with_turn(&it, "approved", &response, live_run, req).await
+                self.decide_with_turn(&it, "approved", &response, live_run, req, account.as_ref()).await
             }
             _ => bail!("Decisión no admitida."),
         }
@@ -419,11 +476,15 @@ impl Studio {
 
     /// Decisión que continúa en un turno nuevo. Resuelve antes la solicitud nativa abierta (si la hay)
     /// y espera a que su ejecución termine: los permisos de cada agente no se trasladan.
-    async fn decide_with_turn(self: &Arc<Self>, it: &Interaction, to: &str, response: &Value, live_run: Option<Arc<Run>>, req: SendRequest) -> Result<Value> {
+    async fn decide_with_turn(self: &Arc<Self>, it: &Interaction, to: &str, response: &Value, live_run: Option<Arc<Run>>, mut req: SendRequest, account: Option<&super::queue::AccountSelection>) -> Result<Value> {
         if req.conversation_id != it.conversation_id {
             bail!("El mensaje no pertenece a la conversación del plan.");
         }
-        req.validate()?;
+        self.freeze_permissions(&mut req)?;
+        let target = match account {
+            Some(account) => self.provider_target(&req.agent, account.account_id.as_deref())?,
+            None => self.active_provider_target(&req.agent)?,
+        };
         let busy_other = self.conv_runs.lock().get(&it.conversation_id).is_some_and(|r| live_run.as_ref().map_or(true, |l| &l.id != r));
         if busy_other {
             bail!("Ya hay un agente trabajando en esta conversación. Espera a que termine o detenlo.");
@@ -440,14 +501,17 @@ impl Studio {
             };
             let _ = self.send_native(&live.native, deny(&message)).await;
             let _ = self.cancel(&run.id).await;
-            if !self.wait_idle(&it.conversation_id, Duration::from_secs(20)).await {
+            if !self.wait_idle(&it.conversation_id, Self::PLAN_HANDOFF_TIMEOUT).await {
+                // DUO-AUD-0018: no se inició el turno de destino. La solicitud nativa ya se cerró, así
+                // que el plan vuelve a ser accionable como interrumpido para repetir la decisión.
+                let _ = self.db.transition_interaction(&it.id, &[to], "interrupted", Some(&Value::Null));
                 self.interaction_changed(&it.id);
-                bail!("{} no se detuvo a tiempo. La decisión queda guardada; vuelve a intentarlo cuando termine.", agent_label(&it.agent));
+                bail!("{} no se detuvo a tiempo. El plan sigue disponible; repite la decisión cuando termine.", agent_label(&it.agent));
             }
         }
         let started = {
             let _gate = self.lifecycle.lock();
-            self.start_run(req, None, None)
+            self.start_run_for(req, None, None, target)
         };
         match started {
             Ok(Some(started)) => {
@@ -530,6 +594,37 @@ mod tests {
     }
 
     #[test]
+    fn la_respuesta_conserva_claves_y_valores_nativos_literales() {
+        // DUO-AUD-0070: espacios extremos y textos largos no alteran la identidad del protocolo.
+        let long = format!("{}?", "x".repeat(2_100));
+        let input = json!({ "questions": [
+            { "question": "¿Qué rama? ", "options": [{ "label": "Principal " }, { "label": "Otra" }] },
+            { "question": long, "options": [{ "label": "Sí" }, { "label": "No" }] },
+        ] });
+        let payload = claude_questions(&input).unwrap();
+        assert_eq!(payload["questions"][0]["question"], "¿Qué rama?");
+        assert_eq!(payload["questions"][0]["options"][0]["label"], "Principal");
+        let one = |s: &str| Answer { selected: vec![s.into()], custom: None };
+        let (response, _) = build_answers("claude", &payload, Some(&input), &[one("Principal"), one("Sí")]).unwrap();
+        assert_eq!(response["updatedInput"]["answers"]["¿Qué rama? "], "Principal ");
+        assert_eq!(response["updatedInput"]["answers"][long.as_str()], "Sí");
+        // Dos preguntas o dos opciones que convergen al mostrarse son ambiguas y se rechazan.
+        assert!(claude_questions(&json!({ "questions": [
+            { "question": "¿A?", "options": [{ "label": "x" }] }, { "question": "¿A? ", "options": [{ "label": "y" }] },
+        ] })).is_some(), "claves literales distintas siguen siendo válidas");
+        assert!(claude_questions(&json!({ "questions": [{ "question": "¿B?", "options": [{ "label": "uno" }, { "label": "uno " }] }] })).is_none());
+        assert!(codex_questions(&json!({ "questions": [{ "id": "a", "question": "?" }, { "id": "a ", "question": "?" }] })).is_none());
+        let codex = codex_questions(&json!({ "questions": [{ "id": " q1", "question": "¿Nombre?" }] })).unwrap();
+        let (response, _) = build_answers("codex", &codex, None, &[Answer { selected: vec![], custom: Some("Ana".into()) }]).unwrap();
+        assert_eq!(response["answers"][" q1"]["answers"], json!(["Ana"]));
+        // Una interacción histórica sin `key` sigue respondiéndose con el texto mostrado.
+        let mut legacy = claude_questions(&claude_input()).unwrap();
+        for q in legacy["questions"].as_array_mut().unwrap() { q.as_object_mut().unwrap().remove("key"); }
+        let (response, _) = build_answers("claude", &legacy, Some(&claude_input()), &[one("SQLite"), one("Tests")]).unwrap();
+        assert_eq!(response["updatedInput"]["answers"]["¿Qué base de datos?"], "SQLite");
+    }
+
+    #[test]
     fn valida_antes_de_enviar() {
         let input = claude_input();
         let payload = claude_questions(&input).unwrap();
@@ -584,6 +679,13 @@ mod tests {
             status: "approved".into(), payload: json!({ "text": "1. Hacer X" }), response: Value::Null, created_at: 0, resolved_at: None,
         };
         assert!(!needs_plan_text(&plan, "codex", Some("t1")));
+        // DUO-AUD-0019: la alternativa de sesión nueva siempre lleva el plan aprobado.
+        let (resume, fresh) = plan_texts("Implementa".into(), Some(&plan), "codex", Some("t1"));
+        assert_eq!(resume, "Implementa");
+        assert!(fresh.starts_with("Implementa") && fresh.contains("<approved_plan"));
+        let (resume, fresh) = plan_texts("Implementa".into(), Some(&plan), "claude", Some("t1"));
+        assert!(resume.contains("<approved_plan") && fresh.contains("<approved_plan"));
+        assert_eq!(plan_texts("Hola".into(), None, "codex", None), ("Hola".to_owned(), "Hola".to_owned()));
         assert!(needs_plan_text(&plan, "codex", Some("t2")));
         assert!(needs_plan_text(&plan, "claude", Some("t1")));
         let block = approved_plan_block(&plan);

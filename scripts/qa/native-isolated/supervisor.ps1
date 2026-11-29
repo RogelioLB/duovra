@@ -1,0 +1,29 @@
+# Only called after the existing resource preflight. The job owns every descendant.
+$script:qaSupervisorDir=$PSScriptRoot
+function Invoke-QaSupervised {
+  param([string]$NodeScript,[string[]]$NodeArgs,[string]$Evidence,[string]$Root)
+  $ErrorActionPreference='Stop'
+  $node=(Get-Command node.exe -CommandType Application -ErrorAction Stop).Source
+  $scratch="$Evidence.scratch"
+  $sample="$Evidence.job.json"
+  if ((Test-Path -LiteralPath $Evidence) -or (Test-Path -LiteralPath $scratch) -or (Test-Path -LiteralPath $sample)) { throw 'QA: session path already exists' }
+  New-Item -ItemType Directory -Path (Split-Path -Parent $Evidence) -Force | Out-Null
+  New-Item -ItemType Directory -Path $scratch | Out-Null
+  $oldTemp=$env:TEMP
+  $oldTmp=$env:TMP
+  try {
+    Add-Type -Path (Join-Path $script:qaSupervisorDir 'JobSupervisor.cs')
+    $env:TEMP=$scratch
+    $env:TMP=$scratch
+    $arguments=@($NodeScript) + $NodeArgs + @("--session-evidence=$Evidence")
+    $accounting=[DuovraQaJob]::Run($node,$arguments,$Root,1800000)
+  } catch {
+    $accounting=[pscustomobject]@{assigned=$false;querySucceeded=$false;terminationSucceeded=$false;childExitCode=1;error=$_.Exception.Message}
+  } finally {
+    $env:TEMP=$oldTemp
+    $env:TMP=$oldTmp
+  }
+  $accounting | ConvertTo-Json -Depth 5 | Set-Content -LiteralPath $sample -Encoding UTF8
+  & $node (Join-Path $script:qaSupervisorDir 'finalize-session.mjs') $Evidence $sample | Out-Host
+  return $LASTEXITCODE
+}

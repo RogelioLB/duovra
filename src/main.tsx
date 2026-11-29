@@ -34,6 +34,16 @@ async function bootPreviewBar(space: string, lang: string | null) {
 }
 
 async function boot() {
+  // Solo el binario QA dedicado inyecta esta marca. El backend deniega bootstrap
+  // y mutaciones hasta que el lanzador haya acreditado la ventana y el entorno.
+  if ('__DUOVRA_ISOLATED_QA__' in window) {
+    const { invoke } = await import('./lib/tauriTransport');
+    const deadline = Date.now() + 30_000;
+    while (!(await invoke<boolean>('qa_ready'))) {
+      if (Date.now() >= deadline) throw new Error('QA: launcher accreditation timeout');
+      await new Promise(resolve => setTimeout(resolve, 200));
+    }
+  }
   const params = new URLSearchParams(location.search);
   const previewSpace = params.get('lp');
   if (previewSpace && /^[\w-]{1,64}$/.test(previewSpace)) return bootPreviewBar(previewSpace, params.get('lang'));

@@ -35,6 +35,7 @@ import type {
 import { getLocale, tr } from '../i18n';
 import { displayTitle } from '../lib/format';
 import { useActivityCenter } from './activityCenter';
+import { capLiveOutput } from '../lib/liveOutput';
 
 /** Vista principal. Ajustes ya no es una vista: se superpone a la actual (`settingsOpen`). */
 export type View = 'chat' | 'projects';
@@ -102,6 +103,7 @@ interface State {
   conversations: Conversation[];
   accounts: Account[];
   settings: Settings;
+  accountChanges: Partial<Record<AgentId, boolean>>;
   savedPulse: number;
   activeProjectId: string | null;
   /** Worktree activo del proyecto (1.0.9). `null`: directorio principal. */
@@ -236,11 +238,12 @@ export type RunEvent =
   | { type: 'pendingInteractions'; data: Array<{ conversationId: string; count: number }> }
   | { type: 'contextNote'; messageId: string; note: Message['contextNote'] }
   | { type: 'finished'; runId: string; conversationId: string; status: string; message: Message | null }
+  | { type: 'persistencePending'; runId: string; conversationId: string; items: TimelineItem[] }
   | { type: 'rateLimits'; agent: AgentId; data: unknown }
   /** El registro confirmó datos nuevos de un agente (catálogo o capacidades). */
   | { type: 'capabilitiesChanged'; agent: AgentId; checkedAt: number }
   /** Compactación nativa (1.0.11): la atiende el store de contexto. */
-  | { type: 'compaction'; conversationId: string; agent: AgentId; state: import('../lib/context').Compaction['state']; error?: string | null; detail?: import('../lib/context').Compaction };
+  | { type: 'compaction'; conversationId: string; agent: AgentId; generation?: string; state: import('../lib/context').Compaction['state']; error?: string | null; detail?: import('../lib/context').Compaction };
 
 let toastSeq = 0;
 let initStarted = false;
@@ -249,10 +252,30 @@ const draftTimers = new Map<string, number>();
 const pendingDrafts = new Map<string, string>();
 const catalogReads = new Map<AgentId, symbol>();
 const capabilityReads = new Map<AgentId, symbol>();
+const accountWrites = new Set<string>();
+export function accountSelectionPending(agent: AgentId): boolean {
+  return accountWrites.has('accounts.active.' + agent);
+}
+function selectedAccountId(settings: Record<string, unknown>, agent: AgentId): string | null {
+  const value = settings['accounts.active.' + agent];
+  if (value === undefined || value === null || value === '') return null;
+  if (typeof value !== 'string') throw new Error(tr('La selección de cuenta no es válida.'));
+  return value;
+}
 const preferenceWrites = new Map<string, Promise<unknown>>();
 const draftWrites = new Map<string, Promise<unknown>>();
 const queueReads = new Map<string, symbol>();
-const draftAttachmentWrites = new Map<string, Promise<void>>();
+const historyReads = new Map<string, symbol>();
+const interactionReads = new Map<string, symbol>();
+/** Generación de catálogo más reciente anunciada por agente (DUO-AUD-0067). */
+const capabilityGenerations = new Map<string, number>();
+/**
+ * Interacciones recibidas por evento mientras una lectura del historial está en curso
+ * (DUO-AUD-0032). El evento es posterior a la instantánea, así que esa lectura no las sustituye.
+ */
+const interactionsTouched = new Map<string, Set<string>>();
+const draftAttachmentWrites = new Map<string, Promise<unknown>>();
+const pendingDraftAttachments = new Map<string, string[]>();
 const pendingSends = new Map<string, { events: RunEvent[]; renamedManually: boolean }>();
 
 /** Creación en curso de un chat provisional: varias pulsaciones de «Nueva conversación» comparten una. */
@@ -279,6 +302,39 @@ function isAbandonable(conv: Conversation, s: State): boolean {
     && !s.queues[conv.id]?.entries.length && !pendingSends.has(conv.id);
 }
 
+function withoutKeys<T>(record: Record<string, T>, ids: Set<string>): Record<string, T> {
+  return Object.fromEntries(Object.entries(record).filter(([id]) => !ids.has(id)));
+}
+
+function purgeConversations(s: State, ids: Set<string>): Partial<State> {
+  for (const id of ids) {
+    const timer = draftTimers.get(id);
+    if (timer !== undefined) window.clearTimeout(timer);
+    draftTimers.delete(id);
+    pendingDrafts.delete(id);
+    pendingDraftAttachments.delete(id);
+    queueReads.delete(id);
+    historyReads.delete(id);
+    interactionReads.delete(id);
+    pendingSends.delete(id);
+  }
+  const tabs = s.panel.tabs.filter((tab) =>
+    (tab.kind !== 'visual' && tab.kind !== 'widget') || !tab.payload.conversationId || !ids.has(tab.payload.conversationId));
+  return {
+    conversations: s.conversations.filter((c) => !ids.has(c.id)),
+    messages: withoutKeys(s.messages, ids), prefs: withoutKeys(s.prefs, ids),
+    queues: withoutKeys(s.queues, ids), runs: withoutKeys(s.runs, ids),
+    interactions: withoutKeys(s.interactions, ids), pendingInteractions: withoutKeys(s.pendingInteractions, ids),
+    planReply: s.planReply && ids.has(s.planReply.conversationId) ? null : s.planReply,
+    composerInject: s.composerInject && ids.has(s.composerInject.conversationId) ? null : s.composerInject,
+    composerRequest: s.composerRequest && ids.has(s.composerRequest.conversationId) ? null : s.composerRequest,
+    chatFind: s.chatFind && ids.has(s.chatFind.conversationId) ? null : s.chatFind,
+    focusConversationId: s.focusConversationId && ids.has(s.focusConversationId) ? null : s.focusConversationId,
+    activityFinish: s.activityFinish && ids.has(s.activityFinish.conversationId) ? undefined : s.activityFinish,
+    panel: { ...s.panel, tabs, active: s.panel.active && s.panel.tabs.some((t) => t.id === s.panel.active) && !tabs.some((t) => t.id === s.panel.active) ? null : s.panel.active },
+  };
+}
+
 /** Descarta un chat provisional que se abandona vacío. El backend vuelve a comprobarlo antes de borrar. */
 async function discardIfEmpty(id: string | null) {
   if (!id) return;
@@ -297,16 +353,7 @@ async function discardIfEmpty(id: string | null) {
     return;
   }
   if (!removed) return;
-  pendingDrafts.delete(id);
-  useStore.setState((s) => {
-    const messages = { ...s.messages };
-    delete messages[id];
-    const prefs = { ...s.prefs };
-    delete prefs[id];
-    const queues = { ...s.queues };
-    delete queues[id];
-    return { conversations: s.conversations.filter((c) => c.id !== id), messages, prefs, queues };
-  });
+  useStore.setState((s) => purgeConversations(s, new Set([id])));
 }
 
 function focusComposer() {
@@ -330,6 +377,15 @@ export function activeSpace(s: Pick<State, 'activeProjectId' | 'activeWorktreeId
 /** Borrador vigente de una conversación: el tecleado más reciente o el guardado. */
 export function draftOf(conv: Conversation): string {
   return pendingDrafts.get(conv.id) ?? conv.draft;
+}
+
+/**
+ * El borrador vigente de la conversación sigue siendo exactamente `sent` (DUO-AUD-0069). Tras una
+ * confirmación asíncrona solo se vacía lo enviado; lo escrito mientras tanto se conserva.
+ */
+export function draftStillIs(conversationId: string, sent: string): boolean {
+  const conv = useStore.getState().conversations.find((c) => c.id === conversationId);
+  return !!conv && draftOf(conv) === sent;
 }
 
 export function catalogModels(c: CatalogState | undefined): ModelInfo[] {
@@ -380,6 +436,17 @@ function writeDraft(id: string, draft: string) {
   });
 }
 
+function writeDraftAttachments(id: string, paths: string[]) {
+  return writeInOrder(draftAttachmentWrites, id, async () => {
+    try {
+      await api.setDraftAttachments(id, paths);
+    } catch {
+      throw new Error(tr('No se pudieron guardar los adjuntos del borrador. Comprueba el acceso a los datos e inténtalo de nuevo.'));
+    }
+    if (pendingDraftAttachments.get(id) === paths) pendingDraftAttachments.delete(id);
+  });
+}
+
 function rememberPrefs(conv: Conversation, prefs: ComposerPrefs, saveModel: boolean): Conversation {
   const saved = saveModel ? { model: prefs.model, effort: prefs.effort } : conv.agentPrefs?.[prefs.agent];
   const previous = conv.lastAgent === prefs.agent;
@@ -415,6 +482,7 @@ export const useStore = create<State>((set, get) => ({
   conversations: [],
   accounts: [],
   settings: {},
+  accountChanges: {},
   savedPulse: 0,
   activeProjectId: null,
   activeWorktreeId: null,
@@ -550,15 +618,37 @@ export const useStore = create<State>((set, get) => ({
   },
 
   async setSetting(key, value, requirePersistence = false) {
+    const accountSetting = key === 'accounts.active.codex' || key === 'accounts.active.claude';
+    const accountAgent = key === 'accounts.active.codex' ? 'codex' : 'claude';
+    if (accountSetting) {
+      if (accountWrites.has(key)) throw new Error(tr('Espera a que termine el cambio de cuenta.'));
+      accountWrites.add(key);
+      set((s) => ({ accountChanges: { ...s.accountChanges, [accountAgent]: true } }));
+      requirePersistence = true;
+    }
     const remember = () => set((s) => ({ settings: { ...s.settings, [key]: value } }));
     if (!requirePersistence) remember();
     try {
       await api.setSetting(key, value);
-      if (requirePersistence) remember();
+      if (accountSetting) {
+        catalogReads.delete(accountAgent);
+        capabilityReads.delete(accountAgent);
+        set((s) => ({
+          settings: { ...s.settings, [key]: value },
+          catalogs: { ...s.catalogs, [accountAgent]: 'loading' },
+          capabilities: { ...s.capabilities, [accountAgent]: undefined },
+        }));
+        void get().refreshCatalog(accountAgent, true);
+      } else if (requirePersistence) remember();
       if (!key.startsWith('ui.')) set((s) => ({ savedPulse: s.savedPulse + 1 }));
     } catch (e) {
       if (requirePersistence) throw e;
       get().toast(tr('No se pudo guardar el ajuste: {error}', { error: errorText(e) }), 'error');
+    } finally {
+      if (accountSetting) {
+        accountWrites.delete(key);
+        set((s) => ({ accountChanges: { ...s.accountChanges, [accountAgent]: false } }));
+      }
     }
   },
 
@@ -602,10 +692,13 @@ export const useStore = create<State>((set, get) => ({
     void api.setSetting('ui.lastWorktreeId', space);
     if (previous !== id) void discardIfEmpty(previous);
     const snapshot = get().messages[id];
+    const read = Symbol();
+    historyReads.set(id, read);
     const queue = get().refreshQueue(id);
     void get().loadInteractions(id);
     try {
       const { messages } = await api.listMessages(id);
+      if (historyReads.get(id) !== read || !get().conversations.some((c) => c.id === id)) return;
       set((s) => ({
         messages: {
           ...s.messages,
@@ -613,7 +706,9 @@ export const useStore = create<State>((set, get) => ({
         },
       }));
     } catch (e) {
-      get().toast(tr('No se pudo cargar la conversación: {error}', { error: errorText(e) }), 'error');
+      if (historyReads.get(id) === read) get().toast(tr('No se pudo cargar la conversación: {error}', { error: errorText(e) }), 'error');
+    } finally {
+      if (historyReads.get(id) === read) historyReads.delete(id);
     }
     await queue;
   },
@@ -645,19 +740,20 @@ export const useStore = create<State>((set, get) => ({
       await api.deleteProject(id);
       const { activeProjectId } = get();
       set((s) => {
-        const prefs = { ...s.prefs };
-        for (const conv of s.conversations) if (conv.projectId === id) delete prefs[conv.id];
+        const ids = new Set(s.conversations.filter((c) => c.projectId === id).map((c) => c.id));
+        const spaces = new Set(s.worktrees.filter((w) => w.projectId === id).map((w) => w.id));
         return {
+          ...purgeConversations(s, ids),
           projects: s.projects.filter((p) => p.id !== id),
-          conversations: s.conversations.filter((c) => c.projectId !== id),
           worktrees: s.worktrees.filter((w) => w.projectId !== id),
-          prefs,
+          worktreeStatus: withoutKeys(s.worktreeStatus, spaces),
+          gitProjects: s.gitProjects.filter((p) => p !== id),
         };
       });
       if (activeProjectId === id) {
         const next = get().projects[0];
         if (next) await get().selectProject(next.id);
-        else set((s) => ({ activeProjectId: null, activeConversationId: null, activityFinish: undefined, panel: closeConversationWidgets(s.panel) }));
+        else set((s) => ({ activeProjectId: null, activeWorktreeId: null, activeConversationId: null, activityFinish: undefined, panel: { ...s.panel, tabs: [], active: null } }));
       }
     } catch (e) {
       get().toast(errorText(e), 'error');
@@ -756,13 +852,7 @@ export const useStore = create<State>((set, get) => ({
       await api.deleteConversation(id);
       const wasActive = get().activeConversationId === id;
       const conv = get().conversations.find((c) => c.id === id);
-      set((s) => {
-        const messages = { ...s.messages };
-        delete messages[id];
-        const prefs = { ...s.prefs };
-      delete prefs[id];
-      return { conversations: s.conversations.filter((c) => c.id !== id), messages, prefs };
-      });
+      set((s) => purgeConversations(s, new Set([id])));
       if (wasActive) {
         const next = get().conversations.find((c) => c.projectId === conv?.projectId && (c.worktreeId ?? null) === (conv?.worktreeId ?? null) && isListed(c));
         if (next) await get().selectConversation(next.id);
@@ -774,16 +864,17 @@ export const useStore = create<State>((set, get) => ({
   },
 
   async refreshCatalog(agent, refresh = false) {
+    const selected = get().settings['accounts.active.' + agent];
     const token = Symbol();
     catalogReads.set(agent, token);
     set((s) => ({ catalogs: { ...s.catalogs, [agent]: 'loading' } }));
     let result: CatalogState;
     try {
-      result = normalizeCatalog(await api.agentModels(agent, refresh));
+      result = normalizeCatalog(await api.agentModels(agent, refresh, selectedAccountId(get().settings, agent)));
     } catch (e) {
       result = { error: errorText(e) };
     }
-    if (catalogReads.get(agent) !== token) return;
+    if (catalogReads.get(agent) !== token || get().settings['accounts.active.' + agent] !== selected) return;
     catalogReads.delete(agent);
     set((s) => {
       const catalogs = { ...s.catalogs, [agent]: result };
@@ -800,18 +891,23 @@ export const useStore = create<State>((set, get) => ({
   },
 
   async refreshCapabilities(agent, refresh = false) {
+    const selected = get().settings['accounts.active.' + agent];
     const token = Symbol();
     capabilityReads.set(agent, token);
     set((s) => ({ capabilities: { ...s.capabilities, [agent]: 'loading' } }));
     let result: CapabilityState;
     try {
-      result = await api.agentCapabilities(agent, refresh);
+      result = await api.agentCapabilities(agent, refresh, selectedAccountId(get().settings, agent));
     } catch (e) {
       result = { error: errorText(e) };
     }
-    if (capabilityReads.get(agent) !== token) return;
+    if (capabilityReads.get(agent) !== token || get().settings['accounts.active.' + agent] !== selected) return;
     capabilityReads.delete(agent);
-    set((s) => ({ capabilities: { ...s.capabilities, [agent]: result } }));
+    // DUO-AUD-0067: un informe de una generación anterior a la anunciada mientras cargaba no se
+    // presenta como vigente; queda sin cargar para releerse desde la caché nueva.
+    const newer = capabilityGenerations.get(agent) ?? 0;
+    const outdated = !!result && typeof result === 'object' && 'checkedAt' in result && typeof result.checkedAt === 'number' && result.checkedAt < newer;
+    set((s) => ({ capabilities: { ...s.capabilities, [agent]: outdated ? undefined : result } }));
   },
 
   async refreshDetection() {
@@ -873,15 +969,10 @@ export const useStore = create<State>((set, get) => ({
   saveDraftAttachments(conversationId, update) {
     const conv = get().conversations.find((c) => c.id === conversationId);
     if (!conv) return;
-    const paths = update(conv.draftAttachments ?? []);
+    const paths = [...update(conv.draftAttachments ?? [])];
+    pendingDraftAttachments.set(conversationId, paths);
     set((s) => ({ conversations: s.conversations.map((c) => c.id === conversationId ? { ...c, draftAttachments: paths } : c) }));
-    const write = (draftAttachmentWrites.get(conversationId) ?? Promise.resolve())
-      .then(() => api.setDraftAttachments(conversationId, paths))
-      .catch((err) => get().toast(errorText(err), 'error'))
-      .finally(() => {
-        if (draftAttachmentWrites.get(conversationId) === write) draftAttachmentWrites.delete(conversationId);
-      });
-    draftAttachmentWrites.set(conversationId, write);
+    void writeDraftAttachments(conversationId, paths).catch((err) => get().toast(errorText(err), 'error'));
   },
 
   async refreshQueue(conversationId) {
@@ -889,7 +980,7 @@ export const useStore = create<State>((set, get) => ({
     queueReads.set(conversationId, token);
     try {
       const queue = await api.messageQueue(conversationId);
-      if (queueReads.get(conversationId) === token) {
+      if (queueReads.get(conversationId) === token && get().conversations.some((c) => c.id === conversationId)) {
         set((s) => ({ queues: { ...s.queues, [conversationId]: queue } }));
       }
     } catch (err) {
@@ -903,15 +994,19 @@ export const useStore = create<State>((set, get) => ({
     const { prefs, settings, catalogs } = get();
     const config = prefs[conversationId];
     if (!config || !canDispatch(config, catalogs[config.agent])) return false;
-    const account = settings['accounts.active.' + config.agent];
+    if (accountSelectionPending(config.agent)) {
+      get().toast(tr('Espera a que termine el cambio de cuenta.'), 'error');
+      return false;
+    }
     const conv = get().conversations.find((c) => c.id === conversationId);
     try {
+      const account = selectedAccountId(settings, config.agent);
       await api.enqueueMessage(crypto.randomUUID(), {
         conversationId, text, attachments, agent: config.agent, model: config.model, effort: config.effort,
         permissions: permissionsFor(conv, config.agent, settings), workMode: workModeFor(conv, config.agent),
-      }, typeof account === 'string' ? account : null, defer);
+      }, account, defer);
       await get().refreshQueue(conversationId);
-      get().toast('Mensaje encolado');
+      get().toast(tr('Mensaje encolado'));
       return true;
     } catch (err) {
       get().toast(errorText(err), 'error');
@@ -923,7 +1018,7 @@ export const useStore = create<State>((set, get) => ({
     try {
       await api.editQueuedMessage(id, request, replaceTarget, accountId);
       await get().refreshQueue(request.conversationId);
-      get().toast('Encargo actualizado');
+      get().toast(tr('Encargo actualizado'));
       return true;
     } catch (err) {
       get().toast(errorText(err), 'error');
@@ -943,25 +1038,41 @@ export const useStore = create<State>((set, get) => ({
   },
 
   async flushDrafts() {
-    for (const timer of draftTimers.values()) window.clearTimeout(timer);
-    draftTimers.clear();
-    if (pendingDrafts.size) {
-      set((s) => ({ conversations: s.conversations.map((conv) => {
-        const draft = pendingDrafts.get(conv.id);
-        return draft === undefined || draft === conv.draft ? conv : { ...conv, draft };
-      }) }));
+    // If the user edits during a write, flush the newest snapshot before allowing close.
+    do {
+      for (const timer of draftTimers.values()) window.clearTimeout(timer);
+      draftTimers.clear();
+      if (pendingDrafts.size) {
+        set((s) => ({ conversations: s.conversations.map((conv) => {
+          const draft = pendingDrafts.get(conv.id);
+          return draft === undefined || draft === conv.draft ? conv : { ...conv, draft };
+        }) }));
+      }
+      const drafts = [...pendingDrafts];
+      const attachments = [...pendingDraftAttachments];
+      const writingDraftIds = new Set(drafts.map(([id]) => id));
+      const writingAttachmentIds = new Set(attachments.map(([id]) => id));
+      await Promise.all([
+        ...[...draftWrites].filter(([id]) => !writingDraftIds.has(id)).map(([,write]) => write),
+        ...[...draftAttachmentWrites].filter(([id]) => !writingAttachmentIds.has(id)).map(([,write]) => write),
+        ...[...preferenceWrites.values()].map((write) => write.catch(() => undefined)),
+        ...drafts.map(([id, draft]) => writeDraft(id, draft)),
+        ...attachments.map(([id, paths]) => writeDraftAttachments(id, paths)),
+      ]);
+    } while (pendingDrafts.size || pendingDraftAttachments.size);
+    if (Object.values(get().runs).some((run) => run.persistencePending)) {
+      throw new Error(tr('Hay resultados pendientes de guardar. Espera a que se recuperen antes de cerrar.'));
     }
-    await Promise.all([
-      ...draftAttachmentWrites.values(),
-      ...[...preferenceWrites.values()].map((write) => write.catch(() => undefined)),
-      ...[...pendingDrafts].map(([id, draft]) => writeDraft(id, draft)),
-    ]);
   },
 
   async send(conversationId, text, attachments, options = {}) {
     const { prefs: byConversation, catalogs, settings } = get();
     const prefs = byConversation[conversationId];
     if (!prefs || !canDispatch(prefs, catalogs[prefs.agent])) return false;
+    if (accountSelectionPending(prefs.agent)) {
+      get().toast(tr('Espera a que termine el cambio de cuenta.'), 'error');
+      return false;
+    }
     const interruptRun = options.interrupt ? get().runs[conversationId] : undefined;
     if (options.interrupt && !interruptRun) return get().send(conversationId, text, attachments, { ...options, interrupt: false });
     if (interruptRun) {
@@ -971,10 +1082,10 @@ export const useStore = create<State>((set, get) => ({
     const owner = !pendingSends.has(conversationId);
     const pending = pendingSends.get(conversationId) ?? { events: [] as RunEvent[], renamedManually: false };
     if (owner) pendingSends.set(conversationId, pending);
-    const account = settings['accounts.active.' + prefs.agent];
     // Permisos explícitos y fijos para este mensaje: un encargo no hereda luego otros más amplios.
     const permissions = permissionsFor(get().conversations.find((c) => c.id === conversationId), prefs.agent, settings);
     try {
+      const account = selectedAccountId(settings, prefs.agent);
       // El backend decide bajo su bloqueo de ciclo de vida: inicia el turno o lo encola.
       const request: SendRequest = {
         conversationId,
@@ -991,8 +1102,8 @@ export const useStore = create<State>((set, get) => ({
       };
       // Interrumpir y continuar: el backend detiene la ejecución, espera su cierre y envía este mensaje.
       const result = interruptRun
-        ? await writeInOrder(preferenceWrites, conversationId, () => api.interruptAndSubmit(interruptRun.runId, request))
-        : await writeInOrder(preferenceWrites, conversationId, () => api.submitMessage(crypto.randomUUID(), request, typeof account === 'string' ? account : null));
+        ? await writeInOrder(preferenceWrites, conversationId, () => api.interruptAndSubmit(interruptRun.runId, request, account))
+        : await writeInOrder(preferenceWrites, conversationId, () => api.submitMessage(crypto.randomUUID(), request, account));
       if (result.mode === 'queued') {
         set((s) => ({
           queues: { ...s.queues, [conversationId]: result.queue },
@@ -1116,11 +1227,22 @@ export const useStore = create<State>((set, get) => ({
   },
 
   async loadInteractions(conversationId) {
+    const token = Symbol();
+    interactionReads.set(conversationId, token);
+    const touched = new Set<string>();
+    interactionsTouched.set(conversationId, touched);
     try {
       const list = await api.listInteractions(conversationId);
-      set((s) => ({ interactions: { ...s.interactions, [conversationId]: mergeInteractions(s.interactions[conversationId] ?? [], list) } }));
+      if (interactionReads.get(conversationId) !== token || !get().conversations.some((c) => c.id === conversationId)) return;
+      const fresh = list.filter((i) => !touched.has(i.id));
+      set((s) => ({ interactions: { ...s.interactions, [conversationId]: mergeInteractions(s.interactions[conversationId] ?? [], fresh) } }));
     } catch {
       // Sin historial de planes no se bloquea la conversación: las tarjetas muestran el texto del elemento.
+    } finally {
+      if (interactionReads.get(conversationId) === token) {
+        interactionReads.delete(conversationId);
+        interactionsTouched.delete(conversationId);
+      }
     }
   },
 
@@ -1159,12 +1281,16 @@ export const useStore = create<State>((set, get) => ({
       request = planRequest(conv, plan.agent, options.feedback ?? '', 'plan');
       if (!request) return false;
     }
+    if (request && accountSelectionPending(request.agent)) {
+      get().toast(tr('Espera a que termine el cambio de cuenta.'), 'error');
+      return false;
+    }
     const cid = plan.conversationId;
     const owner = !!request && !pendingSends.has(cid);
     const pending = pendingSends.get(cid) ?? { events: [] as RunEvent[], renamedManually: false };
     if (owner) pendingSends.set(cid, pending);
     try {
-      const result = await api.decidePlan(plan.id, action, options.feedback ?? null, request);
+      const result = await api.decidePlan(plan.id, action, options.feedback ?? null, request, request ? { accountId: selectedAccountId(state.settings, request.agent) } : null);
       if (result.mode === 'started' && result.started) {
         if (owner) pendingSends.delete(cid);
         get().handleRunEvent({ type: 'started', conversationId: cid, ...result.started });
@@ -1236,12 +1362,14 @@ export const useStore = create<State>((set, get) => ({
   },
 
   handleRunEvent(ev) {
+    if ('conversationId' in ev && !get().conversations.some((c) => c.id === ev.conversationId)) return;
     if (ev.type === 'capabilitiesChanged') {
       // Otra vista refrescó el registro: el catálogo cargado se relee de la caché (sin consultar la CLI).
       const { catalogs, capabilities } = get();
       const loaded = catalogs[ev.agent];
       if (loaded && loaded !== 'loading' && 'models' in loaded && (loaded.checkedAt ?? 0) < ev.checkedAt) void get().refreshCatalog(ev.agent);
       const report = capabilities[ev.agent];
+      capabilityGenerations.set(ev.agent, Math.max(capabilityGenerations.get(ev.agent) ?? 0, ev.checkedAt));
       if (report && report !== 'loading' && 'capabilities' in report && report.checkedAt < ev.checkedAt) {
         set((s) => ({ capabilities: { ...s.capabilities, [ev.agent]: undefined } }));
       }
@@ -1257,6 +1385,7 @@ export const useStore = create<State>((set, get) => ({
     }
     if (ev.type === 'interaction') {
       const cid = ev.conversationId;
+      interactionsTouched.get(cid)?.add(ev.interaction.id);
       set((s) => {
         const reply = s.planReply?.interactionId === ev.interaction.id && ev.interaction.status !== 'pending' && ev.interaction.status !== 'interrupted';
         return {
@@ -1267,7 +1396,7 @@ export const useStore = create<State>((set, get) => ({
       return;
     }
     if (ev.type === 'pendingInteractions') {
-      set({ pendingInteractions: Object.fromEntries(ev.data.map((r) => [r.conversationId, r.count])) });
+      set({ pendingInteractions: Object.fromEntries(ev.data.filter((r) => get().conversations.some((c) => c.id === r.conversationId)).map((r) => [r.conversationId, r.count])) });
       return;
     }
     if (ev.type === 'historyMessage') {
@@ -1285,6 +1414,14 @@ export const useStore = create<State>((set, get) => ({
       if (ev.type !== 'started') return;
     }
     switch (ev.type) {
+      case 'persistencePending': {
+        const run = state.runs[ev.conversationId];
+        if (run?.runId !== ev.runId) return;
+        set({ runs: { ...state.runs, [ev.conversationId]: {
+          ...run, items: ev.items, persistencePending: true, steerable: false, stopping: false, approvals: [],
+        } } });
+        return;
+      }
       case 'started': {
         const cid = ev.conversationId;
         if (state.runs[cid] || state.messages[cid]?.some((m) => m.id === ev.assistantMessage.id && m.status !== 'running')) return;
@@ -1305,7 +1442,7 @@ export const useStore = create<State>((set, get) => ({
       }
       case 'runReady': {
         const run = state.runs[ev.conversationId];
-        if (run?.runId === ev.runId) {
+        if (run?.runId === ev.runId && !run.persistencePending) {
           set({ runs: { ...state.runs, [ev.conversationId]: { ...run, ready: true, steerable: ev.steerable } } });
         }
         return;
@@ -1314,7 +1451,7 @@ export const useStore = create<State>((set, get) => ({
       case 'delta':
       case 'output': {
         const run = state.runs[ev.conversationId];
-        if (!run || run.runId !== ev.runId) return;
+        if (!run || run.runId !== ev.runId || run.persistencePending) return;
         let items = run.items;
         if (ev.type === 'item') items = upsertItem(items, ev.item);
         else {
@@ -1327,7 +1464,7 @@ export const useStore = create<State>((set, get) => ({
             }
           } else if (i !== -1) {
             items = items.slice();
-            items[i] = { ...items[i], output: (items[i].output ?? '') + ev.delta };
+            items[i] = { ...items[i], output: capLiveOutput((items[i].output ?? '') + ev.delta) };
           }
         }
         set({ runs: { ...state.runs, [ev.conversationId]: { ...run, items } } });
@@ -1345,7 +1482,7 @@ export const useStore = create<State>((set, get) => ({
       }
       case 'approval': {
         const run = state.runs[ev.conversationId];
-        if (!run || run.runId !== ev.runId) return;
+        if (!run || run.runId !== ev.runId || run.persistencePending) return;
         set({
           runs: {
             ...state.runs,
@@ -1427,11 +1564,11 @@ function isViewing(state: State, conversationId: string): boolean {
  * Aviso del sistema (Windows) para una ejecución o autorización fuera de la vista. El backend
  * compone el texto (sin prompts ni respuestas), respeta el ajuste y no repite la misma clave.
  */
-function notifyNativeOutOfView(state: State, notice: Omit<NativeNotice, 'title'>) {
+function notifyNativeOutOfView(state: State, notice: NativeNotice) {
   if (state.settings['notify.native'] === false) return;
   const conv = state.conversations.find((c) => c.id === notice.conversationId);
   if (!conv) return;
-  void api.notifyNative({ ...notice, title: displayTitle(conv.title), locale: getLocale() }).catch(() => undefined);
+  void api.notifyNative({ ...notice, locale: getLocale() }).catch(() => undefined);
 }
 
 /**

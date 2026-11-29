@@ -81,9 +81,9 @@ export default function VisualViewer({ source, title, path, initialPreview = tru
         <button className="btn-icon" type="button" onClick={(event) => changeZoom(event.currentTarget, 0.8)} aria-label={tr('Reducir zoom')} data-tip={tr('Reducir zoom')}><ZoomOut size={15} aria-hidden /></button>
         <button className="btn-icon" type="button" onClick={(event) => changeZoom(event.currentTarget, 1.25)} aria-label={tr('Aumentar zoom')} data-tip={tr('Aumentar zoom')}><ZoomIn size={15} aria-hidden /></button>
         {diagram ? <>
-          <button className="visual-mode" type="button" onClick={() => setDiagramMode('view')} aria-pressed={diagramMode === 'view'}>Ajustar a vista</button>
-          <button className="visual-mode" type="button" onClick={() => setDiagramMode('width')} aria-pressed={diagramMode === 'width'}>Ajustar a anchura</button>
-          <button className="visual-mode" type="button" onClick={() => setDiagramMode('actual')} aria-pressed={diagramMode === 'actual'}>Escala real</button>
+          <button className="visual-mode" type="button" onClick={() => setDiagramMode('view')} aria-pressed={diagramMode === 'view'}>{tr('Ajustar a vista')}</button>
+          <button className="visual-mode" type="button" onClick={() => setDiagramMode('width')} aria-pressed={diagramMode === 'width'}>{tr('Ajustar a anchura')}</button>
+          <button className="visual-mode" type="button" onClick={() => setDiagramMode('actual')} aria-pressed={diagramMode === 'actual'}>{tr('Escala real')}</button>
           <output className="visual-scale" aria-label={tr('Nivel de zoom')}>{Math.round(diagramZoom * 100)} %</output>
         </> : <>
           <button className="btn-icon" type="button" onClick={() => setZoom(null)} aria-pressed={zoom === null} aria-label={tr('Ajustar al espacio')} data-tip={tr('Ajustar al espacio')}><Minimize2 size={14} aria-hidden /></button>
@@ -93,7 +93,7 @@ export default function VisualViewer({ source, title, path, initialPreview = tru
           aria-pressed={backdrop === 'light'} aria-label={tr('Fondo claro')} data-tip={tr('Fondo claro')}>{backdrop === 'dark' ? <Sun size={15} aria-hidden /> : <Moon size={15} aria-hidden />}</button>}
       </>}
       {preview && content?.type === 'document' && <select className="visual-viewport" aria-label={tr('Anchura de la vista HTML')} value={viewport} onChange={(event) => setViewport(event.currentTarget.value as Viewport)}>
-        <option value="fit">Ajustar</option><option value="mobile">390 px</option><option value="desktop">1024 px</option>
+        <option value="fit">{tr('Ajustar')}</option><option value="mobile">390 px</option><option value="desktop">1024 px</option>
       </select>}
     </div>
     {preview && !content && <p className="visual-note selectable" role="status">

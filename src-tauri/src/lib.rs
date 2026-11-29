@@ -17,6 +17,8 @@ mod export;
 mod importer;
 mod live_preview;
 mod notify;
+mod qa_isolation;
+mod telemetry;
 mod util;
 mod workspace;
 mod worktrees;
@@ -36,9 +38,16 @@ fn typed_handler<F: Fn(tauri::ipc::Invoke) -> bool + Send + Sync + 'static>(f: F
     f
 }
 
+/// Contexto generado una sola vez; las pruebas de `Studio` construyen con él un `AppHandle` real.
+pub(crate) fn context() -> tauri::Context {
+    tauri::generate_context!()
+}
+
 pub fn run() {
+    let context = context();
+    qa_isolation::prepare(context.config()).expect("QA: preflight de identidad fallido");
     let _ = rustls::crypto::ring::default_provider().install_default();
-    tauri::Builder::default()
+    let mut builder = tauri::Builder::default()
         // Wry ejecuta sus scripts de inicialización también en subframes de WebView2.
         // Solo el documento principal puede utilizar el transporte nativo. El CSP del
         // visor corta además el transporte HTTP y el sandbox impide scripts del contenido.
@@ -48,16 +57,46 @@ pub fn run() {
                     value: undefined, configurable: false, writable: false
                 });
             }
-        "#)
-        .plugin(tauri_plugin_dialog::init())
-        .plugin(tauri_plugin_opener::init())
-        .plugin(tauri_plugin_notification::init())
-        .plugin(tauri_plugin_updater::Builder::new().build())
+        "#);
+    // Las rutas a archivos externos, login, avisos y distribución no se registran en la QA aislada.
+    if qa_isolation::current().is_none() {
+        builder = builder.plugin(tauri_plugin_dialog::init())
+            .plugin(tauri_plugin_opener::init())
+            .plugin(tauri_plugin_notification::init())
+            .plugin(tauri_plugin_updater::Builder::new().build());
+    }
+    builder
         .manage(distribution::Updates::default())
         .manage(backup::RestoreSelection::default())
         .manage(notify::Delivered::default())
         .manage(live_preview::LivePreview::default())
         .setup(|app| {
+            if let Some(session) = qa_isolation::current() {
+                app.manage(telemetry::Telemetry::new(None, &app.config().identifier, app.handle().clone()));
+                let db = session.open()?;
+                let proof = session.proof(&db)?;
+                app.manage(agents::Studio::new(app.handle().clone(), Arc::new(db)));
+                // No se crea ningún WebView ni se ejecuta bootstrap hasta confirmar el perfil.
+                let pending_proof = session.root.join("attestation.pending");
+                std::fs::write(&pending_proof, serde_json::to_vec(&proof)?)?;
+                std::fs::rename(pending_proof, session.root.join("attestation.json"))?;
+                let window = app.config().app.windows[0].clone();
+                let _window_handle = tauri::WebviewWindowBuilder::from_config(app, &window)?
+                    .data_directory(session.webview.clone())
+                    // WebView2 158 no aplica WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS cuando wry fija
+                    // AdditionalBrowserArguments en las opciones del entorno: se pasan por la API,
+                    // conservando los valores predeterminados de wry (DUO-AUD-0047).
+                    .additional_browser_args(&format!(
+                        "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection {}", session.browser_args))
+                    .initialization_script("Object.defineProperty(window, '__DUOVRA_ISOLATED_QA__', {value:true});")
+                    .on_navigation(qa_isolation::origin_allowed)
+                    .on_new_window(|_, _| tauri::webview::NewWindowResponse::Deny)
+                    .build()?;
+                #[cfg(feature = "qa-isolation")]
+                qa_isolation::start_bridge(_window_handle)?;
+                return Ok(());
+            }
+            app.manage(telemetry::Telemetry::new(app.path().app_data_dir().ok(), &app.config().identifier, app.handle().clone()));
             let open = || -> anyhow::Result<db::Db> {
                 let mut dir = app.path().app_data_dir()?;
                 // La verificación del propio binario de distribución usa un perfil desechable.
@@ -93,6 +132,15 @@ pub fn run() {
         })
         .invoke_handler({
         let handler = typed_handler(tauri::generate_handler![
+            qa_isolation::qa_attestation,
+            qa_isolation::qa_ready,
+            qa_isolation::qa_activate,
+            telemetry::telemetry_status,
+            telemetry::telemetry_set_consent,
+            telemetry::telemetry_acknowledge_notice,
+            telemetry::telemetry_set_objection,
+            telemetry::telemetry_ready,
+            telemetry::telemetry_record,
             commands::bootstrap,
             commands::create_project,
             commands::rename_project,
@@ -217,13 +265,35 @@ pub fn run() {
                 invoke.resolver.reject("Comando no permitido desde esta vista.");
                 return true;
             }
+            if let Some(session) = qa_isolation::current() {
+                let check = (|| -> anyhow::Result<()> {
+                    anyhow::ensure!(invoke.message.webview_ref().label() == "main" &&
+                        qa_isolation::origin_allowed(&invoke.message.webview_ref().url()?), "QA: origen no autorizado");
+                    let studio = invoke.message.webview_ref().app_handle().try_state::<Arc<agents::Studio>>()
+                        .ok_or_else(|| anyhow::anyhow!("QA: falta estado acreditado"))?;
+                    let tauri::ipc::InvokeBody::Json(args) = invoke.message.payload() else {
+                        anyhow::bail!("QA: IPC no JSON");
+                    };
+                    session.authorize(&studio.db, invoke.message.command(), args)
+                })();
+                if let Err(error) = check {
+                    invoke.resolver.reject(error.to_string());
+                    return true;
+                }
+            }
             handler(invoke)
         }
         })
-        .build(tauri::generate_context!())
+        .build(context)
         .expect("error al iniciar la aplicación")
         .run(|app, event| {
             if let tauri::RunEvent::Exit = event {
+                if let Some(analytics) = app.try_state::<telemetry::Telemetry>() {
+                    // Persistir el cierre local con presupuesto acotado. Nunca esperar a la red.
+                    tauri::async_runtime::block_on(async {
+                        let _ = tokio::time::timeout(std::time::Duration::from_millis(150), analytics.shutdown()).await;
+                    });
+                }
                 if let Some(studio) = app.try_state::<Arc<agents::Studio>>() {
                     studio.shutdown();
                 }

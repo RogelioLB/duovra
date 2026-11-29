@@ -1,3 +1,4 @@
+import './native-qa-blocked.mjs';
 // Validación de Duovra 1.0.0 Beta 2 en WebView2 real con proveedores simulados.
 // Uso habitual: node scripts/qa/beta2-build.mjs && node scripts/qa/beta2-webview.mjs
 // --personal-beta usa el perfil desechable de la candidata. --no-capture reutiliza la evidencia anterior.

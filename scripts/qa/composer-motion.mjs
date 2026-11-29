@@ -1,3 +1,4 @@
+import './native-qa-blocked.mjs';
 // QA dirigida sobre WebView2: conversación temporal, selección real de preferencias
 // y ejecuciones simuladas exclusivamente en memoria. No envía mensajes a proveedores.
 import assert from 'node:assert/strict';

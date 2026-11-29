@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import './native-qa-blocked.mjs';
 // Verifica WebView2, IPC, título automático y SQLite con un App Server local sin red.
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';

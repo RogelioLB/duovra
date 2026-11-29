@@ -59,18 +59,36 @@ export function integrationPrompt(worktree: Worktree, info: Integration): string
  * usuario la revisa, elige el agente y la envía.
  */
 export async function prepareIntegrationFlow(worktree: Worktree) {
-  const state = useStore.getState();
+  const startedIn = useStore.getState().activeConversationId;
   let info: Integration;
   try {
     info = await api.worktreeIntegration(worktree.id);
   } catch (err) {
-    state.toast(errorText(err), 'error');
+    useStore.getState().toast(errorText(err), 'error');
     return;
   }
-  const active = state.conversations.find((c) => c.id === state.activeConversationId);
-  if (!active || active.worktreeId !== worktree.id || state.runs[active.id]) {
-    await state.newConversation(worktree.projectId, worktree.id);
+  // DUO-AUD-0036: el destino se decide con el estado posterior a cada espera y nunca se inyecta en
+  // una conversación ajena al worktree. Si el usuario cambió de conversación entretanto, se respeta.
+  const state = useStore.getState();
+  if (state.activeConversationId !== startedIn) {
+    state.toast(tr('Se canceló la preparación de la integración porque cambiaste de conversación.'), 'error');
+    return;
   }
-  const id = useStore.getState().activeConversationId;
-  if (id) useStore.getState().injectDraft(id, integrationPrompt(worktree, info));
+  const belongs = (id: string | null) => {
+    const s = useStore.getState();
+    const conv = s.conversations.find((c) => c.id === id);
+    return !!conv && conv.projectId === worktree.projectId && conv.worktreeId === worktree.id ? conv : null;
+  };
+  const active = belongs(state.activeConversationId);
+  let target = active && !state.runs[active.id] ? active.id : null;
+  if (!target) {
+    await state.newConversation(worktree.projectId, worktree.id);
+    const created = useStore.getState().activeConversationId;
+    target = created && created !== startedIn && belongs(created) && !useStore.getState().runs[created] ? created : null;
+  }
+  if (!target) {
+    useStore.getState().toast(tr('No se pudo preparar la integración en una conversación de este worktree.'), 'error');
+    return;
+  }
+  useStore.getState().injectDraft(target, integrationPrompt(worktree, info));
 }

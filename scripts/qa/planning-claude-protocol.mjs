@@ -1,3 +1,4 @@
+import './native-qa-blocked.mjs';
 // QA 1.0.11 · fase 4: protocolo de planificación y preguntas de Claude Code SIN invocar modelos.
 //
 // Lanza la CLI instalada con los mismos argumentos que Duovra (`claude -p` + stream-json +
@@ -13,6 +14,7 @@ import { mkdirSync, mkdtempSync, writeFileSync, existsSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import readline from 'node:readline';
+import {assertClaudeManual,assertClaudeCancellation} from './protocol-oracles.mjs';
 
 const out = process.argv[2] ?? join(tmpdir(), 'duovra-qa-1.0.11-planning-claude');
 mkdirSync(out, { recursive: true });
@@ -139,11 +141,15 @@ function runClaude({ scenario, model, mode = 'plan', onControl, mcp = false, tim
     if (mcp) args.push('--mcp-config', mcpConfig, '--strict-mcp-config');
     const child = spawn('claude', args, { cwd: project, env, shell: true });
     const log = { scenario, model, mode, init: null, controls: [], toolUses: [], result: null, stderr: '' };
-    const write = (m) => child.stdin.write(JSON.stringify(m) + '\n');
+    const write = (m) => {
+      if(m.type==='control_request'&&m.request?.subtype==='interrupt'&&m.request_id==='qa-interrupt')log.interruptSent=true;
+      child.stdin.write(JSON.stringify(m) + '\n');
+    };
     child.stderr.on('data', (d) => { log.stderr += d; });
     readline.createInterface({ input: child.stdout }).on('line', async (line) => {
       let m; try { m = JSON.parse(line); } catch { return; }
       if (m.type === 'system' && m.subtype === 'init') log.init = { model: m.model, permissionMode: m.permissionMode, tools: m.tools };
+      if(m.type==='control_response'&&m.response?.request_id==='qa-interrupt'&&m.response?.subtype==='success')log.interruptAcknowledged=true;
       if (m.type === 'assistant' && !m.parent_tool_use_id) {
         for (const b of m.message?.content ?? []) if (b.type === 'tool_use') log.toolUses.push({ id: b.id, name: b.name, input: b.input });
       }
@@ -172,6 +178,16 @@ const check = async (name, fn) => {
   }
 };
 const modelsOf = (scenario) => [...new Set(requests.filter((r) => r.scenario === scenario).map((r) => r.model))];
+const observe = async (name, fn) => {
+  try {
+    const detail=await fn();
+    results.push({name,observation:true,detail});
+    console.log('OBS ',name);
+  } catch(error) {
+    results.push({name,observation:true,error:String(error?.message??error)});
+    console.log('OBS ERROR ',name);
+  }
+};
 
 // ---------- Escenarios ----------
 await check('modo plan con el alias «haiku»: la CLI sustituye el modelo (comportamiento a evitar)', async () => {
@@ -191,9 +207,9 @@ await check('modo plan con el ID exacto: la CLI pide Haiku (lo que hace Duovra)'
 });
 requests.length = 0;
 await check('modo manual con el alias: Haiku sin sustitución', async () => {
-  await runClaude({ scenario: 'model', model: 'haiku', mode: 'manual' });
+  const log=await runClaude({ scenario: 'model', model: 'haiku', mode: 'manual' });
   const models = modelsOf('model');
-  assert(models.every((m) => m.includes('haiku')), `modelos: ${models}`);
+  assertClaudeManual(log,models);
   return { requested: models };
 });
 
@@ -238,14 +254,12 @@ await check('cancelación con una pregunta pendiente: se deniega y se interrumpe
       write({ type: 'control_request', request_id: 'qa-interrupt', request: { subtype: 'interrupt' } });
       return { behavior: 'deny', message: 'La ejecución se canceló desde Duovra.' };
     } });
-  assert(log.result || log.exit !== null, 'la CLI no terminó');
-  const answered = requests.filter((r) => r.scenario === 'ask-cancel' && r.toolResult && !r.toolResult.isError);
-  assert.equal(answered.length, 0);
+  assertClaudeCancellation(log,requests);
   return { result: log.result?.subtype ?? null, exit: log.exit, timeout: !!log.timeout };
 });
 
 for (const [scenario, toolName] of [['write', 'Write'], ['bash', 'Bash'], ['read', 'Read']]) {
-  await check(`modo plan · ${toolName}: ¿pide aprobación al host?`, async () => {
+  await observe(`modo plan · ${toolName}: ¿pide aprobación al host?`, async () => {
     const log = await runClaude({ scenario, model: 'claude-haiku-5-5', onControl: () => ({ behavior: 'deny', message: 'QA: denegado' }) });
     const asked = log.controls.some((c) => c.tool === toolName);
     const after = requests.filter((r) => r.scenario === scenario && r.toolResult).at(-1);
@@ -254,7 +268,7 @@ for (const [scenario, toolName] of [['write', 'Write'], ['bash', 'Bash'], ['read
 }
 
 for (const [scenario, toolName] of [['mcp-write', 'mcp__qa__qa_write'], ['mcp-read', 'mcp__qa__qa_read']]) {
-  await check(`modo plan · MCP ${toolName}: ¿pide aprobación al host?`, async () => {
+  await observe(`modo plan · MCP ${toolName}: ¿pide aprobación al host?`, async () => {
     const log = await runClaude({ scenario, model: 'claude-haiku-5-5', mcp: true, onControl: () => ({ behavior: 'deny', message: 'QA: denegado' }) });
     const after = requests.filter((r) => r.scenario === scenario && r.toolResult).at(-1);
     return { offered: requests.some((r) => r.scenario === scenario && r.tools.includes(toolName)), askedHost: log.controls.some((c) => c.tool === toolName),
@@ -266,6 +280,7 @@ server.close();
 const report = { cli: 'claude 2.1.325 (instalada)', api: 'simulada en 127.0.0.1', results,
   requests: requests.map((r) => ({ scenario: r.scenario, model: r.model, toolResult: r.toolResult?.text.slice(0, 120) ?? null })) };
 writeFileSync(join(out, 'planning-claude-protocol.json'), JSON.stringify(report, null, 2));
-const failed = results.filter((r) => !r.ok).length;
-console.log(`\n${results.length - failed}/${results.length} comprobaciones · informe en ${join(out, 'planning-claude-protocol.json')}`);
+const checks=results.filter(r=>!r.observation);
+const failed = checks.filter((r) => !r.ok).length;
+console.log(`\n${checks.length - failed}/${checks.length} comprobaciones; ${results.length-checks.length} observaciones · informe en ${join(out, 'planning-claude-protocol.json')}`);
 process.exit(failed ? 1 : 0);

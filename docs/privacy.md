@@ -1,0 +1,169 @@
+# Política de privacidad / Privacy policy — Duovra
+
+**Versión 2.1 para Duovra 1.0.12.** Cubre la aplicación de escritorio Duovra (estadísticas de uso, reportes de errores y actualizaciones) y la web oficial `duovra.pages.dev`. Este documento describe el tratamiento implementado; no constituye una certificación de cumplimiento jurídico.
+
+Publicada en la web oficial: [español](https://duovra.pages.dev/privacidad) · [English](https://duovra.pages.dev/en/privacy). / *Published on the official website in Spanish and English.*
+
+*Fecha de entrada en vigor: 29 de noviembre de 2026.*
+
+## Español
+
+### 1. Responsable
+
+- Responsable del tratamiento: **Javier Yagües**, desarrollador del proyecto Duovra (España).
+- Correo de contacto y privacidad: **duovra.dev@gmail.com**.
+- Delegado de protección de datos: no designado (no es obligatorio para este tratamiento).
+
+Duovra es una aplicación de escritorio de código abierto (licencia MIT, `github.com/yagues1/duovra`), gratuita y sin publicidad.
+
+### 2. Qué se queda en tu equipo
+
+Tus proyectos, conversaciones, borradores, ajustes, copias de seguridad y cuentas registradas se guardan **solo en tu equipo**; Duovra no los envía a ningún servidor propio. Lo que envías a Claude Code o a Codex lo tratan Anthropic u OpenAI según sus propias condiciones, a través de las herramientas que tú instalas y configuras. Esta política no cubre esos servicios.
+
+Duovra solo se comunica con servicios propios o de terceros en los tres casos siguientes.
+
+### 3. Estadísticas de uso (Analytics)
+
+**Finalidad.** Conocer de forma agregada cómo se usa Duovra y cómo se comporta para mejorar la estabilidad, optimizar la aplicación y desarrollar nuevas funcionalidades. Sin publicidad, venta de datos, perfiles, decisiones automatizadas ni seguimiento entre aplicaciones, y sin cruzar los datos con otros tratamientos.
+
+**Base jurídica: tu consentimiento** (art. 6.1.a RGPD y art. 22.2 LSSI). La primera vez que abres Duovra, un aviso te pregunta una sola vez si quieres compartir estadísticas. «Compartir estadísticas» y «Continuar sin estadísticas» son igual de sencillos; ninguna opción está preseleccionada y **rechazar no limita ninguna función**. No se recoge ni se envía nada antes de que aceptes. Puedes retirar el consentimiento en cualquier momento en Ajustes → Datos y diagnóstico, con efecto inmediato y borrado de lo pendiente en tu equipo.
+
+**Qué se recopila** (solo si aceptas): aperturas, perfiles que aportan por primera vez, instalaciones activas por día y por mes, mensajes enviados (sin contenido), duración de las sesiones (intervalos), tiempo de arranque (intervalos), familias de modelos, funciones utilizadas, idioma de la interfaz, memoria RAM y uso de CPU (intervalos), cierres inesperados, códigos de errores internos y operaciones fallidas. El panel muestra además los **contadores públicos de descargas** de GitHub Releases, que no proceden de tu equipo.
+
+**Cómo funciona.**
+
+- Duovra calcula en tu equipo **totales por día UTC** (contadores e intervalos) y solo envía días ya cerrados. No envía la hora, valores exactos de rendimiento ni eventos individuales.
+- Los envíos **no llevan ningún identificador** de instalación, usuario, sesión, equipo ni cuenta, ni hashes o huellas digitales. Cada envío lleva un código aleatorio propio que solo sirve para no contarlo dos veces si se reintenta y que no permite relacionar envíos entre sí.
+- Para contar instalaciones activas, tu equipo aporta como máximo «1» por día y «1» por mes natural; lo que ya ha aportado se recuerda solo en tu equipo.
+- En el servidor, cada envío se suma a los totales del día y no se guarda por separado. Las cifras con menos de 3 aportaciones no se muestran en el panel.
+
+**Nunca** se envían: conversaciones, prompts, respuestas, código, nombres o contenidos de archivos, rutas, proyectos o repositorios, credenciales, claves, tokens, contraseñas, tu correo o identidad, ubicación, nombre del equipo, configuración individual, variables de entorno, comandos, terminal, capturas ni trazas.
+
+**Tu dirección IP.** Para entregar cada envío, tu dirección IP llega a Cloudflare. Duovra la usa solo unos segundos como clave de un limitador contra abusos; **no la guarda**, no la registra, no la combina con el contenido y no la usa para estadísticas (interés legítimo en proteger el servicio, art. 6.1.f RGPD).
+
+**Conservación.** Totales diarios: hasta 90 días (82 activos + 7 de copias de recuperación). Códigos de deduplicación: 10 días. En tu equipo, los totales pendientes caducan con la misma ventana y un envío no confirmado se descarta a los 8 días.
+
+### 4. Reportes de errores
+
+**Reportar un error** solo envía algo cuando completas el formulario, marcas la casilla de consentimiento y pulsas enviar (**base jurídica: consentimiento**, art. 6.1.a RGPD).
+
+- **Qué se envía:** el título, la descripción, los pasos, el resultado esperado y la categoría que escribes; la versión de Duovra; la plataforma (por ejemplo, «Windows (x86_64)»); un identificador aleatorio del reporte; la fecha; y, solo si la adjuntas, una captura de pantalla (reexportada como JPEG, sin metadatos, hasta 1 MB).
+- Antes del envío, Duovra oculta automáticamente correos electrónicos, tokens, claves privadas y contraseñas habituales que aparezcan en el texto. Aun así, **revisa lo que escribes y adjuntas**: no incluyas datos personales, credenciales ni información confidencial.
+- **Dónde se guarda:** el texto se registra como incidencia en un repositorio privado de GitHub (`yagues1/duovra-reports`); la captura y la correspondencia entre el identificador y la incidencia se guardan en una base privada de Cloudflare D1. Tu dirección IP se usa solo como clave de un limitador contra abusos y no se guarda.
+- **Conservación:** mientras la incidencia sea necesaria para analizar y resolver el error. Puedes pedir su supresión en cualquier momento escribiendo a duovra.dev@gmail.com e indicando el número de incidencia.
+
+### 5. Actualizaciones
+
+Si la búsqueda automática de actualizaciones está activada, Duovra consulta al iniciar y cada cuatro horas el archivo público de la última versión en GitHub Releases (`github.com/yagues1/duovra`). Al instalar una actualización, descarga el instalador desde GitHub y verifica su firma. Estas peticiones **no incluyen ningún dato tuyo** más allá de los inherentes a cualquier conexión (dirección IP y datos técnicos del navegador o cliente), que GitHub, Inc. trata como responsable independiente según su propia declaración de privacidad. Base jurídica: interés legítimo en mantener la aplicación segura y actualizada (art. 6.1.f RGPD). Puedes desactivar la búsqueda automática en Ajustes → Actualizaciones y avisos.
+
+### 6. Web oficial
+
+La web oficial `duovra.pages.dev` es un sitio estático alojado en **Cloudflare, Inc.**, que actúa como **encargado del tratamiento** (apartado 7). Para entregar las páginas y proteger el servicio, Cloudflare trata tu dirección IP y los datos técnicos de la petición (navegador, página solicitada, fecha). Duovra no activa registros de acceso, analítica de Cloudflare ni ninguna otra medición, y no recibe esos datos. Base jurídica: interés legítimo en ofrecer la web de forma segura (art. 6.1.f RGPD).
+
+La web **no usa cookies, analítica ni herramientas de medición**, no carga recursos de terceros, no tiene formularios y no recoge datos personales. Los enlaces de descarga llevan a GitHub, y los enlaces de apoyo (Ko-fi y Giveth) abren esas plataformas, que tratan tus datos según sus propias condiciones; Duovra no recibe información de tus visitas ni de tus aportaciones salvo lo que esas plataformas muestren públicamente. Las aportaciones son donaciones voluntarias: no dan acceso a funciones, ventajas ni contenidos.
+
+La dirección anterior, `duovra.vercel.app`, **solo redirige** a la web actual durante un periodo de transición, para que funcionen los enlaces de versiones anteriores de Duovra. Ya no sirve contenido, analítica ni medición; para responder con la redirección, Vercel Inc. trata la dirección IP y los datos técnicos de la petición según su propia declaración de privacidad.
+
+### 7. Proveedores y transferencias internacionales
+
+- **Cloudflare, Inc.** (Pages, Workers y D1) aloja la web y recibe las estadísticas y los reportes como **encargado del tratamiento**, en virtud de su acuerdo de tratamiento de datos (Cloudflare Customer DPA), incorporado a las condiciones del servicio. Cloudflare también trata metadatos de red para operar y proteger su red bajo su propia política de privacidad.
+- **GitHub, Inc.** aloja el repositorio privado de reportes y distribuye las versiones y actualizaciones.
+- **Google** se usa solo para que el responsable acceda al panel privado de estadísticas; no recibe tus datos.
+- **Vercel Inc.** solo sirve la redirección de la dirección anterior de la web (apartado 6).
+- Cloudflare y GitHub pueden tratar datos fuera del Espacio Económico Europeo (incluido EE. UU.). En el caso de Cloudflare, las transferencias se amparan en su certificación del **Marco de Privacidad de Datos UE-EE. UU.** y, de forma subsidiaria, en las **cláusulas contractuales tipo** de la Comisión Europea incluidas en su DPA.
+
+### 8. Tus derechos
+
+- Puedes ejercer tus derechos de acceso, rectificación, supresión, limitación, oposición y portabilidad escribiendo a **duovra.dev@gmail.com**. Responderemos en el plazo de un mes. No envíes conversaciones ni credenciales.
+- Las estadísticas ya recibidas son totales diarios sin identificadores, que no pueden asociarse a ti (art. 11 RGPD). Para los reportes, indica el número de incidencia.
+- Puedes retirar tu consentimiento en cualquier momento, sin que afecte a la licitud del tratamiento anterior.
+- Puedes reclamar ante la Agencia Española de Protección de Datos (aepd.es) o la autoridad de control de tu país.
+
+### 9. Seguridad
+
+HTTPS obligatorio; formatos cerrados y validados (las estadísticas rechazan cualquier campo identificativo); limitadores por dirección IP y presupuestos diarios; recepción y panel de estadísticas en servicios separados; panel accesible solo tras iniciar sesión con Google con un único usuario autorizado; repositorio y bases de datos privados; ningún secreto administrativo dentro de la aplicación.
+
+### 10. Cambios
+
+Cualquier cambio material se publicará aquí con su fecha. Si afecta a las estadísticas, el aviso inicial se mostrará de nuevo una sola vez.
+
+## English
+
+### 1. Controller
+
+- Controller: **Javier Yagües**, developer of the Duovra project (Spain).
+- Contact and privacy email: **duovra.dev@gmail.com**.
+- Data protection officer: not appointed (not required for this processing).
+
+Duovra is a free, ad-free, open-source desktop app (MIT, `github.com/yagues1/duovra`).
+
+### 2. What stays on your computer
+
+Your projects, conversations, drafts, settings, backups and registered accounts are stored **only on your computer**; Duovra does not send them to any server of its own. What you send to Claude Code or Codex is processed by Anthropic or OpenAI under their own terms, through the tools you install and configure. This policy does not cover those services.
+
+Duovra only communicates with its own or third-party services in the following three cases.
+
+### 3. Usage statistics (Analytics)
+
+**Purpose.** Aggregated understanding of how Duovra is used and how it behaves, to improve stability, optimize the app and develop new features. No advertising, data sales, profiling, automated decisions or cross-app tracking, and no combination with other processing.
+
+**Legal basis: your consent** (GDPR Art. 6(1)(a) and Spanish LSSI Art. 22(2)). The first time you open Duovra, a notice asks you once whether you want to share statistics. "Share statistics" and "Continue without statistics" are equally easy; neither is preselected and **declining does not limit any feature**. Nothing is collected or sent before you accept. You can withdraw consent at any time in Settings → Data and diagnostics; it takes effect immediately and deletes what is pending on your computer.
+
+**What is collected** (only if you accept): launches, profiles contributing for the first time, active installations per day and per month, messages sent (no content), session duration (ranges), startup time (ranges), model families, features used, interface language, RAM and CPU usage (ranges), unexpected closes, internal error codes and failed operations. The dashboard also shows the **public download counters** of GitHub Releases, which do not come from your computer.
+
+**How it works.**
+
+- Duovra computes **per-UTC-day totals** (counters and ranges) on your computer and only sends days that have ended. It does not send times of day, exact performance values or individual events.
+- Uploads **carry no identifier** for installation, user, session, device or account, and no hashes or fingerprints. Each upload carries its own random code used only to avoid counting it twice when retried; it cannot link uploads together.
+- To count active installations, your computer contributes at most "1" per day and "1" per calendar month; what it has already contributed is remembered only on your computer.
+- On the server, each upload is added to the day's totals and is not stored separately. Figures with fewer than 3 contributions are not shown on the dashboard.
+
+**Never** sent: conversations, prompts, responses, code, file names or contents, paths, projects or repositories, credentials, keys, tokens, passwords, your email or identity, location, computer name, individual configuration, environment variables, commands, terminal, screenshots or traces.
+
+**Your IP address.** To deliver each upload, your IP address reaches Cloudflare. Duovra uses it only for a few seconds as the key of an abuse rate limiter; it **does not store it**, log it, combine it with the content or use it for statistics (legitimate interest in protecting the service, GDPR Art. 6(1)(f)).
+
+**Retention.** Daily totals: up to 90 days (82 live + 7 of recovery copies). Deduplication codes: 10 days. On your computer, pending totals expire within the same window and an unconfirmed upload is discarded after 8 days.
+
+### 4. Bug reports
+
+**Report a bug** only sends something when you fill in the form, tick the consent box and press send (**legal basis: consent**, GDPR Art. 6(1)(a)).
+
+- **What is sent:** the title, description, steps, expected result and category you write; the Duovra version; the platform (for example, "Windows (x86_64)"); a random report identifier; the date; and, only if you attach it, a screenshot (re-exported as JPEG, without metadata, up to 1 MB).
+- Before sending, Duovra automatically hides email addresses, tokens, private keys and common passwords found in the text. Even so, **review what you write and attach**: do not include personal data, credentials or confidential information.
+- **Where it is stored:** the text is recorded as an issue in a private GitHub repository (`yagues1/duovra-reports`); the screenshot and the mapping between identifier and issue are stored in a private Cloudflare D1 database. Your IP address is used only as the key of an abuse rate limiter and is not stored.
+- **Retention:** for as long as the issue is needed to analyse and fix the bug. You can ask for its deletion at any time by writing to duovra.dev@gmail.com with the issue number.
+
+### 5. Updates
+
+If automatic update checks are enabled, Duovra checks the public latest-version file on GitHub Releases (`github.com/yagues1/duovra`) at launch and every four hours. When installing an update, it downloads the installer from GitHub and verifies its signature. These requests **include none of your data** beyond what any connection involves (IP address and technical client data), which GitHub, Inc. processes as an independent controller under its own privacy statement. Legal basis: legitimate interest in keeping the app secure and up to date (GDPR Art. 6(1)(f)). You can turn off automatic checks in Settings → Updates and notices.
+
+### 6. Official website
+
+The official website `duovra.pages.dev` is a static site hosted by **Cloudflare, Inc.**, acting as **processor** (section 7). To deliver the pages and protect the service, Cloudflare processes your IP address and technical request data (browser, requested page, date). Duovra does not enable access logs, Cloudflare analytics or any other measurement, and does not receive that data. Legal basis: legitimate interest in offering the website securely (GDPR Art. 6(1)(f)).
+
+The website **uses no cookies, analytics or measurement tools**, loads no third-party resources, has no forms and collects no personal data. Download links lead to GitHub, and support links (Ko-fi and Giveth) open those platforms, which process your data under their own terms; Duovra receives no information about your visits or contributions beyond what those platforms show publicly. Contributions are voluntary donations: they give no access to features, perks or content.
+
+The previous address, `duovra.vercel.app`, **only redirects** to the current website during a transition period, so links from earlier Duovra versions keep working. It no longer serves content, analytics or measurement; to answer with the redirect, Vercel Inc. processes the IP address and technical request data under its own privacy statement.
+
+### 7. Providers and international transfers
+
+- **Cloudflare, Inc.** (Pages, Workers and D1) hosts the website and receives statistics and bug reports as **processor**, under its data processing addendum (Cloudflare Customer DPA), incorporated into its terms of service. Cloudflare also processes network metadata to operate and protect its network under its own privacy policy.
+- **GitHub, Inc.** hosts the private bug-report repository and distributes releases and updates.
+- **Google** is used only for the controller to sign in to the private statistics dashboard; it does not receive your data.
+- **Vercel Inc.** only serves the redirect from the website's previous address (section 6).
+- Cloudflare and GitHub may process data outside the European Economic Area (including the US). For Cloudflare, transfers rely on its **EU-US Data Privacy Framework** certification and, as a fallback, on the European Commission's **standard contractual clauses** included in its DPA.
+
+### 8. Your rights
+
+- You may exercise your rights of access, rectification, erasure, restriction, objection and portability by writing to **duovra.dev@gmail.com**. We will reply within one month. Do not send conversations or credentials.
+- Statistics already received are daily totals without identifiers that cannot be linked to you (GDPR Art. 11). For bug reports, include the issue number.
+- You may withdraw consent at any time, without affecting the lawfulness of prior processing.
+- You may complain to the Spanish Data Protection Agency (aepd.es) or the supervisory authority of your country.
+
+### 9. Security
+
+Mandatory HTTPS; closed, validated formats (statistics reject any identifying field); per-IP rate limits and daily budgets; statistics ingestion and dashboard in separate services; dashboard reachable only after Google sign-in by a single authorized user; private repository and databases; no administrative secret inside the app.
+
+### 10. Changes
+
+Any material change will be published here with its date. If it affects statistics, the initial notice will be shown once again.

@@ -1,0 +1,600 @@
+//! Entorno nativo desechable de QA. Solo se habilita mediante el feature y la identidad
+//! dedicados; nunca comparte la ruta de datos, las CLIs ni los perfiles de producción.
+use anyhow::{anyhow, bail, ensure, Result};
+use serde_json::{json, Value};
+use std::{fs, path::{Path, PathBuf}, sync::{OnceLock, atomic::{AtomicBool, Ordering}}};
+use crate::db::Db;
+
+pub const IDENTIFIER: &str = "dev.duovra.studio.qa.isolated";
+const PROJECT_ID: &str = "qa-project";
+static SESSION: OnceLock<Session> = OnceLock::new();
+
+pub struct Session {
+    pub root: PathBuf,
+    pub webview: PathBuf,
+    nonce: String,
+    node: PathBuf,
+    activation_token: String,
+    activated: AtomicBool,
+    /// Argumentos WebView2 acreditados; se aplican mediante la API del entorno (DUO-AUD-0047).
+    pub browser_args: String,
+    /// Puerto loopback del puente CDP de QA (DUO-AUD-0047).
+    pub bridge_port: u16,
+}
+
+pub fn current() -> Option<&'static Session> { SESSION.get() }
+
+fn clean_path(path: &Path) -> Result<PathBuf> {
+    let metadata = fs::symlink_metadata(path)?;
+    ensure!(!metadata.file_type().is_symlink(), "QA: enlace no autorizado");
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        ensure!(metadata.file_attributes() & 0x400 == 0, "QA: reparse point no autorizado");
+    }
+    Ok(path.canonicalize()?)
+}
+
+fn exact(path: &Path, expected: &Path) -> Result<()> {
+    ensure!(clean_path(path)? == expected, "QA: ruta no autorizada");
+    Ok(())
+}
+
+fn check_build(identifier: &str, enabled: bool, dev: bool, automatic_window: bool, updater: bool) -> Result<bool> {
+    let isolated = identifier == IDENTIFIER;
+    ensure!(isolated == enabled, "QA: identidad y feature incompatibles");
+    if isolated {
+        ensure!(!dev && !automatic_window && !updater, "QA: configuración de arranque no aislada");
+    }
+    Ok(isolated)
+}
+
+pub fn prepare(config: &tauri::utils::config::Config) -> Result<()> {
+    if std::env::var_os("DUOVRA_ISOLATED_QA_SESSION").is_some() {
+        ensure!(config.identifier == IDENTIFIER, "QA: se intentó iniciar otro binario");
+    }
+    let updater = config.plugins.0.get("updater").and_then(|c| c["endpoints"].as_array()).is_some_and(|a| !a.is_empty());
+    if !check_build(&config.identifier, cfg!(feature = "qa-isolation"), tauri::is_dev(),
+        config.app.windows.iter().any(|w| w.create), updater)? {
+        return Ok(());
+    }
+    #[cfg(feature = "qa-isolation")]
+    {
+        ensure!(config.app.windows.len() == 1 && config.app.windows[0].label == "main" &&
+            matches!(&config.app.windows[0].url, tauri::WebviewUrl::App(_)), "QA: ventana no autorizada");
+        let nonce = std::env::var("DUOVRA_ISOLATED_QA_SESSION")?;
+        ensure!(uuid::Uuid::parse_str(&nonce)?.to_string() == nonce, "QA: identificador de sesión inválido");
+        let activation_token = std::env::var("DUOVRA_ISOLATED_QA_TOKEN")?;
+        ensure!(uuid::Uuid::parse_str(&activation_token)?.to_string() == activation_token && activation_token != nonce, "QA: token de activación inválido");
+        let temp = std::env::temp_dir().canonicalize()?;
+        let root = temp.join(format!("duovra-isolated-{nonce}"));
+        let provided = PathBuf::from(std::env::var_os("DUOVRA_ISOLATED_QA_ROOT").ok_or_else(|| anyhow!("QA: falta raíz"))?);
+        ensure!(provided.parent().ok_or_else(|| anyhow!("QA: falta directorio"))?.canonicalize()? == temp &&
+            provided.file_name() == root.file_name(), "QA: raíz no autorizada");
+        for key in ["HOME", "USERPROFILE", "APPDATA", "LOCALAPPDATA"] {
+            let expected = if matches!(key, "HOME" | "USERPROFILE") { provided.clone() } else { provided.join("data") };
+            ensure!(std::env::var_os(key).map(PathBuf::from).as_ref() == Some(&expected), "QA: perfil de entorno no autorizado");
+        }
+        let webview = root.join("webview");
+        let supplied_webview = PathBuf::from(std::env::var_os("WEBVIEW2_USER_DATA_FOLDER").ok_or_else(|| anyhow!("QA: falta perfil WebView2"))?);
+        ensure!(supplied_webview == provided.join("webview"), "QA: perfil WebView2 incorrecto");
+        let port: u16 = std::env::var("DUOVRA_ISOLATED_QA_PORT")?.parse()?;
+        ensure!(port >= 1024, "QA: puerto inválido");
+        // DUO-AUD-0047: sin depuración remota. WebView2 158 embebido no abre el puerto DevTools aunque reciba
+        // el argumento; el arnés usa el puente CDP propio (`start_bridge`) sobre `CallDevToolsProtocolMethod`.
+        let browser_args = r#"--disable-background-networking --disable-sync --disable-component-update --proxy-server=http://127.0.0.1:1 --proxy-bypass-list=<-loopback>;127.0.0.1 --host-resolver-rules="MAP * ~NOTFOUND, EXCLUDE 127.0.0.1""#.to_owned();
+        ensure!(std::env::var("WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS")? == browser_args, "QA: argumentos WebView2 no autorizados");
+        for (key, _) in std::env::vars_os() {
+            let key = key.to_string_lossy().to_ascii_uppercase();
+            ensure!(!key.starts_with("WEBVIEW2_") || matches!(key.as_str(),
+                "WEBVIEW2_USER_DATA_FOLDER" | "WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS"), "QA: override WebView2 no autorizado");
+        }
+        let node = clean_path(Path::new(&std::env::var_os("DUOVRA_ISOLATED_QA_NODE").ok_or_else(|| anyhow!("QA: falta Node"))?))?;
+        ensure!(node.is_file() && node.file_name().and_then(|n| n.to_str()).is_some_and(|n| n.eq_ignore_ascii_case("node.exe")), "QA: ejecutable de fixture inválido");
+        // create_dir, nunca create_dir_all: una raíz existente no se reutiliza.
+        fs::create_dir(&root)?;
+        exact(&root, &root)?;
+        for name in ["data", "project", "webview", "profiles", "tmp"] {
+            fs::create_dir(root.join(name))?;
+        }
+        std::env::set_var("TEMP", root.join("tmp"));
+        std::env::set_var("TMP", root.join("tmp"));
+        for agent in ["claude", "codex"] {
+            for suffix in ["a", "b", "default"] {
+                fs::create_dir(root.join("profiles").join(format!("{agent}-{suffix}")))?;
+            }
+        }
+        for (name, source) in [
+            ("claude-fixture.mjs", include_str!("../../scripts/qa/execution-queue-agent.mjs")),
+            ("codex-fixture.mjs", include_str!("../../scripts/qa/execution-queue-agent.mjs")),
+            ("visual-previews-content.mjs", include_str!("../../scripts/qa/visual-previews-content.mjs")),
+            ("interactive-views-content.mjs", include_str!("../../scripts/qa/interactive-views-content.mjs")),
+        ] {
+            fs::write(root.join(name), source.as_bytes())?;
+        }
+        fs::write(root.join("project").join("README.md"), "# Proyecto sintético de QA\n")?;
+        SESSION.set(Session { root, webview, nonce, node, activation_token, activated: AtomicBool::new(false), browser_args, bridge_port: port }).map_err(|_| anyhow!("QA: sesión duplicada"))?;
+    }
+    Ok(())
+}
+
+impl Session {
+    fn data(&self) -> PathBuf { self.root.join("data") }
+    fn project(&self) -> PathBuf { self.root.join("project") }
+    fn profile(&self, agent: &str, suffix: &str) -> PathBuf {
+        self.root.join("profiles").join(format!("{agent}-{suffix}"))
+    }
+    pub fn executable(&self, agent: &str, configured: Option<&str>) -> Option<PathBuf> {
+        if !matches!(agent, "claude" | "codex") { return None; }
+        let expected = self.root.join(format!("{agent}-fixture.mjs"));
+        let actual = Path::new(configured?);
+        exact(actual, &expected).ok()?;
+        #[cfg(feature = "qa-isolation")]
+        {
+            let source = include_str!("../../scripts/qa/execution-queue-agent.mjs");
+            if fs::read(&expected).ok()?.as_slice() != source.as_bytes() { return None; }
+            for (name, source) in [
+                ("visual-previews-content.mjs", include_str!("../../scripts/qa/visual-previews-content.mjs")),
+                ("interactive-views-content.mjs", include_str!("../../scripts/qa/interactive-views-content.mjs")),
+            ] {
+                let path = self.root.join(name);
+                exact(&path, &path).ok()?;
+                if fs::read(path).ok()?.as_slice() != source.as_bytes() { return None; }
+            }
+        }
+        Some(expected)
+    }
+    pub fn target(&self, agent: &str, id: Option<&str>, dir: Option<&str>) -> Result<String> {
+        ensure!(matches!(agent, "claude" | "codex"), "QA: agente no autorizado");
+        let expected = match id {
+            None => self.profile(agent, "default"),
+            Some(id) if id == format!("qa-{agent}-a") => self.profile(agent, "a"),
+            Some(id) if id == format!("qa-{agent}-b") => self.profile(agent, "b"),
+            _ => bail!("QA: cuenta no autorizada"),
+        };
+        exact(&expected, &expected)?;
+        if id.is_some() {
+            exact(Path::new(dir.ok_or_else(|| anyhow!("QA: falta perfil explícito"))?), &expected)?;
+        }
+        Ok(expected.to_string_lossy().into_owned())
+    }
+
+    pub fn open(&self) -> Result<Db> {
+        let path = self.data().join("studio.sqlite3");
+        ensure!(!path.exists(), "QA: SQLite existente");
+        let db = Db::open(&path)?;
+        db.create_project(PROJECT_ID, "QA · Proyecto aislado", &self.project().to_string_lossy())?;
+        for agent in ["claude", "codex"] {
+            for suffix in ["a", "b"] {
+                let id = format!("qa-{agent}-{suffix}");
+                db.add_account(&id, agent, &format!("QA simulada {agent} {suffix}"),
+                    Some(&self.profile(agent, suffix).to_string_lossy()))?;
+            }
+            db.set_setting(&format!("accounts.active.{agent}"), &json!(format!("qa-{agent}-a")))?;
+            db.set_setting(&format!("agents.{agent}.path"), &json!(self.root.join(format!("{agent}-fixture.mjs"))))?;
+        }
+        self.verify(&db)?;
+        Ok(db)
+    }
+
+    pub fn verify(&self, db: &Db) -> Result<()> {
+        exact(&self.root, &self.root)?;
+        exact(&self.webview, &self.webview)?;
+        exact(&db.data_dir().ok_or_else(|| anyhow!("QA: SQLite sin directorio"))?, &self.data())?;
+        exact(&db.database_path()?, &self.data().join("studio.sqlite3"))?;
+        let projects = db.list_projects()?;
+        ensure!(projects.len() == 1 && projects[0].id == PROJECT_ID && db.list_worktrees()?.is_empty(), "QA: proyectos no autorizados");
+        exact(Path::new(&projects[0].path), &self.project())?;
+        let accounts = db.list_accounts()?;
+        ensure!(accounts.len() == 4, "QA: número de cuentas inesperado");
+        for agent in ["claude", "codex"] {
+            for suffix in ["a", "b"] {
+                let id = format!("qa-{agent}-{suffix}");
+                let account = accounts.iter().find(|a| a.agent == agent && a.id == id).ok_or_else(|| anyhow!("QA: cuenta ausente"))?;
+                self.target(agent, Some(&account.id), account.config_dir.as_deref())?;
+            }
+            let key = format!("accounts.active.{agent}");
+            let selected = db.get_setting(&key).ok_or_else(|| anyhow!("QA: selección ausente"))?;
+            ensure!(selected.is_null() || selected.as_str().is_some_and(|id| id == format!("qa-{agent}-a") || id == format!("qa-{agent}-b")), "QA: selección no autorizada");
+            self.target(agent, None, None)?;
+            ensure!(self.executable(agent, db.get_setting_str(&format!("agents.{agent}.path")).as_deref()).is_some(), "QA: ejecutable no autorizado");
+        }
+        #[cfg(feature = "qa-isolation")]
+        for (name, source) in [
+            ("claude-fixture.mjs", include_str!("../../scripts/qa/execution-queue-agent.mjs")),
+            ("codex-fixture.mjs", include_str!("../../scripts/qa/execution-queue-agent.mjs")),
+            ("visual-previews-content.mjs", include_str!("../../scripts/qa/visual-previews-content.mjs")),
+            ("interactive-views-content.mjs", include_str!("../../scripts/qa/interactive-views-content.mjs")),
+        ] {
+            let path = self.root.join(name);
+            exact(&path, &path)?;
+            ensure!(fs::read(&path)?.as_slice() == source.as_bytes(), "QA: fixture alterado");
+        }
+        Ok(())
+    }
+
+    /// Los procesos simulados heredan únicamente variables necesarias y perfiles locales;
+    /// jamás se ejecuta una CLI del PATH ni un .cmd.
+    pub fn command(&self, program: &Path) -> tokio::process::Command {
+        let agent = ["claude", "codex"].into_iter().find(|agent| {
+            self.executable(agent, program.to_str()).is_some()
+        });
+        let mut cmd = match agent.filter(|_| exact(&self.node, &self.node).is_ok()) {
+            Some(agent) => {
+                let mut cmd = tokio::process::Command::new(&self.node);
+                cmd.arg(program).arg(agent);
+                cmd
+            }
+            None => tokio::process::Command::new(""),
+        };
+        cmd.env_clear();
+        for key in ["SystemRoot", "WINDIR"] {
+            if let Some(value) = std::env::var_os(key) { cmd.env(key, value); }
+        }
+        cmd.env("DUOVRA_QUEUE_FIXTURE", &self.root)
+            .env("CODEX_HOME", self.profile("codex", "default"))
+            .env("CLAUDE_CONFIG_DIR", self.profile("claude", "default"))
+            .env("HOME", &self.root).env("USERPROFILE", &self.root)
+            .env("APPDATA", self.data()).env("LOCALAPPDATA", self.data())
+            .env("TMP", self.root.join("tmp")).env("TEMP", self.root.join("tmp"))
+            .current_dir(self.project());
+        cmd
+    }
+
+    fn safe_attachments(&self, paths: &Value) -> Result<()> {
+        if paths.is_null() { return Ok(()); }
+        for path in paths.as_array().ok_or_else(|| anyhow!("QA: adjuntos inválidos"))? {
+            let path = Path::new(path.as_str().ok_or_else(|| anyhow!("QA: adjunto inválido"))?);
+            let canonical = clean_path(path)?;
+            ensure!(canonical.starts_with(self.project()) && canonical.is_file(), "QA: adjunto fuera del proyecto sintético");
+        }
+        Ok(())
+    }
+
+    pub fn authorize(&self, db: &Db, command: &str, args: &Value) -> Result<()> {
+        self.verify(db)?;
+        ensure!(allowed(command), "QA: comando fuera del contrato aislado");
+        ensure!(before_activation(command) || self.activated.load(Ordering::Acquire), "QA: sesión sin acreditar por el lanzador");
+        if command == "set_setting" {
+            let key = args["key"].as_str().unwrap_or_default();
+            ensure!(setting_allowed(key, &args["value"]), "QA: ajuste no autorizado");
+        }
+        self.safe_attachments(&args["attachments"])?;
+        self.safe_attachments(&args["paths"])?;
+        self.safe_attachments(&args["request"]["attachments"])?;
+        Ok(())
+    }
+
+    fn activate(&self, token: &str) -> Result<()> {
+        ensure!(token == self.activation_token, "QA: activación no autorizada");
+        self.activated.store(true, Ordering::Release);
+        Ok(())
+    }
+
+    pub fn proof(&self, db: &Db) -> Result<Value> {
+        self.verify(db)?;
+        Ok(json!({
+            "schema": 1, "identifier": IDENTIFIER, "nonce": self.nonce, "pid": std::process::id(),
+            "root": self.root, "database": clean_path(&db.database_path()?)?, "webview": self.webview,
+            "executable": clean_path(&std::env::current_exe()?)?, "node": self.node,
+            "project": self.project(), "accounts": db.list_accounts()?,
+            "executables": { "claude": self.root.join("claude-fixture.mjs"), "codex": self.root.join("codex-fixture.mjs") },
+            "defaultProfiles": { "claude": self.profile("claude", "default"), "codex": self.profile("codex", "default") },
+            "providerTransport": "local-stdio-fixtures", "reportingEnabled": false, "updaterEnabled": false,
+            "personalFallback": false, "webviewDirectoryConfigured": true
+            , "activated": self.activated.load(Ordering::Acquire)
+        }))
+    }
+}
+
+fn setting_allowed(key: &str, value: &Value) -> bool {
+    match key {
+        "accounts.active.claude" | "accounts.active.codex" => {
+            let agent = key.rsplit('.').next().unwrap_or_default();
+            value.is_null() || value.as_str().is_some_and(|id| id == format!("qa-{agent}-a") || id == format!("qa-{agent}-b"))
+        }
+        "claude.permissionMode" | "codex.approvalPolicy" | "codex.sandbox" |
+        "defaults.agent" | "ui.lastProjectId" | "ui.lastConversationId" | "ui.lastWorktreeId" |
+        "ui.sidebarCollapsed" | "ui.language" | "ui.textScale" | "appearance.animations" |
+        "appearance.intensity" | "appearance.hue" | "appearance.backdrop" |
+        "composer.fast" => value.is_null() || value.is_string() || value.is_boolean() || value.is_number(),
+        _ => false,
+    }
+}
+
+fn allowed(command: &str) -> bool {
+    matches!(command,
+        "qa_attestation" | "qa_ready" | "qa_activate" | "bootstrap" | "distribution_info" | "detect_agents" |
+        "agent_models" | "agent_capabilities" | "agent_account" | "codex_rate_limits" |
+        "create_conversation" | "rename_conversation" | "delete_conversation" |
+        "list_messages" | "search_conversations" | "set_draft" | "set_draft_attachments" |
+        "set_conversation_prefs" | "set_conversation_permissions" | "set_conversation_work_mode" |
+        "set_setting" | "discard_empty_conversation" | "forget_provider_session" |
+        "submit_message" | "send_message" | "enqueue_message" | "edit_queued_message" |
+        "message_queue" | "queue_overview" | "update_message_queue" | "reconcile_queued_message" |
+        "interrupt_and_submit" | "steer_run" | "cancel_run" | "respond_approval" |
+        "list_interactions" | "pending_interactions" | "answer_question" | "dismiss_question" |
+        "decide_plan" | "context_status" | "compact_native" | "goal_set" |
+        "memory_list" | "memory_save" | "memory_archive" | "memory_delete" | "memory_history" |
+        "set_context_prefs" | "usage_summary" | "run_insights" | "insights_usage" |
+        "insights_timeline" | "inspect_attachments" | "check_update" | "live_preview_state" |
+        "live_preview_server" | "live_preview_console" | "live_preview_network")
+}
+
+fn before_activation(command: &str) -> bool {
+    matches!(command, "qa_attestation" | "qa_ready" | "qa_activate")
+}
+
+pub fn origin_allowed(url: &tauri::Url) -> bool {
+    url.scheme() == "http" && url.host_str() == Some("tauri.localhost") &&
+        url.port_or_known_default() == Some(80) && url.username().is_empty() && url.password().is_none()
+}
+
+#[tauri::command]
+pub fn qa_attestation(studio: tauri::State<'_, std::sync::Arc<crate::agents::Studio>>) -> Result<Value, String> {
+    current().ok_or_else(|| "QA: instancia no aislada".to_owned())?.proof(&studio.db).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub fn qa_ready() -> Result<bool, String> {
+    Ok(current().ok_or("QA: instancia no aislada")?.activated.load(Ordering::Acquire))
+}
+
+#[tauri::command]
+pub fn qa_activate(token: String) -> Result<(), String> {
+    current().ok_or("QA: instancia no aislada")?.activate(&token).map_err(|e| e.to_string())
+}
+
+/// Métodos CDP que admite el puente de QA: evaluar en la página, teclado y captura. Nada más.
+#[cfg(feature = "qa-isolation")]
+const BRIDGE_METHODS: [&str; 4] = ["Runtime.evaluate", "Input.dispatchKeyEvent", "Page.captureScreenshot", "Page.getLayoutMetrics"];
+
+/// Tamaño máximo de una línea del puente: la autenticación es mínima; una petición, el código de
+/// una función de prueba. Una línea mayor cierra la conexión sin acumular memoria.
+#[cfg(any(test, feature = "qa-isolation"))]
+const BRIDGE_AUTH_LINE: usize = 4 * 1024;
+#[cfg(any(test, feature = "qa-isolation"))]
+const BRIDGE_REQUEST_LINE: usize = 1024 * 1024;
+/// Plazo para autenticarse: una conexión muda no bloquea al lanzador legítimo.
+#[cfg(any(test, feature = "qa-isolation"))]
+const BRIDGE_AUTH_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(if cfg!(test) { 1 } else { 5 });
+
+/// Parámetros admitidos por método. `Runtime.evaluate` no admite `includeCommandLineAPI` (daría
+/// `copy()` sobre el portapapeles del sistema y otras utilidades de consola) ni elegir contexto;
+/// la captura no admite recortes ni capturar más allá de la ventana.
+#[cfg(any(test, feature = "qa-isolation"))]
+fn bridge_params(method: &str, params: &serde_json::Map<String, Value>) -> Result<()> {
+    let keys: &[&str] = match method {
+        "Runtime.evaluate" => &["expression", "awaitPromise", "returnByValue", "userGesture", "silent", "timeout"],
+        "Input.dispatchKeyEvent" => &["type", "modifiers", "key", "code", "windowsVirtualKeyCode", "nativeVirtualKeyCode", "text", "unmodifiedText", "autoRepeat", "isKeypad"],
+        "Page.captureScreenshot" => &["format", "quality"],
+        "Page.getLayoutMetrics" => &[],
+        _ => bail!("QA: método CDP no autorizado"),
+    };
+    ensure!(params.keys().all(|k| keys.contains(&k.as_str())), "QA: parámetros CDP no autorizados");
+    match method {
+        "Runtime.evaluate" => {
+            ensure!(params.get("expression").is_some_and(Value::is_string), "QA: expresión inválida");
+            for flag in ["awaitPromise", "returnByValue", "userGesture", "silent"] {
+                ensure!(params.get(flag).is_none_or(Value::is_boolean), "QA: parámetros inválidos");
+            }
+            ensure!(params.get("timeout").is_none_or(|t| t.as_u64().is_some_and(|t| t <= 20_000)), "QA: plazo inválido");
+        }
+        "Input.dispatchKeyEvent" => ensure!(params.get("type").and_then(Value::as_str)
+            .is_some_and(|t| matches!(t, "keyDown" | "keyUp" | "rawKeyDown" | "char")), "QA: evento de teclado inválido"),
+        "Page.captureScreenshot" => ensure!(params.get("format").is_none_or(|f| matches!(f.as_str(), Some("png" | "jpeg"))), "QA: formato inválido"),
+        _ => {}
+    }
+    Ok(())
+}
+
+/// Comprueba una petición del puente: método de la lista cerrada y parámetros admitidos.
+#[cfg(any(test, feature = "qa-isolation"))]
+fn bridge_request(line: &str, allowed: &[&str]) -> Result<(Value, String, Value)> {
+    let msg: Value = serde_json::from_str(line)?;
+    let id = msg.get("id").cloned().filter(Value::is_u64).ok_or_else(|| anyhow!("QA: petición sin id"))?;
+    let method = msg["method"].as_str().filter(|m| allowed.contains(m)).ok_or_else(|| anyhow!("QA: método CDP no autorizado"))?;
+    let params = msg.get("params").cloned().unwrap_or_else(|| json!({}));
+    bridge_params(method, params.as_object().ok_or_else(|| anyhow!("QA: parámetros inválidos"))?)?;
+    Ok((id, method.to_owned(), params))
+}
+
+/// Lee una línea sin superar `max` bytes. `None` al cerrar el cliente; error si es mayor, no es
+/// UTF-8 o vence el plazo de lectura del socket.
+#[cfg(any(test, feature = "qa-isolation"))]
+fn read_bounded_line<R: std::io::BufRead>(reader: &mut R, max: usize) -> Result<Option<String>> {
+    use std::io::{BufRead, Read};
+    let mut buf = Vec::new();
+    let read = reader.by_ref().take(max as u64 + 1).read_until(b'\n', &mut buf)?;
+    if read == 0 { return Ok(None); }
+    ensure!(buf.last() == Some(&b'\n'), "QA: línea del puente demasiado larga o incompleta");
+    buf.pop();
+    if buf.last() == Some(&b'\r') { buf.pop(); }
+    Ok(Some(String::from_utf8(buf)?))
+}
+
+/// Comparación en tiempo constante del token (no depende de la posición del primer byte distinto).
+#[cfg(any(test, feature = "qa-isolation"))]
+fn token_matches(line: &str, token: &str) -> bool {
+    let Some(given) = serde_json::from_str::<Value>(line).ok().and_then(|v| v["token"].as_str().map(str::to_owned)) else { return false };
+    given.len() == token.len() && given.bytes().zip(token.bytes()).fold(0u8, |acc, (a, b)| acc | (a ^ b)) == 0
+}
+
+/// Atiende el puente: solo clientes loopback; el primero que se autentica a tiempo es el único
+/// servido. Al cerrarse, el puente termina y libera el puerto (no admite una segunda sesión).
+#[cfg(any(test, feature = "qa-isolation"))]
+fn serve_bridge(listener: std::net::TcpListener, token: &str, allowed: &[&str], mut call: impl FnMut(&str, Value) -> Result<Value>) {
+    use std::io::{BufReader, Write};
+    for stream in listener.incoming() {
+        let Ok(stream) = stream else { continue };
+        if !stream.peer_addr().is_ok_and(|a| a.ip().is_loopback()) { continue; }
+        if stream.set_read_timeout(Some(BRIDGE_AUTH_TIMEOUT)).is_err() { continue; }
+        let Ok(mut write) = stream.try_clone() else { continue };
+        let mut reader = BufReader::new(stream);
+        let authorized = matches!(read_bounded_line(&mut reader, BRIDGE_AUTH_LINE), Ok(Some(line)) if token_matches(&line, token));
+        // Tras autenticarse no hay plazo entre peticiones (el recorrido espera a la interfaz); cada
+        // llamada CDP tiene su propio límite de 20 s en `cdp::call`.
+        if !authorized || reader.get_ref().set_read_timeout(None).is_err() { continue; }
+        if write.write_all(b"{\"ready\":true}\n").is_err() { return; }
+        loop {
+            let Ok(Some(line)) = read_bounded_line(&mut reader, BRIDGE_REQUEST_LINE) else { break };
+            let reply = match bridge_request(&line, allowed) {
+                Ok((id, method, params)) => match call(&method, params) {
+                    Ok(result) => json!({ "id": id, "result": result }),
+                    Err(e) => json!({ "id": id, "error": e.to_string() }),
+                },
+                Err(e) => json!({ "id": Value::Null, "error": e.to_string() }),
+            };
+            if write.write_all(format!("{reply}\n").as_bytes()).is_err() { break; }
+        }
+        return;
+    }
+}
+
+/// DUO-AUD-0047: puente CDP de la compilación QA. WebView2 158 embebido no abre el puerto de depuración
+/// remota; este puente usa la API oficial `ICoreWebView2::CallDevToolsProtocolMethod` desde el propio
+/// proceso. Solo escucha en 127.0.0.1, en el puerto que asigna el lanzador, sirve una única conexión
+/// autenticada con el token de activación y una lista cerrada de métodos y parámetros. El lanzador
+/// entrega el token a la página una sola vez, para `qa_activate`, cuando el puente ya está servido.
+#[cfg(feature = "qa-isolation")]
+pub fn start_bridge(window: tauri::WebviewWindow) -> Result<()> {
+    let session = current().ok_or_else(|| anyhow!("QA: instancia no aislada"))?;
+    let listener = std::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, session.bridge_port))?;
+    let token = session.activation_token.clone();
+    std::thread::Builder::new().name("qa-cdp-bridge".into()).spawn(move || {
+        serve_bridge(listener, &token, &BRIDGE_METHODS, |method, params|
+            tauri::async_runtime::block_on(crate::live_preview::cdp::call(window.as_ref(), method, params)));
+    })?;
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn el_puente_cdp_solo_admite_la_lista_cerrada() {
+        let allowed = ["Runtime.evaluate"];
+        assert!(bridge_request(r#"{"id":1,"method":"Runtime.evaluate","params":{"expression":"1"}}"#, &allowed).is_ok());
+        for bad in [r#"{"id":1,"method":"Network.getCookies"}"#, r#"{"id":1,"method":"Target.createTarget","params":{}}"#,
+            r#"{"method":"Runtime.evaluate"}"#, r#"{"id":"x","method":"Runtime.evaluate"}"#, r#"{"id":2,"method":"Runtime.evaluate","params":[1]}"#, "no json"] {
+            assert!(bridge_request(bad, &allowed).is_err(), "{bad}");
+        }
+    }
+    #[test]
+    fn el_puente_cdp_valida_los_parametros_de_cada_metodo() {
+        let all = ["Runtime.evaluate", "Input.dispatchKeyEvent", "Page.captureScreenshot", "Page.getLayoutMetrics"];
+        for good in [r#"{"id":1,"method":"Runtime.evaluate","params":{"expression":"1","awaitPromise":true,"returnByValue":true,"userGesture":true}}"#,
+            r#"{"id":2,"method":"Input.dispatchKeyEvent","params":{"type":"rawKeyDown","modifiers":2,"key":",","code":"Comma","windowsVirtualKeyCode":188,"nativeVirtualKeyCode":188}}"#,
+            r#"{"id":3,"method":"Page.captureScreenshot","params":{"format":"png"}}"#, r#"{"id":4,"method":"Page.getLayoutMetrics"}"#] {
+            assert!(bridge_request(good, &all).is_ok(), "{good}");
+        }
+        for bad in [r#"{"id":1,"method":"Runtime.evaluate","params":{"expression":"copy(1)","includeCommandLineAPI":true}}"#,
+            r#"{"id":1,"method":"Runtime.evaluate","params":{"expression":"1","contextId":7}}"#,
+            r#"{"id":1,"method":"Runtime.evaluate","params":{"expression":"1","uniqueContextId":"x"}}"#,
+            r#"{"id":1,"method":"Runtime.evaluate","params":{}}"#, r#"{"id":1,"method":"Runtime.evaluate","params":{"expression":1}}"#,
+            r#"{"id":1,"method":"Runtime.evaluate","params":{"expression":"1","timeout":600000}}"#,
+            r#"{"id":1,"method":"Runtime.evaluate","params":{"expression":"1","awaitPromise":"si"}}"#,
+            r#"{"id":1,"method":"Input.dispatchKeyEvent","params":{"type":"mousePressed"}}"#,
+            r#"{"id":1,"method":"Page.captureScreenshot","params":{"captureBeyondViewport":true}}"#,
+            r#"{"id":1,"method":"Page.captureScreenshot","params":{"clip":{"x":0,"y":0,"width":100000,"height":100000,"scale":10}}}"#,
+            r#"{"id":1,"method":"Page.captureScreenshot","params":{"format":"webp"}}"#,
+            r#"{"id":1,"method":"Page.getLayoutMetrics","params":{"x":1}}"#] {
+            assert!(bridge_request(bad, &all).is_err(), "{bad}");
+        }
+    }
+    #[test]
+    fn el_puente_cdp_limita_lineas_y_compara_el_token() {
+        let mut ok = std::io::Cursor::new(b"{\"token\":\"t\"}\r\nresto".to_vec());
+        assert_eq!(read_bounded_line(&mut ok, 64).unwrap().as_deref(), Some(r#"{"token":"t"}"#));
+        assert!(read_bounded_line(&mut std::io::Cursor::new(vec![b'a'; 100]), 64).is_err(), "sin fin de línea ni límite");
+        assert!(read_bounded_line(&mut std::io::Cursor::new([vec![b'a'; 65], vec![b'\n']].concat()), 64).is_err());
+        assert!(read_bounded_line(&mut std::io::Cursor::new(Vec::new()), 64).unwrap().is_none());
+        assert!(token_matches(r#"{"token":"secreto"}"#, "secreto"));
+        for bad in [r#"{"token":"secretO"}"#, r#"{"token":"secret"}"#, r#"{"token":"secretoo"}"#, r#"{"token":1}"#, "secreto", ""] {
+            assert!(!token_matches(bad, "secreto"), "{bad}");
+        }
+    }
+    /// Puente real sobre TCP loopback, con un `call` simulado en lugar de WebView2: conexión muda,
+    /// token erróneo, línea excesiva, método y parámetros rechazados y una única sesión servida.
+    #[test]
+    fn el_puente_cdp_autentica_y_sirve_una_sola_sesion() {
+        use std::io::{BufRead, BufReader, Write};
+        use std::net::{TcpListener, TcpStream};
+        let listener = TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let calls = std::sync::Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+        let seen = calls.clone();
+        let server = std::thread::spawn(move || serve_bridge(listener, "secreto", &["Runtime.evaluate"], move |method, params| {
+            seen.lock().unwrap().push(format!("{method} {params}"));
+            Ok(json!({ "result": { "value": 2 } }))
+        }));
+        let connect = || { let s = TcpStream::connect(("127.0.0.1", port)).unwrap(); s.set_read_timeout(Some(std::time::Duration::from_secs(5))).unwrap(); s };
+        let closed = |s: TcpStream| { let mut line = String::new(); matches!(BufReader::new(s).read_line(&mut line), Ok(0) | Err(_)) };
+        // Conexión muda: vence el plazo de autenticación y se cierra sin bloquear el puente.
+        let started = std::time::Instant::now();
+        assert!(closed(connect()));
+        assert!(started.elapsed() < std::time::Duration::from_secs(4));
+        let mut wrong = connect();
+        wrong.write_all(b"{\"token\":\"otro\"}\n").unwrap();
+        assert!(closed(wrong));
+        let mut huge = connect();
+        let _ = huge.write_all(&vec![b'x'; BRIDGE_AUTH_LINE + 10]);
+        assert!(closed(huge));
+        let mut client = connect();
+        client.write_all(b"{\"token\":\"secreto\"}\n").unwrap();
+        let mut reader = BufReader::new(client.try_clone().unwrap());
+        let mut line = String::new();
+        reader.read_line(&mut line).unwrap();
+        assert_eq!(line.trim(), r#"{"ready":true}"#);
+        // Mientras dura la sesión servida, ninguna otra conexión se atiende.
+        let mut second = connect();
+        second.write_all(b"{\"token\":\"secreto\"}\n").unwrap();
+        for (request, expect_error) in [(r#"{"id":1,"method":"Runtime.evaluate","params":{"expression":"1+1"}}"#, false),
+            (r#"{"id":2,"method":"Network.getCookies"}"#, true),
+            (r#"{"id":3,"method":"Runtime.evaluate","params":{"expression":"copy(document.cookie)","includeCommandLineAPI":true}}"#, true)] {
+            client.write_all(format!("{request}\n").as_bytes()).unwrap();
+            line.clear();
+            reader.read_line(&mut line).unwrap();
+            let reply: Value = serde_json::from_str(&line).unwrap();
+            assert_eq!(reply.get("error").is_some(), expect_error, "{request}: {reply}");
+        }
+        assert_eq!(calls.lock().unwrap().len(), 1, "solo la petición válida llega a WebView2");
+        // Una línea mayor que el límite cierra la sesión y el puente termina: libera el puerto.
+        let _ = client.write_all(&vec![b'x'; BRIDGE_REQUEST_LINE + 10]);
+        line.clear();
+        assert!(matches!(reader.read_line(&mut line), Ok(0) | Err(_)));
+        server.join().unwrap();
+        assert!(closed(second), "la segunda conexión nunca se sirvió");
+        assert!(TcpListener::bind(("127.0.0.1", port)).is_ok(), "el puerto queda libre al terminar");
+    }
+    #[test]
+    fn identidad_feature_y_ventanas_deben_coincidir_antes_de_arrancar() {
+        assert!(check_build(IDENTIFIER, true, false, false, false).unwrap());
+        assert!(!check_build("dev.duovra.studio.beta", false, true, true, true).unwrap());
+        for args in [(IDENTIFIER,false,false,false,false), ("dev.duovra.studio.beta",true,false,false,false),
+            (IDENTIFIER,true,true,false,false), (IDENTIFIER,true,false,true,false), (IDENTIFIER,true,false,false,true)] {
+            assert!(check_build(args.0,args.1,args.2,args.3,args.4).is_err());
+        }
+    }
+    #[test]
+    fn contrato_qa_impide_mutar_las_fronteras_de_aislamiento() {
+        for cmd in ["create_project", "worktree_import", "import_sessions", "add_account", "remove_account", "start_login",
+            "backup_confirm_restore", "submit_report", "install_update", "live_preview_open_external", "live_preview_server_start"] {
+            assert!(!allowed(cmd), "{cmd}");
+        }
+        for cmd in ["bootstrap", "submit_message", "enqueue_message", "respond_approval", "qa_attestation"] { assert!(allowed(cmd)); }
+        assert!(setting_allowed("accounts.active.codex", &json!("qa-codex-b")));
+        assert!(setting_allowed("accounts.active.codex", &Value::Null));
+        assert!(!setting_allowed("accounts.active.codex", &json!("qa-claude-a")));
+        assert!(!setting_allowed("agents.codex.path", &json!("personal.exe")));
+        for cmd in ["bootstrap", "set_setting", "submit_message", "detect_agents"] {
+            assert!(!before_activation(cmd));
+        }
+        for cmd in ["qa_attestation", "qa_ready", "qa_activate"] { assert!(before_activation(cmd)); }
+        assert!(origin_allowed(&"http://tauri.localhost/index.html".parse().unwrap()));
+        for url in ["http://tauri.localhost.invalid", "https://tauri.localhost", "http://tauri.localhost:9333", "http://a@tauri.localhost"] {
+            assert!(!origin_allowed(&url.parse().unwrap()));
+        }
+    }
+}
+

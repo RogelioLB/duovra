@@ -71,7 +71,7 @@ export function AgentCapabilities() {
       {open && (
         <div className="px-4 pb-3">
           <div className="caps-toolbar">
-            <Segmented id="caps-agent" value={agent} onChange={setAgent} options={[{ value: 'claude', label: 'Claude Code' }, { value: 'codex', label: 'Codex' }]} />
+            <Segmented id="caps-agent" label={tr('Agente')} value={agent} onChange={setAgent} options={[{ value: 'claude', label: 'Claude Code' }, { value: 'codex', label: 'Codex' }]} />
           </div>
           <AgentReport key={agent} agent={agent} />
         </div>

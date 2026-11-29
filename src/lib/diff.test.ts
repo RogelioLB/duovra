@@ -25,3 +25,28 @@ describe('parseUnified', () => {
     expect(diffStats(lines)).toEqual({ added: 2, removed: 1 });
   });
 });
+
+// DUO-AUD-0054: contenido que empieza por «++»/«--» dentro de un bloque no es una cabecera.
+describe('parseUnified con contenido parecido a cabeceras', () => {
+  const patch = '--- a/f\n+++ b/f\n@@ -1,2 +1,2 @@\n---old\n++++new\n unchanged\n';
+  it('clasifica +++/--- de contenido como añadido y eliminado', () => {
+    const lines = parseUnified(patch);
+    expect(diffStats(lines)).toEqual({ added: 1, removed: 1 });
+    expect(lines.filter((l) => l.type === 'meta').map((l) => l.text)).toEqual(['--- a/f', '+++ b/f']);
+    expect(lines.find((l) => l.type === 'del')).toMatchObject({ text: '--old', oldNo: 1 });
+    expect(lines.find((l) => l.type === 'add')).toMatchObject({ text: '+++new', newNo: 1 });
+    expect(lines.find((l) => l.type === 'ctx')).toMatchObject({ text: 'unchanged', oldNo: 2, newNo: 2 });
+    expect(firstChangedLine(lines)).toBe(1);
+  });
+  it('reconoce cabeceras de un segundo archivo tras completar el bloque', () => {
+    const lines = parseUnified(`${patch}diff --git a/g b/g\n--- a/g\n+++ b/g\n@@ -3 +3 @@\n-x\n+y\n`);
+    expect(diffStats(lines)).toEqual({ added: 2, removed: 2 });
+    expect(lines.filter((l) => l.type === 'meta')).toHaveLength(5);
+    expect(lines.filter((l) => l.type === 'add').at(-1)).toMatchObject({ text: 'y', newNo: 3 });
+  });
+  it('conserva el aviso de final de archivo como metadato', () => {
+    const lines = parseUnified(['@@ -1 +1 @@', '-a', `${String.fromCharCode(92)} No newline at end of file`, '+b', ''].join('\n'));
+    expect(diffStats(lines)).toEqual({ added: 1, removed: 1 });
+    expect(lines.some((l) => l.type === 'meta' && l.text.startsWith(String.fromCharCode(92)))).toBe(true);
+  });
+});

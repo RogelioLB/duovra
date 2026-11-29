@@ -377,6 +377,7 @@ export interface Approval {
 }
 
 export interface RunView {
+  persistencePending?: boolean;
   ready?: boolean;
   steerable?: boolean;
   runId: string;

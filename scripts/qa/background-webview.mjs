@@ -1,3 +1,4 @@
+import './native-qa-blocked.mjs';
 // Validación en WebView2 real con adaptadores de protocolo locales (sin proveedores externos).
 // node scripts/qa/background-webview.mjs --baseline  captura la referencia del portable Beta 2 QA.
 // node scripts/qa/background-build.mjs && node scripts/qa/background-webview.mjs

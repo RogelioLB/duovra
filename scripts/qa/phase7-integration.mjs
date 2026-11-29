@@ -1,3 +1,4 @@
+import './native-qa-blocked.mjs';
 // Final cross-phase smoke test. Only the existing isolated loopback QA profile.
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
@@ -6,7 +7,7 @@ import { mkdtempSync, mkdirSync, readFileSync, writeFileSync, rmSync } from 'nod
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { chromium } from 'playwright-core';
-import { authorizeQaPage, selectAuthorizedQaPage, assertPlanDelivery, assertPlanHandoff } from './phase7-integration-helpers.mjs';
+import { authorizeQaPage, selectAuthorizedQaPage, assertPlanDelivery, assertPlanHandoff, assertSteerDelivery } from './phase7-integration-helpers.mjs';
 
 const qa = join(tmpdir(), 'duovra-qa-control');
 const log = () => readFileSync(join(qa, 'mock-fase6', 'requests.jsonl'), 'utf8').split(/\r?\n/).filter(Boolean).map(JSON.parse);
@@ -161,12 +162,16 @@ try {
     await prepare(c.id,'codex');
     await sendFromStore(c.id,'codex','QA-VERYSLOW Phase7 long turn');
     await wait(async()=>await page.locator('.send-btn').getAttribute('aria-keyshortcuts')==='Alt+Enter','steer ready');
+    const parent=await active(c.id);assert(parent?.messageId,'No active parent turn for steer');
+    const requestText='QA-STEER Phase7 additional direction '+crypto.randomUUID();
+    const from=log().length;
     const input=page.locator('.composer-input');
-    await input.fill('QA-STEER Phase7 additional direction');
+    await input.fill(requestText);
     await page.locator('.send-more').click();
     await page.locator('.popover .menu-item',{hasText:/Enviar ahora|Send now/}).click();
-    await wait(async()=>(await messages(c.id)).some(m=>m.role==='user'&&m.content.includes('Phase7 additional direction')),'steered message');
+    await wait(async()=>(await messages(c.id)).some(m=>m.role==='user'&&m.content===requestText),'steered message');
     assert.equal((await idle(c.id)).status,'done');
+    const steer=assertSteerDelivery(await messages(c.id),log(),{conversationId:c.id,parentMessageId:parent.messageId,requestText,from});
     // Steering can complete the mock turn immediately. Use a separate long
     // Claude turn for queue/interrupt, also verifying its unsupported steering.
     const q=await fresh('Phase7 queue');
@@ -187,7 +192,7 @@ try {
     assert.deepEqual((await messages(q.id)).filter(m=>m.role==='assistant').map(m=>m.status),['cancelled','done']);
     const queue=await invoke('message_queue',{conversationId:q.id});
     assert.equal(queue.entries.length,1);assert(queue.pauseReason);
-    return {steer:true,queuePreserved:true,paused:true};
+    return {steer,queuePreserved:true,paused:true};
   });
   if(!controlOnly&&!questionOnly&&!handoffOnly)await check('Git worktree, conversation and isolated Live Preview',async()=>{
     wt=await invoke('worktree_create',{projectId:project.id,request:{name:'QA branch',path:join(root,'branch'),branch:'qa-phase7',newBranch:true,base:'HEAD'}});
@@ -220,7 +225,7 @@ try {
     if(previous)await store('(s,id)=>s.selectConversation(id)',previous);
   }
   rmSync(root,{recursive:true,force:true});
-  writeFileSync(join(out,'integration.json'),JSON.stringify({results,errors,loopbackRequests:log().length-start,realModelCalls:0},null,2));
+  writeFileSync(join(out,'integration.json'),JSON.stringify({results,errors,loopbackRequests:log().length-start,externalModelCalls:'not measured by this oracle'},null,2));
   await browser.close();
 }
 process.exit(results.length===(handoffOnly||questionOnly?1:controlOnly?2:4)&&results.every(r=>r.ok)&&!errors.length?0:1);

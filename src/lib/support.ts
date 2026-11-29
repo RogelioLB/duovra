@@ -9,8 +9,8 @@ import type { Locale } from '../i18n';
  * Para añadir plataformas basta con editar la web (`duovra-web-prototype/src/lib/support.ts`).
  */
 export const SUPPORT_PAGE: Record<Locale, string> = {
-  es: 'https://duovra.vercel.app/#support',
-  en: 'https://duovra.vercel.app/en#support',
+  es: 'https://duovra.pages.dev/#support',
+  en: 'https://duovra.pages.dev/en#support',
 };
 
 export function supportUrl(locale: Locale): string {

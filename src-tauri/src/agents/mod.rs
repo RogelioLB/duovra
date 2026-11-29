@@ -15,6 +15,8 @@ pub mod interact;
 pub mod queue;
 pub mod shared_context;
 mod steer;
+#[cfg(test)]
+pub(crate) mod sim_tests;
 
 use anyhow::{anyhow, bail, Result};
 use parking_lot::Mutex;
@@ -25,11 +27,26 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
-use tauri::{AppHandle, Emitter};
+use tauri::{AppHandle, Emitter, Manager};
 use tokio::sync::mpsc::UnboundedSender;
 
 use crate::db::Db;
 use crate::util::new_id;
+use crate::telemetry::{Event as AnalyticsEvent, ErrorKind as AnalyticsError, Feature as AnalyticsFeature, Model as AnalyticsModel, Operation as AnalyticsOperation};
+
+// Los valores de catálogo se traducen a familias cerradas exclusivamente en memoria.
+// Nunca se serializa el identificador original, aunque un proveedor lo haya comunicado.
+fn analytics_model(agent: &str, model: &str) -> AnalyticsModel {
+    if agent == "claude" {
+        if model == "haiku" || model.starts_with("claude-haiku-") { return AnalyticsModel::ClaudeHaiku; }
+        if model == "sonnet" || model.starts_with("claude-sonnet-") { return AnalyticsModel::ClaudeSonnet; }
+        if model == "opus" || model.starts_with("claude-opus-") { return AnalyticsModel::ClaudeOpus; }
+    } else if agent == "codex" {
+        if model == "gpt-6" || model.starts_with("gpt-6-") || model.starts_with("gpt-6.") { return AnalyticsModel::CodexGpt6; }
+        if model == "gpt-5" || model.starts_with("gpt-5-") || model.starts_with("gpt-5.") { return AnalyticsModel::CodexGpt5; }
+    }
+    AnalyticsModel::Other
+}
 
 pub const AGENTS: [&str; 2] = ["claude", "codex"];
 
@@ -229,12 +246,14 @@ pub struct RunState {
     codex_usage: insights::CodexUsage,
     declined_claude_tools: HashSet<String>,
     last_flush: Option<Instant>,
+    dirty_progress: bool,
 }
 
 impl RunState {
     /// Inserta o actualiza un elemento por `id`. Los campos nuevos sustituyen a los anteriores;
     /// los ausentes se conservan (por ejemplo, la salida acumulada por deltas).
     pub fn upsert(&mut self, item: Value) -> Value {
+        self.dirty_progress = true;
         let id = item.get("id").and_then(Value::as_str).unwrap_or_default().to_string();
         if let Some(&i) = self.index.get(&id) {
             if let (Some(dst), Some(src)) = (self.items[i].as_object_mut(), item.as_object()) {
@@ -259,6 +278,7 @@ impl RunState {
 
     /// Añade texto a un elemento (`text` o `reasoning`), creándolo si no existe.
     pub fn append_text(&mut self, id: &str, kind: &str, delta: &str) {
+        self.dirty_progress = true;
         if !self.index.contains_key(id) {
             self.upsert(json!({ "id": id, "kind": kind, "status": "running", "text": "" }));
         }
@@ -271,6 +291,7 @@ impl RunState {
 
     pub fn append_output(&mut self, id: &str, delta: &str) {
         if let Some(&i) = self.index.get(id) {
+            self.dirty_progress = true;
             if let Some(obj) = self.items[i].as_object_mut() {
                 let cur = obj.get("output").and_then(Value::as_str).unwrap_or_default().to_string();
                 let mut next = cur + delta;
@@ -350,6 +371,7 @@ pub struct Run {
     pub cancel_requested: AtomicBool,
     approval_io: tokio::sync::Mutex<()>,
     finished: AtomicBool,
+    persistence_pending: AtomicBool,
     ready: AtomicBool,
     steerable: AtomicBool,
 }
@@ -408,14 +430,26 @@ pub struct Studio {
     pub(crate) live: Mutex<HashMap<String, interact::Live>>,
     installing_update: Mutex<bool>,
     lifecycle: Mutex<()>,
+    workspace_mutations: Mutex<HashSet<String>>,
     preparing: Mutex<HashSet<String>>,
     capturing: Mutex<HashSet<String>>,
     steering: Mutex<HashSet<String>>,
     shutting_down: AtomicBool,
     pub codex: tokio::sync::Mutex<HashMap<(PathBuf, Option<String>), Arc<codex::CodexServer>>>,
     pub registry: capabilities::Registry,
-    /// Compactaciones nativas en curso por conversación: (agente, estado).
-    compactions: Mutex<HashMap<String, (String, String)>>,
+    /// Compactaciones nativas en curso por conversación, con propietario único.
+    compactions: Mutex<HashMap<String, shared_context::CompactionOwner>>,
+}
+
+pub(crate) struct WorkspaceMutation<'a> {
+    studio: &'a Studio,
+    project: String,
+}
+
+impl Drop for WorkspaceMutation<'_> {
+    fn drop(&mut self) {
+        self.studio.workspace_mutations.lock().remove(&self.project);
+    }
 }
 
 impl Studio {
@@ -429,6 +463,7 @@ impl Studio {
             live: Mutex::new(HashMap::new()),
             installing_update: Mutex::new(false),
             lifecycle: Mutex::new(()),
+            workspace_mutations: Mutex::new(HashSet::new()),
             preparing: Mutex::new(HashSet::new()),
             capturing: Mutex::new(HashSet::new()),
             steering: Mutex::new(HashSet::new()),
@@ -441,6 +476,17 @@ impl Studio {
 
     pub fn emit(&self, payload: Value) {
         let _ = self.app.emit("run-event", payload);
+    }
+
+    pub(crate) fn analytics(&self, event: AnalyticsEvent) {
+        if let Some(analytics) = self.app.try_state::<crate::telemetry::Telemetry>() {
+            analytics.record(event);
+        }
+    }
+    pub(crate) fn analytics_agent(&self, child:&tokio::process::Child) {
+        if let Some(analytics)=self.app.try_state::<crate::telemetry::Telemetry>() {
+            analytics.register_agent(child);
+        }
     }
 
     pub fn run(&self, run_id: &str) -> Option<Arc<Run>> {
@@ -457,21 +503,13 @@ impl Studio {
                     "runId": r.id, "conversationId": r.conversation_id, "messageId": r.message_id,
                     "agent": r.agent, "model": r.model, "items": st.items,
                     "ready": r.ready.load(Ordering::SeqCst), "steerable": r.steerable.load(Ordering::SeqCst),
+                    "persistencePending": r.persistence_pending.load(Ordering::SeqCst),
                 })
             })
             .collect()
     }
 
     // ---------- Cuentas y ejecutables ----------
-
-    pub fn active_account(&self, agent: &str) -> Option<crate::db::Account> {
-        let id = self.db.get_setting_str(&format!("accounts.active.{agent}"))?;
-        self.db.list_accounts().ok()?.into_iter().find(|a| a.id == id && a.agent == agent)
-    }
-
-    pub fn config_dir(&self, agent: &str) -> Option<String> {
-        self.active_account(agent).and_then(|a| a.config_dir)
-    }
 
     pub fn executable(&self, agent: &str) -> Result<PathBuf> {
         crate::detect::resolve_executable(agent, self.db.get_setting_str(&format!("agents.{agent}.path")))
@@ -485,6 +523,25 @@ impl Studio {
     /// Permiso efectivo de un turno: el elegido en el mensaje o, si no lo trae, el ajuste global.
     pub fn permission(&self, chosen: Option<&String>, key: &str, default: &str) -> String {
         chosen.cloned().unwrap_or_else(|| self.setting_str(key, default))
+    }
+
+    // Las preferencias globales solo se consultan al aceptar un encargo. Una
+    // respuesta tardía, un plan o la cola no deben heredar un permiso posterior.
+    fn freeze_permissions(&self, request: &mut SendRequest) -> Result<()> {
+        request.validate()?;
+        let chosen = request.permissions.as_ref().cloned().unwrap_or_default();
+        let effective = if request.agent == "claude" {
+            Permissions { mode: Some(self.permission(chosen.mode.as_ref(), "claude.permissionMode", "manual")), ..Default::default() }
+        } else {
+            Permissions {
+                sandbox: Some(self.permission(chosen.sandbox.as_ref(), "codex.sandbox", "workspace-write")),
+                approval: Some(self.permission(chosen.approval.as_ref(), "codex.approvalPolicy", "on-request")),
+                ..Default::default()
+            }
+        };
+        effective.validate(&request.agent)?;
+        request.permissions = Some(effective);
+        Ok(())
     }
 
     pub fn setting_bool(&self, key: &str, default: bool) -> bool {
@@ -501,7 +558,7 @@ impl Studio {
     pub fn when_idle_for<T>(&self, purpose: &str, action: impl FnOnce() -> T) -> Result<T> {
         let gate = self.lifecycle.lock();
         let mut installing = self.installing_update.lock();
-        if *installing || !self.runs.lock().is_empty() || !self.preparing.lock().is_empty() || !self.steering.lock().is_empty() {
+        if *installing || !self.runs.lock().is_empty() || !self.preparing.lock().is_empty() || !self.capturing.lock().is_empty() || !self.steering.lock().is_empty() || !self.compactions.lock().is_empty() || !self.workspace_mutations.lock().is_empty() || self.shutting_down.load(Ordering::SeqCst) {
             return Err(anyhow!("Espera a que los agentes terminen o detén sus tareas antes de {purpose}."));
         }
         *installing = true;
@@ -510,6 +567,30 @@ impl Studio {
         let result = action();
         *self.installing_update.lock() = false;
         Ok(result)
+    }
+
+    // La reserva sobrevive a las consultas Git asíncronas; no se mantiene un mutex
+    // durante un await. Es por proyecto porque todos sus worktrees comparten Git.
+    pub(crate) fn reserve_workspace_mutation(&self, project: &str) -> Result<WorkspaceMutation<'_>> {
+        let _gate = self.lifecycle.lock();
+        self.ensure_workspace_available(project)?;
+        let busy = self.db.list_conversations()?.iter().filter(|c| c.project_id == project).any(|c| {
+            self.conv_runs.lock().contains_key(&c.id) || self.preparing.lock().contains(&c.id)
+                || self.steering.lock().contains(&c.id) || self.compacting(&c.id)
+        });
+        if busy || !self.capturing.lock().is_empty() {
+            return Err(anyhow!("Espera a que terminen las ejecuciones y operaciones pendientes antes de modificar el espacio."));
+        }
+        self.workspace_mutations.lock().insert(project.to_owned());
+        Ok(WorkspaceMutation { studio: self, project: project.to_owned() })
+    }
+
+    // Llamar bajo lifecycle antes de registrar un envío o una operación asíncrona.
+    fn ensure_workspace_available(&self, project: &str) -> Result<()> {
+        if *self.installing_update.lock() || self.shutting_down.load(Ordering::SeqCst) || self.workspace_mutations.lock().contains(project) {
+            return Err(anyhow!("El espacio está ocupado por una operación de mantenimiento."));
+        }
+        Ok(())
     }
 
     pub fn send(self: &Arc<Self>, mut req: SendRequest) -> Result<Value> {
@@ -523,10 +604,21 @@ impl Studio {
         self: &Arc<Self>, req: SendRequest, head: Option<&crate::db::queue::QueueEntry>,
         codex_server: Option<Arc<codex::CodexServer>>,
     ) -> Result<Option<Value>> {
+        let target = match head {
+            Some(entry) => entry.input.target.clone(),
+            None => self.active_provider_target(&req.agent)?,
+        };
+        self.start_run_for(req, head, codex_server, target)
+    }
+
+    fn start_run_for(
+        self: &Arc<Self>, mut req: SendRequest, head: Option<&crate::db::queue::QueueEntry>,
+        codex_server: Option<Arc<codex::CodexServer>>, target: queue::ProviderTarget,
+    ) -> Result<Option<Value>> {
         if *self.installing_update.lock() || self.shutting_down.load(Ordering::SeqCst) {
             return Err(anyhow!("La aplicación está cerrándose o iniciando el instalador de la actualización."));
         }
-        req.validate()?;
+        self.freeze_permissions(&mut req)?;
         if self.conv_runs.lock().contains_key(&req.conversation_id) || self.steering.lock().contains(&req.conversation_id) {
             return Err(anyhow!("Ya hay un agente trabajando en esta conversación. Espera a que termine o detenlo."));
         }
@@ -537,6 +629,7 @@ impl Studio {
             return Err(anyhow!("Los resúmenes de memoria no se pueden encolar. Espera a que termine la ejecución actual."));
         }
         let conv = self.db.get_conversation(&req.conversation_id)?;
+        self.ensure_workspace_available(&conv.project_id)?;
         let project = self.db.get_project(&conv.project_id)?;
         if head.is_some_and(|entry| entry.project_id != project.id) {
             return Err(anyhow!("El proyecto de este encargo cambió."));
@@ -548,10 +641,12 @@ impl Studio {
             return Err(anyhow!("La carpeta del proyecto no existe: {}", root));
         }
         let history = self.db.list_messages(&conv.id)?;
-        let (account_id, config_dir) = match head {
-            Some(entry) => (entry.input.target.account_id.clone(), entry.input.target.config_dir.clone()),
-            None => self.active_account(&req.agent).map(|a| (Some(a.id), a.config_dir)).unwrap_or_default(),
-        };
+        // Revalidar el perfil congelado antes de registrar la ejecución, sin releer la selección activa.
+        let current = self.provider_target(&req.agent, target.account_id.as_deref())?;
+        if current.config_dir != target.config_dir {
+            return Err(anyhow!("Cambió la configuración de la cuenta seleccionada."));
+        }
+        let (account_id, config_dir) = (target.account_id, target.config_dir);
         let stored = self.db.get_provider_session(&conv.id, &req.agent)?;
         let session = stored.clone().filter(|s| s.account_id == account_id);
         // Bifurcación o importación pendiente (fase 3): la conversación aún no tiene sesión propia de este
@@ -578,13 +673,12 @@ impl Studio {
             Some(id) => Some(self.db.approved_plan(&conv.id, id)?),
             None => None,
         };
-        if let Some(plan) = &approved {
-            if interact::needs_plan_text(plan, &req.agent, session.as_ref().map(|s| s.session_id.as_str())) {
-                user_text.push_str(&interact::approved_plan_block(plan));
-            }
-        }
+        // DUO-AUD-0019: una sesión nueva (si la reanudación falla) nunca conoce el plan, así que su
+        // alternativa siempre lleva la versión aprobada; la reanudación solo si no es la que lo propuso.
+        let fresh_text;
+        (user_text, fresh_text) = interact::plan_texts(user_text, approved.as_ref(), &req.agent, session.as_ref().map(|s| s.session_id.as_str()));
 
-        let (resume_plan, fresh_plan) = self.context_plans(&conv, &req.agent, &history, plan_session.as_ref(), &user_text, &root)?;
+        let (resume_plan, fresh_plan) = self.context_plans(&conv, &req.agent, &history, plan_session.as_ref(), &user_text, &fresh_text, &root)?;
         let mut provisional_note = resume_plan.as_ref().map(|p| p.note.clone()).unwrap_or(fresh_plan.note.clone());
         if let Some(purpose) = &req.purpose {
             provisional_note["purpose"] = json!(purpose);
@@ -639,6 +733,7 @@ impl Studio {
             cancel_requested: AtomicBool::new(false),
             approval_io: tokio::sync::Mutex::new(()),
             finished: AtomicBool::new(false),
+            persistence_pending: AtomicBool::new(false),
             ready: AtomicBool::new(false),
             steerable: AtomicBool::new(false),
         });
@@ -657,6 +752,21 @@ impl Studio {
         }));
         self.runs.lock().insert(run.id.clone(), run.clone());
         self.conv_runs.lock().insert(conv.id.clone(), run.id.clone());
+        self.analytics(AnalyticsEvent::Message {});
+        self.analytics(AnalyticsEvent::Model { model: analytics_model(&run.agent, run.resolved_request_model.as_deref().unwrap_or(&run.model)) });
+        if run.plan_mode { self.analytics(AnalyticsEvent::Feature { feature: AnalyticsFeature::Plans }); }
+
+        // Un único checkpoint periódico por ejecución, incluso durante el silencio del proveedor.
+        let checkpoint_studio = Arc::downgrade(self);
+        let checkpoint_run = Arc::downgrade(&run);
+        tauri::async_runtime::spawn(async move {
+            loop {
+                tokio::time::sleep(Duration::from_millis(1500)).await;
+                let (Some(studio), Some(run)) = (checkpoint_studio.upgrade(), checkpoint_run.upgrade()) else { break };
+                if run.is_finished() || studio.shutting_down.load(Ordering::SeqCst) { break; }
+                studio.maybe_flush(&run, true);
+            }
+        });
 
         let job = RunJob {
             run: run.clone(),
@@ -706,13 +816,21 @@ impl Studio {
     // ---------- Eventos de progreso desde los adaptadores ----------
 
     pub fn item(&self, run: &Run, item: Value) {
-        let merged = run.state.lock().upsert(item);
+        let merged = {
+            let mut state = run.state.lock();
+            if run.is_finished() { return; }
+            state.upsert(item)
+        };
         self.emit(json!({ "type": "item", "runId": run.id, "conversationId": run.conversation_id, "item": merged }));
         self.maybe_flush(run, false);
     }
 
     pub fn text_delta(&self, run: &Run, item_id: &str, kind: &str, delta: &str) {
-        run.state.lock().append_text(item_id, kind, delta);
+        {
+            let mut state = run.state.lock();
+            if run.is_finished() { return; }
+            state.append_text(item_id, kind, delta);
+        }
         self.emit(json!({
             "type": "delta", "runId": run.id, "conversationId": run.conversation_id,
             "itemId": item_id, "kind": kind, "delta": delta,
@@ -721,11 +839,16 @@ impl Studio {
     }
 
     pub fn output_delta(&self, run: &Run, item_id: &str, delta: &str) {
-        run.state.lock().append_output(item_id, delta);
+        {
+            let mut state = run.state.lock();
+            if run.is_finished() { return; }
+            state.append_output(item_id, delta);
+        }
         self.emit(json!({
             "type": "output", "runId": run.id, "conversationId": run.conversation_id,
             "itemId": item_id, "delta": delta,
         }));
+        self.maybe_flush(run, false);
     }
 
     pub fn run_ready(&self, run: &Run, steerable: bool) {
@@ -744,6 +867,8 @@ impl Studio {
     }
 
     pub fn set_session(&self, run: &Run, session_id: &str) {
+        // DUO-AUD-0017: un evento tardío de un Run cerrado no sustituye la sesión registrada después.
+        if run.is_finished() { return; }
         run.state.lock().session_id = Some(session_id.to_string());
         self.update_insights(run, json!({ "sessionId": session_id }));
         // Se guarda en cuanto se conoce, para poder reanudar aunque la ejecución falle después, pero
@@ -798,16 +923,16 @@ impl Studio {
     }
 
     fn maybe_flush(&self, run: &Run, force: bool) {
-        let (content, items) = {
-            let mut st = run.state.lock();
-            let due = st.last_flush.map_or(true, |t| t.elapsed() > Duration::from_millis(1500));
-            if !force && !due {
-                return;
-            }
-            st.last_flush = Some(Instant::now());
-            (st.content(), Value::Array(st.items.clone()))
-        };
-        let _ = self.db.update_message_progress(&run.message_id, &content, &items);
+        // Serializa snapshots; un checkpoint antiguo no puede adelantar a uno nuevo.
+        let mut st = run.state.lock();
+        if run.is_finished() || !st.dirty_progress { return; }
+        let due = st.last_flush.map_or(true, |t| t.elapsed() >= Duration::from_millis(1500));
+        if !force && !due { return; }
+        st.last_flush = Some(Instant::now());
+        match self.db.update_message_progress(&run.message_id, &st.content(), &Value::Array(st.items.clone())) {
+            Ok(()) => st.dirty_progress = false,
+            Err(err) => eprintln!("No se pudo guardar el checkpoint: {}", redact_secrets(&err.to_string())),
+        }
     }
 
     // ---------- Aprobaciones ----------
@@ -888,6 +1013,7 @@ impl Studio {
 
     pub async fn cancel(&self, run_id: &str) -> Result<()> {
         let run = self.run(run_id).ok_or_else(|| anyhow!("La ejecución ya terminó"))?;
+        if run.is_finished() { return Err(anyhow!("La ejecución ya terminó; espera a que se guarde el resultado.")); }
         {
             let _io = run.approval_io.lock().await;
             run.cancel_requested.store(true, Ordering::SeqCst);
@@ -944,7 +1070,9 @@ impl Studio {
 
     pub fn fail(self: &Arc<Self>, run_id: &str, error: &str) {
         if let Some(run) = self.run(run_id) {
-            run.state.lock().error = Some(error.to_string());
+            let mut st = run.state.lock();
+            if run.is_finished() { return; }
+            st.error = Some(redact_secrets(error));
         }
         self.finish(run_id, "failed");
     }
@@ -961,6 +1089,33 @@ impl Studio {
         } else {
             status
         };
+        if status == "failed" {
+            self.analytics(AnalyticsEvent::FailedOperation { operation: AnalyticsOperation::Send });
+            self.analytics(AnalyticsEvent::Error { error: AnalyticsError::Provider });
+        }
+        run.ready.store(false, Ordering::SeqCst);
+        run.steerable.store(false, Ordering::SeqCst);
+        if self.persist_finished(&run, status) { return; }
+        let studio = Arc::downgrade(self);
+        let run_id = run.id.clone();
+        let status = status.to_owned();
+        tauri::async_runtime::spawn(async move {
+            let mut delay = 2;
+            loop {
+                tokio::time::sleep(Duration::from_secs(delay)).await;
+                let Some(studio) = studio.upgrade() else { break };
+                if studio.shutting_down.load(Ordering::SeqCst) { break; }
+                let _gate = studio.lifecycle.lock();
+                let Some(run) = studio.run(&run_id) else { break };
+                if studio.persist_finished(&run, &status) { break; }
+                delay = (delay * 2).min(30);
+            }
+        });
+    }
+
+    /// Debe llamarse bajo lifecycle. Mientras falle SQLite se conserva el Run y su reserva.
+    fn persist_finished(self: &Arc<Self>, run: &Run, status: &str) -> bool {
+        let run_id = &run.id;
         let (content, items, usage, session, error, resolved_model) = {
             let mut st = run.state.lock();
             st.close_open_items(status);
@@ -969,7 +1124,7 @@ impl Studio {
                 Value::Array(st.items.clone()),
                 st.usage.clone(),
                 st.session_id.clone(),
-                st.error.clone(),
+                st.error.as_deref().map(redact_secrets),
                 st.resolved_model.clone(),
             )
         };
@@ -990,32 +1145,54 @@ impl Studio {
             }
             usage["fast"] = json!(true);
         }
-        let saved = self.db.finish_run(
-            &run.conversation_id, &run.message_id, run.queue_entry.as_deref(),
-            &content, &items, status, error.as_deref(), &usage, exact.as_deref(),
-        );
-        if let Err(err) = &saved {
-            let _ = self.db.storage_pause(&run.conversation_id, &run.message_id);
-            self.emit(json!({
-                "type": "queueError", "conversationId": run.conversation_id,
-                "message": format!("No se pudo guardar el resultado. Reinicia Duovra para revisarlo: {err}"),
-            }));
+        let pending = crate::db::pending_result::PendingResult {
+            conversation_id: run.conversation_id.clone(), message_id: run.message_id.clone(),
+            queue_entry: run.queue_entry.clone(), content, items, status: status.to_owned(),
+            error, usage, model: exact,
+        };
+        let saved = pending.commit(&self.db);
+        let msg = match saved {
+            Ok(msg) => msg,
+            Err(err) => {
+                if let Err(spool_error) = pending.spool(&self.db) {
+                    eprintln!("No se pudo guardar el diario del resultado: {}", redact_secrets(&spool_error.to_string()));
+                }
+                if !run.persistence_pending.swap(true, Ordering::SeqCst) {
+                    self.analytics(AnalyticsEvent::Error { error: AnalyticsError::Storage });
+                    let _ = self.db.result_storage_pause(&run.conversation_id, &run.message_id);
+                    self.approvals.lock().retain(|_, p| p.run_id() != run_id);
+                    self.forget_live(run);
+                    self.emit(json!({
+                        "type": "persistencePending", "runId": run_id,
+                        "conversationId": run.conversation_id, "items": pending.items,
+                    }));
+                    self.emit(json!({
+                        "type": "queueError", "conversationId": run.conversation_id,
+                        "message": "No se pudo guardar el resultado. Se conserva en memoria y se reintentará la escritura.",
+                    }));
+                }
+                eprintln!("No se pudo guardar el resultado: {}", redact_secrets(&err.to_string()));
+                return false;
+            }
+        };
+        if let Err(err) = pending.discard_committed_spool(&self.db) {
+            eprintln!("No se pudo retirar el diario del resultado: {}", redact_secrets(&err.to_string()));
         }
-        let msg = saved.ok();
-        self.settle_delivery(&run, session.as_deref(), msg.as_ref().map(|m| m.seq));
+        self.settle_delivery(run, session.as_deref(), Some(msg.seq));
         let _ = self.db.touch_conversation(&run.conversation_id);
         self.runs.lock().remove(run_id);
         self.conv_runs.lock().remove(&run.conversation_id);
         self.approvals.lock().retain(|_, p| p.run_id() != run_id);
-        self.forget_live(&run);
+        self.forget_live(run);
         self.emit(json!({
             "type": "finished", "runId": run_id, "conversationId": run.conversation_id,
-            "status": if msg.is_some() { status } else { "interrupted" }, "message": msg,
+            "status": status, "message": msg,
         }));
         self.queue_changed(&run.conversation_id);
-        if status == "done" && msg.is_some() {
+        if status == "done" {
             self.kick_queue(&run.conversation_id);
         }
+        true
     }
 
     pub fn shutdown(&self) {
@@ -1055,35 +1232,126 @@ fn provider_diagnostic(detail: &str, fallback: &str) -> String {
     } else {
         fallback
     };
-    // El error original nunca se oculta: queda en los detalles del mensaje (fase 5).
+    // Solo el detalle saneado se conserva; redactar antes de recortar evita partir una credencial.
     if original.is_empty() || original == friendly {
-        friendly.to_owned()
+        redact_secrets(friendly)
     } else {
-        format!("{friendly}\n\nDetalle del proveedor: {}", crate::util::clip_middle(&redact_secrets(original), 1200))
+        format!("{}\n\nDetalle del proveedor: {}", redact_secrets(friendly), crate::util::clip_middle(&redact_secrets(original), 1200))
     }
 }
 
-/// Oculta lo que parezca una credencial antes de guardar o mostrar un error del proveedor: valores de
-/// `Bearer`, claves `sk-…`, `token=…`, `key: …` y secuencias largas de aspecto aleatorio.
+fn credential_word(c: char) -> bool {
+    c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.')
+}
+
+fn credential_field(word: &str) -> bool {
+    let name = word.trim_start_matches('-').replace(['-', '.'], "_");
+    ["token", "key", "secret", "password", "authorization", "api_key", "apikey",
+        "credential", "credentials", "passwd", "cookie", "set_cookie", "accesstoken",
+        "refreshtoken", "idtoken", "authtoken", "sessiontoken", "clientsecret", "privatekey",
+        "apitoken", "accesskey", "secretkey"].iter()
+        .any(|field| name == *field || name.ends_with(&format!("_{field}")))
+}
+
+/// Devuelve el final de un valor sensible. Las comillas permiten espacios, saltos y escapes;
+/// una comilla sin cierre se trata como valor incompleto hasta el final del diagnóstico.
+fn credential_value_end(value: &str) -> usize {
+    if value.starts_with("[oculto]") {
+        return "[oculto]".len();
+    }
+    if let Some(quote @ ('"' | '\'')) = value.chars().next() {
+        let mut escaped = false;
+        for (offset, c) in value.char_indices().skip(1) {
+            if escaped {
+                escaped = false;
+            } else if c == '\\' {
+                escaped = true;
+            } else if c == quote {
+                return offset + c.len_utf8();
+            }
+        }
+        return value.len();
+    }
+    // Un campo compuesto o una cabecera pueden contener múltiples valores. Ante la duda
+    // se oculta más contexto en lugar de conservar una parte de la credencial.
+    if value.starts_with(['[', '{', '(']) || value.starts_with("\\\"") || value.starts_with("\\'") {
+        return value.len();
+    }
+    // En texto sin comillas no se puede distinguir con fiabilidad entre signos/espacios del
+    // valor y delimitadores. Ocultar el resto de la línea (y las continuaciones indentadas).
+    // Un esquema de autenticación puede además ir separado de su valor por un salto de línea.
+    let mut rest = value;
+    while let Some(end) = rest.find(char::is_whitespace) {
+        if !matches!(rest[..end].to_ascii_lowercase().as_str(), "bearer" | "basic") {
+            break;
+        }
+        rest = rest[end..].trim_start();
+    }
+    let mut end = value.len() - rest.len();
+    loop {
+        let tail = &value[end..];
+        let Some(line_end) = tail.find(['\r', '\n']) else { return value.len() };
+        end += line_end;
+        let next = value[end..].strip_prefix("\r\n").or_else(|| value[end..].strip_prefix(['\r', '\n'])).unwrap_or("");
+        if next.starts_with([' ', '\t']) {
+            end = value.len() - next.len();
+        } else {
+            return end;
+        }
+    }
+}
+
+/// Redacción conservadora de diagnósticos nuevos: campos sensibles con = o :, argumentos de
+/// CLI, cabeceras, JSON y prefijos conocidos. No depende de que el secreto tenga cierta longitud.
 pub fn redact_secrets(text: &str) -> String {
-    let mut out: Vec<String> = Vec::new();
-    let mut hide_next = false;
-    for word in text.split(' ') {
-        let bare = word.trim_matches(|c: char| !c.is_ascii_alphanumeric() && c != '-' && c != '_' && c != '.');
-        let lower = bare.to_ascii_lowercase();
-        let keyed = ["token", "key", "secret", "password", "authorization", "api_key", "apikey"].iter()
-            .any(|k| lower.starts_with(&format!("{k}=")) || lower.starts_with(&format!("{k}:")));
-        let randomish = bare.len() >= 24 && bare.chars().filter(|c| c.is_ascii_digit()).count() >= 3
-            && bare.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'));
-        if hide_next || keyed || randomish || lower.starts_with("sk-") {
-            out.push("[oculto]".into());
-            hide_next = false;
+    let mut out = String::with_capacity(text.len());
+    let mut pos = 0;
+    while pos < text.len() {
+        let rest = &text[pos..];
+        let c = rest.chars().next().expect("resto no vacío");
+        if !credential_word(c) {
+            out.push(c);
+            pos += c.len_utf8();
             continue;
         }
-        hide_next = lower == "bearer";
-        out.push(word.to_owned());
+        let len = rest.find(|c| !credential_word(c)).unwrap_or(rest.len());
+        let word = &rest[..len];
+        let lower = word.to_ascii_lowercase();
+        let after = &rest[len..];
+        // Se admite la comilla de cierre del nombre de campo JSON.
+        let after_key = after.strip_prefix('"').or_else(|| after.strip_prefix('\''))
+            .or_else(|| after.strip_prefix("\\\"")).or_else(|| after.strip_prefix("\\'")).unwrap_or(after);
+        let separator = after_key.trim_start();
+        let field = credential_field(&lower);
+        let scheme = matches!(lower.as_str(), "bearer" | "basic");
+        let value = if (field || scheme) && separator.starts_with([':', '=']) {
+            Some(separator[1..].trim_start())
+        } else if (field && lower.starts_with("--") || scheme)
+            && after.trim_start().len() < after.len()
+        {
+            Some(after.trim_start())
+        } else {
+            None
+        };
+        if let Some(value) = value {
+            let start = rest.len() - value.len();
+            let end = credential_value_end(value);
+            out.push_str(&rest[..start]);
+            out.push_str("[oculto]");
+            pos += start + end;
+            continue;
+        }
+        let randomish = word.len() >= 24 && word.bytes().filter(|c| c.is_ascii_digit()).count() >= 3;
+        if randomish || lower.starts_with("sk-") || lower.starts_with("ghp_")
+            || lower.starts_with("github_pat_") || lower.starts_with("eyj")
+        {
+            out.push_str("[oculto]");
+        } else {
+            out.push_str(word);
+        }
+        pos += len;
     }
-    out.join(" ")
+    out
 }
 
 /// Bifurcación nativa pendiente de una conversación bifurcada o importada (1.0.11, fase 3). La sesión
@@ -1218,6 +1486,64 @@ mod tests {
         assert!(d.starts_with("Se alcanzó un límite de uso"));
         assert!(d.contains("Detalle del proveedor: Error 429: usage limit reached for [oculto] token"));
         assert_eq!(provider_diagnostic("", "Fallo genérico."), "Fallo genérico.");
+    }
+
+    #[test]
+    fn diagnosticos_redactan_valores_contextuales_y_multilinea() {
+        for (raw, sensitive) in [
+            ("Error 401: token: ficticioA", "ficticioA"),
+            ("key =\t ficticioB", "ficticioB"),
+            ("password:\r\nficticioC", "ficticioC"),
+            ("Authorization:\tBearer ficticioD", "ficticioD"),
+            ("Bearer\r\nficticioE", "ficticioE"),
+            ("Authorization: Basic\r\nficticioF", "ficticioF"),
+            (r#"{"api_key": "ficticioG con espacios", "code": 401}"#, "ficticioG con espacios"),
+            (r#"{"accessToken":"ficticioH\"con escape"}"#, "ficticioH"),
+            (r#"error {\"token\":\"ficticioI\"}"#, "ficticioI"),
+            ("--api-key 'ficticioJ con espacios'", "ficticioJ con espacios"),
+            ("OPENAI_API_KEY=ficticioK", "ficticioK"),
+            ("password=ficticioL&resto", "ficticioL&resto"),
+            ("X-API-Key:\tficticioM", "ficticioM"),
+            ("Cookie: sid=ficticioN\r\n\tother=ficticioN", "ficticioN"),
+            ("refresh_token = 'ficticioÑ sin cierre", "ficticioÑ"),
+        ] {
+            let redacted = redact_secrets(raw);
+            assert!(redacted.contains("[oculto]"), "{raw:?}");
+            assert!(!redacted.contains(sensitive), "{redacted:?}");
+            assert_eq!(redact_secrets(&redacted), redacted, "saneado repetido");
+        }
+        let safe = redact_secrets("Error de red: token expired\nNo se pudo conectar.");
+        assert_eq!(safe, "Error de red: token expired\nNo se pudo conectar.");
+        let safe = redact_secrets(r#"{"token":"ficticio", "status":401}"#);
+        assert!(safe.contains(r#""status":401"#));
+        let d = provider_diagnostic("Error 401: token: ficticio", "fallback");
+        assert!(d.starts_with("La sesión del proveedor no está disponible."));
+        assert!(!d.contains("ficticio"));
+    }
+
+    #[test]
+    fn diagnostico_saneado_se_persiste_sin_valor_en_mensaje_y_cola() {
+        let db = Db::open_memory().unwrap();
+        db.create_project("p", "Prueba", ".").unwrap();
+        db.create_conversation("c", "p", None).unwrap();
+        let input = queue::QueuedInput {
+            request: request("codex"),
+            target: queue::ProviderTarget { account_id: None, label: "Prueba".into(), config_dir: None },
+            attachments: vec![], identity: None, resolved_model: None, effective_effort: None, capture_error: None,
+        };
+        db.enqueue("q", "p", &input, false).unwrap();
+        let head = db.queue("c").unwrap().entries.remove(0);
+        let (_, assistant) = db.start_messages(&head.input.request, Some(&head), &Value::Null, &[]).unwrap().unwrap();
+        let diagnostic = provider_diagnostic("Error 401: api_key:\tvalorFicticio", "fallback");
+        let safe = redact_secrets(&diagnostic);
+        let saved = db.finish_run("c", &assistant.id, Some("q"), "", &json!([]), "failed", Some(&safe), &Value::Null, None).unwrap();
+        let stored = db.get_message(&assistant.id).unwrap();
+        let queue = db.queue("c").unwrap();
+        for error in [saved.error.as_deref(), stored.error.as_deref(), queue.entries[0].detail.as_deref()] {
+            let error = error.unwrap();
+            assert!(error.contains("[oculto]"));
+            assert!(!error.contains("valorFicticio"));
+        }
     }
 
     #[test]

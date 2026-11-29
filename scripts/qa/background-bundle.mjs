@@ -5,6 +5,7 @@ import { mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync
 import { basename, dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { gzipSync } from 'node:zlib';
+import { systemTar } from '../release/system-tar.mjs';
 
 const root = fileURLToPath(new URL('../..', import.meta.url));
 const out = join(root, 'output', 'qa', 'background');
@@ -33,7 +34,7 @@ function sizes(directory) {
 try {
   mkdirSync(source);
   execFileSync('git', ['archive', '--format=tar', '-o', tar, reference], nodeOptions);
-  execFileSync('tar', ['-xf', tar, '-C', source], nodeOptions);
+  execFileSync(process.platform === 'win32' ? systemTar() : 'tar', ['-xf', tar, '-C', source], nodeOptions);
   symlinkSync(join(root, 'node_modules'), join(source, 'node_modules'), 'junction');
   execFileSync(process.execPath, [join(root, 'node_modules', 'vite', 'bin', 'vite.js'), 'build'], { ...nodeOptions, cwd: source });
   const before = sizes(join(source, 'dist'));

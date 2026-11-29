@@ -21,7 +21,7 @@ export function ExpandedVisual({ title, close, children }: { title: string; clos
   return createPortal(<dialog ref={ref} className="visual-expanded" aria-labelledby={id}
     onCancel={(event) => { event.preventDefault(); event.stopPropagation(); close(); }}
     onClick={(event) => { if (event.target === event.currentTarget) close(); }}>
-    <span id={id} className="sr-only">{title} · Vista ampliada</span>
+    <span id={id} className="sr-only">{tr('{title} · Vista ampliada', { title })}</span>
     {children}
   </dialog>, document.body);
 }

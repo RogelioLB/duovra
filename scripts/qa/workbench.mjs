@@ -1,3 +1,4 @@
+import './native-qa-blocked.mjs';
 // Recorre la build portable en WebView2 por CDP, con SQLite y Git de QA.
 import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';

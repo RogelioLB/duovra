@@ -1,0 +1,30 @@
+{
+  // Copiar a una configuración local privada solo cuando se autorice su configuración.
+  // D1 Free (Time Travel 7 días). No usar D1 Paid con retención de backups de 30 días.
+  "name": "duovra-analytics",
+  "main": "worker.mjs",
+  "compatibility_date": "2026-11-08",
+  "workers_dev": false,
+  "preview_urls": false,
+  "observability": { "enabled": false },
+  "assets": { "directory": "./dashboard/dist", "binding": "ASSETS", "run_worker_first": true },
+  "vars": {
+    "INGEST_ENABLED": "false",
+    "ANALYTICS_ORIGIN": "",
+    "MAX_DAILY_EVENTS": "5000",
+    "MAX_DAILY_BATCHES": "1000",
+    "ACCESS_ISSUER": "",
+    "ACCESS_AUDIENCE": "",
+    "ACCESS_EMAIL_ALLOWLIST": ""
+  },
+  "triggers": { "crons": ["*/15 * * * *"] },
+  "d1_databases": [
+    { "binding": "ANALYTICS", "database_name": "duovra-analytics", "database_id": "REEMPLAZAR", "migrations_dir": "migrations" }
+  ],
+  "ratelimits": [
+    { "name": "INGEST_IP_LIMIT", "namespace_id": "31474", "simple": { "limit": 10, "period": 60 } },
+    { "name": "INGEST_SERVICE_LIMIT", "namespace_id": "31475", "simple": { "limit": 120, "period": 60 } },
+    { "name": "STATS_LIMIT", "namespace_id": "31476", "simple": { "limit": 10, "period": 60 } },
+    { "name": "ASSET_LIMIT", "namespace_id": "31477", "simple": { "limit": 60, "period": 60 } }
+  ]
+}

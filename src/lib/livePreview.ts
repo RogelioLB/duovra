@@ -2,8 +2,10 @@
 // La página previsualizada vive en una WebView nativa aislada (src-tauri/src/live_preview); la
 // interfaz solo reserva su hueco, dibuja los controles y consulta datos ya saneados por el backend.
 import { invoke } from './tauriTransport';
+import { trackOperation } from './telemetry';
 import type { Message } from './types';
 import { tr } from '../i18n';
+import { sanitizeElementInfo } from './livePreviewSanitize';
 
 export interface LpNav {
   url: string; title: string; canGoBack: boolean; canGoForward: boolean; loading: boolean;
@@ -11,7 +13,7 @@ export interface LpNav {
   error?: string | null;
 }
 export interface LpNotice { seq: number; kind: 'navigation' | 'popup' | 'download' | 'permission'; detail: string }
-export interface LpServerBrief { running: boolean; urls: string[]; exitCode: number | null; command: string; lineCount: number }
+export interface LpServerBrief { running: boolean; urls: string[]; exitCode: number | null; command: string; lineCount: number; revision?: number }
 export interface LpSummary {
   space: string;
   alive: boolean;
@@ -35,6 +37,8 @@ export interface NetEntry {
 export interface ServerView {
   running: boolean; pid: number | null; command: string; root: string; startedAt: number; exitCode: number | null;
   lines: string[]; urls: string[];
+  /** Líneas recibidas en total (DUO-AUD-0045): avanza aunque el búfer de 300 esté lleno. */
+  revision?: number;
 }
 export interface ElementInfo {
   tag: string; id: string | null; classes: string[]; text: string; selector: string; unique: boolean;
@@ -50,7 +54,7 @@ export interface Bounds { x: number; y: number; width: number; height: number; c
 let boundsSeq = 0;
 
 export const lpApi = {
-  open: (space: string, url: string, external: boolean, bounds: Bounds) => invoke<LpSummary>('live_preview_open', { space, url, external, bounds }),
+  open: (space: string, url: string, external: boolean, bounds: Bounds) => trackOperation(invoke<LpSummary>('live_preview_open', { space, url, external, bounds }), 'live_preview', 'preview'),
   bounds: (space: string, bounds: Bounds | null) => invoke<void>('live_preview_bounds', { space, bounds, seq: ++boundsSeq }),
   action: (space: string, action: 'back' | 'forward' | 'reload' | 'stop') => invoke<void>('live_preview_action', { space, action }),
   allow: (space: string, url: string) => invoke<void>('live_preview_allow', { space, url }),
@@ -71,8 +75,8 @@ export const lpApi = {
   attach: (space: string) => invoke<void>('live_preview_attach', { space }),
   focusMain: () => invoke<void>('live_preview_focus_main'),
   server: (space: string) => invoke<ServerView | null>('live_preview_server', { space }),
-  serverStart: (space: string, command: string) => invoke<ServerView>('live_preview_server_start', { space, command }),
-  serverStop: (space: string) => invoke<void>('live_preview_server_stop', { space }),
+  serverStart: (space: string, command: string) => trackOperation(invoke<ServerView>('live_preview_server_start', { space, command }), 'live_preview', 'preview'),
+  serverStop: (space: string) => trackOperation(invoke<void>('live_preview_server_stop', { space }), undefined, 'preview'),
 };
 
 // ── Direcciones ─────────────────────────────────────────────────────────────────────────────
@@ -260,7 +264,7 @@ export function contextText(refs: PreviewRef[], place: { label: string; root: st
   for (const ref of refs) {
     lines.push('');
     if (ref.kind === 'element') {
-      const i = ref.info;
+      const i = sanitizeElementInfo(ref.info);
       lines.push(`### ${tr('Elemento')}: \`${i.selector}\``);
       lines.push(`- URL: ${i.url}`);
       lines.push(`- ${tr('Etiqueta')}: <${i.tag}>${i.id ? ` · id="${i.id}"` : ''}${i.classes.length ? ` · class="${i.classes.join(' ')}"` : ''}`);

@@ -33,7 +33,9 @@ pub fn hidden_command(program: &std::path::Path) -> tokio::process::Command {
         .unwrap_or_default();
     // Los lanzadores .cmd/.bat (instalaciones npm) requieren cmd.exe.
     #[allow(unused_mut)]
-    let mut cmd = if ext == "cmd" || ext == "bat" {
+    let mut cmd = if let Some(session) = crate::qa_isolation::current() {
+        session.command(program)
+    } else if ext == "cmd" || ext == "bat" {
         let mut c = tokio::process::Command::new("cmd");
         c.arg("/C").arg(program);
         c

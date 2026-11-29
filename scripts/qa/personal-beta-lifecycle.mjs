@@ -1,3 +1,4 @@
+import './native-qa-blocked.mjs';
 // Verifica el instalador y el ejecutable entregados con un UUID de perfil exclusivo.
 // Añade --stable para probar 1.0.0 y --from-beta para abrir primero la Beta 2 local.
 // Usa --portable-only si esta edición ya está instalada en el equipo.
@@ -12,6 +13,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { setTimeout as wait } from 'node:timers/promises';
 import { chromium } from 'playwright-core';
 import { beta as personalBeta, config, root } from '../personal-beta-config.mjs';
+import { systemTar } from '../release/system-tar.mjs';
 
 const stable = process.argv.includes('--stable');
 const fromBeta = process.argv.includes('--from-beta');
@@ -42,7 +44,7 @@ const run = mkdtempSync(join(beta.qa, test + '-'));
 const portableDir = join(run, 'portable');
 if (stable) {
   mkdirSync(portableDir);
-  execFileSync('tar.exe', ['-xf', join(directory, base + '-windows-x64-portable.zip'), '-C', portableDir], { windowsHide: true });
+  execFileSync(systemTar(), ['-xf', join(directory, base + '-windows-x64-portable.zip'), '-C', portableDir], { windowsHide: true });
 }
 const portableExe = stable ? join(portableDir, binary + '.exe') : beta.executable;
 const projectDir = join(run, 'proyecto');

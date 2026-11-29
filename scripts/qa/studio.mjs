@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import './native-qa-blocked.mjs';
 // QA visual con fixtures del frontend y el mismo store que la aplicación.
 // STUDIO_QA_CDP=http://127.0.0.1:9355 comprueba el ejecutable QA de WebView2.
 import assert from 'node:assert/strict';

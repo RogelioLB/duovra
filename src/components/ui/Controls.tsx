@@ -2,7 +2,7 @@ import { motion } from 'motion/react';
 import * as RSelect from '@radix-ui/react-select';
 import * as RSlider from '@radix-ui/react-slider';
 import { Check, ChevronDown, ChevronUp } from 'lucide-react';
-import { useRef, useState, type ReactNode } from 'react';
+import { createContext, useContext, useId, useRef, useState, type KeyboardEvent, type ReactNode } from 'react';
 import { SPRING } from '../../lib/motion';
 
 /**
@@ -47,7 +47,27 @@ export function Slider({ value, onChange, onCommit, min = 0, max = 100, step = 1
   );
 }
 
-/** Control segmentado con cápsula que se desplaza (morphing) entre opciones. */
+/** Nombre accesible de la fila de ajuste que contiene un control (DUO-AUD-0043). */
+const FieldLabel = createContext<string | undefined>(undefined);
+
+/** Opción que recibe foco y selección con una tecla del patrón radio; -1 si la tecla no navega. */
+export function segmentedTarget(key: string, index: number, length: number): number {
+  if (length <= 0) return -1;
+  const last = length - 1;
+  if (key === 'ArrowRight' || key === 'ArrowDown') return index >= last ? 0 : index + 1;
+  if (key === 'ArrowLeft' || key === 'ArrowUp') return index <= 0 ? last : index - 1;
+  if (key === 'Home') return 0;
+  if (key === 'End') return last;
+  return -1;
+}
+
+/**
+ * Control segmentado con cápsula que se desplaza (morphing) entre opciones.
+ *
+ * DUO-AUD-0043: sigue el patrón de grupo de radio. Un único punto de entrada con Tab (la opción
+ * elegida), flechas e Inicio/Fin para moverse y seleccionar, y nombre de grupo propio o el de la
+ * fila Field que lo contiene.
+ */
 export function Segmented<T extends string>({
   value,
   options,
@@ -63,10 +83,22 @@ export function Segmented<T extends string>({
   label?: string;
   className?: string;
 }) {
+  const labelledBy = useContext(FieldLabel);
+  const refs = useRef<(HTMLButtonElement | null)[]>([]);
+  const selected = options.findIndex((o) => o.value === value);
+  const keyDown = (event: KeyboardEvent<HTMLButtonElement>, index: number) => {
+    const next = segmentedTarget(event.key, index, options.length);
+    if (next < 0 || event.altKey || event.ctrlKey || event.metaKey) return;
+    event.preventDefault();
+    refs.current[next]?.focus();
+    if (options[next].value !== value) onChange(options[next].value);
+  };
   return (
-    <div className={`segmented ${className}`} role="radiogroup" aria-label={label}>
-      {options.map((o) => (
-        <button key={o.value} type="button" role="radio" aria-checked={o.value === value} className="segmented-opt" data-on={o.value === value || undefined} onClick={() => onChange(o.value)}>
+    <div className={`segmented ${className}`} role="radiogroup" aria-label={label} aria-labelledby={label ? undefined : labelledBy}>
+      {options.map((o, index) => (
+        <button key={o.value} ref={(el) => { refs.current[index] = el; }} type="button" role="radio" aria-checked={o.value === value}
+          tabIndex={index === (selected < 0 ? 0 : selected) ? 0 : -1} className="segmented-opt" data-on={o.value === value || undefined}
+          onClick={() => onChange(o.value)} onKeyDown={(event) => keyDown(event, index)}>
           {o.value === value && <motion.span layoutId={`seg-${id}`} className="segmented-pill" transition={SPRING.pill} />}
           <span className="relative">{o.label}</span>
         </button>
@@ -77,13 +109,16 @@ export function Segmented<T extends string>({
 
 /** Fila de ajuste: etiqueta y una línea de ayuda a la izquierda, control alineado a la derecha. */
 export function Field({ label, hint, children }: { label: ReactNode; hint?: ReactNode; children: ReactNode }) {
+  const labelId = useId();
   return (
     <div className="setting-row">
       <div className="setting-text">
-        <div className="setting-label">{label}</div>
+        <div className="setting-label" id={labelId}>{label}</div>
         {hint && <div className="setting-hint">{hint}</div>}
       </div>
-      <div className="setting-control">{children}</div>
+      <FieldLabel.Provider value={labelId}>
+        <div className="setting-control">{children}</div>
+      </FieldLabel.Provider>
     </div>
   );
 }

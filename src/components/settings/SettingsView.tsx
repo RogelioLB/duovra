@@ -24,7 +24,8 @@ import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type Keyb
 import { useShallow } from 'zustand/react/shallow';
 import { open as openDialog } from '@tauri-apps/plugin-dialog';
 import { openUrl, revealItemInDir } from '@tauri-apps/plugin-opener';
-import { catalogModels, useStore, type SettingsSection } from '../../state/store';
+import { accountSelectionPending, catalogModels, useStore, type SettingsSection } from '../../state/store';
+import { RequestEpoch } from '../../lib/requestEpoch';
 import { api, errorText } from '../../lib/ipc';
 import type { AgentId, Intensity } from '../../lib/types';
 import { DEFAULT_BACKGROUND } from '../../lib/background';
@@ -48,6 +49,7 @@ import { ContextSettings } from './ContextSettings';
 import { readingOptions, type MascotMotion, type ReadingSize } from '../../lib/appearance';
 import { BackgroundSettings } from './BackgroundSettings';
 import { restoreConfirmBody } from '../../lib/backups';
+import { TelemetryPrivacyCard } from './TelemetryPrivacy';
 
 const REPO = 'https://github.com/yagues1/duovra';
 
@@ -625,27 +627,55 @@ function AccountCard({ agent }: { agent: AgentId }) {
   const allAccounts = useStore((s) => s.accounts);
   const accounts = useMemo(() => allAccounts.filter((a) => a.agent === agent), [allAccounts, agent]);
   const setAccounts = useStore((s) => s.setAccounts);
-  const [active, setActive] = useSetting<string | null>(`accounts.active.${agent}`, null);
+  const active = useStore((s) => (s.settings[`accounts.active.${agent}`] as string | null | undefined) || null);
+  const switching = useStore((s) => !!s.accountChanges[agent]);
   const [status, setStatus] = useState<Record<string, unknown> | { error: string } | null>(null);
+  const reads = useRef(new RequestEpoch()).current;
+  const operation = useRef(false);
+  const [busy, setBusy] = useState(false);
+  const [reload, setReload] = useState(0);
   const toast = useStore((s) => s.toast);
+  const selectedNow = () => useStore.getState().settings[`accounts.active.${agent}`] || null;
 
   const load = async () => {
+    if (accountSelectionPending(agent)) return;
+    const token = reads.begin();
+    const current = () => reads.isCurrent(token) && selectedNow() === active && !accountSelectionPending(agent);
     setStatus(null);
     try {
-      setStatus(await api.agentAccount(agent));
-      if (agent === 'claude') void useStore.getState().refreshCatalog('claude', true);
+      const result = await api.agentAccount(agent, active);
+      if (current()) {
+        setStatus(result);
+        if (agent === 'claude') void useStore.getState().refreshCatalog('claude', true);
+      }
     } catch (e) {
-      setStatus({ error: errorText(e) });
+      if (current()) setStatus({ error: errorText(e) });
+    } finally {
+      reads.finish(token);
     }
   };
-  useEffect(() => {
+  useLayoutEffect(() => {
+    setStatus(null);
     void load();
+    return () => reads.invalidate();
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [active]);
+  }, [agent, active, switching, reload]);
 
-  const choose = (id: string | null) => {
-    setActive(id);
-    void useStore.getState().refreshCatalog(agent, true);
+  const choose = async (id: string | null) => {
+    if (operation.current || accountSelectionPending(agent) || id === selectedNow()) return;
+    operation.current = true;
+    setBusy(true);
+    reads.invalidate();
+    setStatus(null);
+    try {
+      await useStore.getState().setSetting(`accounts.active.${agent}`, id, true);
+    } catch (e) {
+      toast(tr('No se pudo guardar el ajuste: {error}', { error: errorText(e) }), 'error');
+      setReload((n) => n + 1);
+    } finally {
+      operation.current = false;
+      setBusy(false);
+    }
   };
 
   const add = async () => {
@@ -663,20 +693,44 @@ function AccountCard({ agent }: { agent: AgentId }) {
 
   const remove = async (id: string, label: string) => {
     if (!(await confirmDialog({ title: tr('¿Quitar «{label}»?', { label }), body: tr('Solo se quita de la aplicación. La carpeta y su configuración no se borran.'), confirmLabel: tr('Quitar cuenta'), danger: true }))) return;
-    const r = await api.removeAccount(id);
-    setAccounts(r.accounts);
-    if (active === id) choose(null);
+    if (operation.current || accountSelectionPending(agent)) return;
+    if (selectedNow() === id) {
+      toast(tr('Selecciona otra cuenta antes de quitar la cuenta activa.'), 'error');
+      return;
+    }
+    operation.current = true;
+    setBusy(true);
+    try {
+      const r = await api.removeAccount(id);
+      setAccounts(r.accounts);
+    } catch (e) {
+      toast(errorText(e), 'error');
+    } finally {
+      operation.current = false;
+      setBusy(false);
+    }
   };
 
   const login = async () => {
+    if (operation.current || accountSelectionPending(agent) || selectedNow() !== active) return;
+    operation.current = true;
+    setBusy(true);
+    const label = accounts.find((account) => account.id === active)?.label ?? tr('Configuración predeterminada del usuario');
     try {
-      const r = await api.startLogin(agent);
+      const r = await api.startLogin(agent, active);
+      if (selectedNow() !== active || accountSelectionPending(agent)) {
+        toast(tr('La cuenta seleccionada ha cambiado. Comprueba la cuenta antes de continuar.'), 'error');
+        return;
+      }
       if (typeof r.authUrl === 'string') {
         await openUrl(r.authUrl);
-        toast(tr('Completa el inicio de sesión de Codex en el navegador y pulsa «Comprobar».'));
-      } else toast(tr('Se abrió una consola con «claude auth login». Complétalo allí y pulsa «Comprobar».'));
+        toast(tr('Completa el inicio de sesión de Codex para «{account}» en el navegador y pulsa «Comprobar» en esa cuenta.', { account: label }));
+      } else toast(tr('Completa el inicio de sesión de Claude Code para «{account}» en la consola y pulsa «Comprobar» en esa cuenta.', { account: label }));
     } catch (e) {
       toast(errorText(e), 'error');
+    } finally {
+      operation.current = false;
+      setBusy(false);
     }
   };
 
@@ -685,16 +739,16 @@ function AccountCard({ agent }: { agent: AgentId }) {
       title={<span className="flex items-center gap-2"><Mascot agent={agent} state="idle" size={24} animated={false} />{AGENT_NAME[agent]}</span>}
       actions={
         <>
-          <button className="btn" onClick={() => void load()}><RefreshCw size={13} /> {tr('Comprobar')}</button>
-          <button className="btn" onClick={() => void login()}><ExternalLink size={13} /> {tr('Iniciar sesión')}</button>
+          <button className="btn" disabled={busy || switching} onClick={() => void load()}><RefreshCw size={13} /> {tr('Comprobar')}</button>
+          <button className="btn" disabled={busy || switching} onClick={() => void login()}><ExternalLink size={13} /> {tr('Iniciar sesión')}</button>
         </>
       }
     >
       <AccountStatus agent={agent} status={status} />
       <div className="mt-1 flex flex-col gap-1 pb-2">
-        <AccountOption label={tr('Configuración predeterminada del usuario')} sub={agent === 'codex' ? '%USERPROFILE%\\.codex' : '%USERPROFILE%\\.claude'} on={!active} onSelect={() => choose(null)} />
+        <AccountOption label={tr('Configuración predeterminada del usuario')} sub={agent === 'codex' ? '%USERPROFILE%\\.codex' : '%USERPROFILE%\\.claude'} on={!active} disabled={busy || switching} onSelect={() => void choose(null)} />
         {accounts.map((a) => (
-          <AccountOption key={a.id} label={a.label} sub={a.configDir ?? ''} on={active === a.id} onSelect={() => choose(a.id)} onRemove={() => void remove(a.id, a.label)} />
+          <AccountOption key={a.id} label={a.label} sub={a.configDir ?? ''} on={active === a.id} disabled={busy || switching} onSelect={() => void choose(a.id)} onRemove={() => void remove(a.id, a.label)} />
         ))}
         <button className="btn mt-1 self-start" onClick={() => void add()}><Plus size={13} /> {tr('Añadir cuenta')}</button>
       </div>
@@ -702,10 +756,10 @@ function AccountCard({ agent }: { agent: AgentId }) {
   );
 }
 
-function AccountOption({ label, sub, on, onSelect, onRemove }: { label: string; sub: string; on: boolean; onSelect: () => void; onRemove?: () => void }) {
+function AccountOption({ label, sub, on, disabled, onSelect, onRemove }: { label: string; sub: string; on: boolean; disabled?: boolean; onSelect: () => void; onRemove?: () => void }) {
   return (
     <div className="account-option" data-on={on || undefined}>
-      <button role="radio" aria-checked={on} className="flex min-w-0 flex-1 items-center gap-3 text-left" onClick={onSelect}>
+      <button role="radio" aria-checked={on} className="flex min-w-0 flex-1 items-center gap-3 text-left" disabled={disabled} onClick={onSelect}>
         <span className="radio" data-on={on || undefined} aria-hidden />
         <span className="min-w-0">
           <span className="block text-[13px]">{label}</span>
@@ -713,7 +767,7 @@ function AccountOption({ label, sub, on, onSelect, onRemove }: { label: string; 
         </span>
       </button>
       {onRemove && (
-        <button className="btn-icon" aria-label={tr('Quitar {name}', { name: label })} onClick={onRemove}>
+        <button className="btn-icon" aria-label={tr('Quitar {name}', { name: label })} disabled={disabled} onClick={onRemove}>
           <Trash2 size={13} />
         </button>
       )}
@@ -778,9 +832,20 @@ function QuotaBar({ w, label }: { w: QuotaWindow; label?: string }) {
 
 function Usage() {
   const [limits, setLimits] = useState<Record<string, unknown> | { error: string } | null>(null);
-  useEffect(() => {
-    api.codexRateLimits().then(setLimits, (e) => setLimits({ error: errorText(e) }));
-  }, []);
+  const active = useStore(s => (s.settings['accounts.active.codex'] as string | null | undefined) || null);
+  const switching = useStore(s => !!s.accountChanges.codex);
+  const reads = useRef(new RequestEpoch()).current;
+  useLayoutEffect(() => {
+    setLimits(null);
+    if (switching) return;
+    const token = reads.begin();
+    const publish = (value: Record<string, unknown>) => {
+      if (reads.isCurrent(token) && (useStore.getState().settings['accounts.active.codex'] || null) === active && !accountSelectionPending('codex')) setLimits(value);
+      reads.finish(token);
+    };
+    void api.codexRateLimits(active).then(publish, e => publish({ error: errorText(e) }));
+    return () => reads.invalidate();
+  }, [active, switching, reads]);
   const snap = limits && !('error' in limits) ? (limits.rateLimits as { primary: QuotaWindow | null; secondary: QuotaWindow | null; planType?: string; credits?: { hasCredits: boolean; balance?: string } }) : null;
   return (
     <>
@@ -1107,7 +1172,8 @@ function DataSection() {
   };
   return (
     <>
-      <Header title={tr('Datos y diagnóstico')} text={tr('Dónde guarda Duovra tus datos y la información técnica útil para resolver problemas. Nada de esto se envía automáticamente.')} />
+      <Header title={tr('Datos y diagnóstico')} text={tr('Dónde guarda Duovra tus datos y la información técnica útil para resolver problemas. El diagnóstico de esta pantalla no se envía automáticamente.')} />
+      <TelemetryPrivacyCard />
       <Card title={tr('Datos')}>
         <Field label={tr('Ubicación de los datos')} hint={tr('Proyectos, conversaciones, borradores y ajustes (studio.sqlite3). Se conservan al actualizar o desinstalar, salvo que lo elijas en el desinstalador.')}>
           <span className="mono-path selectable" data-tip={dataDir} data-tip-truncated>{dataDir ?? '…'}</span>

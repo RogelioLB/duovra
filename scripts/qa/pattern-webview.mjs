@@ -1,3 +1,4 @@
+import './native-qa-blocked.mjs';
 // Validación en WebView2 real de la integración visual de fondos (Ajustes superpuestos, fondos de
 // patrón y compositor de cristal). Usa adaptadores de protocolo locales: no invoca proveedores.
 //   node scripts/qa/pattern-build.mjs && node scripts/qa/pattern-webview.mjs

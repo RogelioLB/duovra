@@ -1,5 +1,5 @@
-import { describe, expect, it } from 'vitest';
-import { buildSeries, timelineQuery, totals, usedTokens, type TimelineRow } from './stats';
+import { describe, expect, it, vi } from 'vitest';
+import { buildSeries, QUERY_BUCKET, timelineQuery, totals, usedTokens, type TimelineRow } from './stats';
 
 const row = (bucket: number, agent: 'claude' | 'codex', patch: Partial<TimelineRow> = {}): TimelineRow => ({
   bucket, agent, runs: 1, completed: 1, failed: 0,
@@ -33,5 +33,41 @@ describe('estadísticas', () => {
     expect(t.all.cacheWrite).toEqual({ value: 0, count: 0 });
     expect(t.all.estimated.count).toBe(2);
     expect(t.all.reported.count).toBe(0);
+  });
+});
+
+describe('estadísticas con cambio de horario (DUO-AUD-0061)', () => {
+  const inMadrid = (fn: () => void) => {
+    vi.stubEnv('TZ', 'Europe/Madrid');
+    try { fn(); } finally { vi.unstubAllEnvs(); }
+  };
+  // Agregación del backend con intervalos UTC de 15 minutos (insights.rs, offset 0).
+  const sqlBucket = (t: number) => Math.floor(t / QUERY_BUCKET) * QUERY_BUCKET;
+
+  it('un turno del sábado anterior al cambio de primavera queda en su día', () => inMadrid(() => {
+    const now = new Date(2026, 2, 30, 12, 0).getTime(); // lunes 30/03, CEST
+    const run = new Date(2026, 2, 28, 23, 30).getTime(); // sábado 28/03 23:30, CET
+    const q = timelineQuery('7d', now);
+    expect(q).toMatchObject({ bucketMs: QUERY_BUCKET, offsetMs: 0 });
+    expect(q.since).toBe(new Date(2026, 2, 24).getTime());
+    const series = buildSeries([row(sqlBucket(run), 'claude')], '7d', now);
+    const day = series.buckets.find((b) => b.agents.claude.runs);
+    expect(new Date(day!.start).getDate()).toBe(28);
+    expect(totals(series.buckets).all.runs).toBe(1);
+  }));
+
+  it('también en otoño y en la hora repetida', () => inMadrid(() => {
+    const now = new Date(2026, 9, 27, 12, 0).getTime();
+    const late = new Date(2026, 9, 24, 23, 50).getTime();
+    const repeated = Date.UTC(2026, 9, 25, 1, 30); // 02:30 CET, segunda pasada de la hora repetida
+    const series = buildSeries([row(sqlBucket(late), 'codex'), row(sqlBucket(repeated), 'codex')], '7d', now);
+    const days = series.buckets.filter((b) => b.agents.codex.runs).map((b) => new Date(b.start).getDate());
+    expect(days).toEqual([24, 25]);
+  }));
+
+  it('admite un historial con muchos intervalos sin desbordar argumentos', () => {
+    const now = Date.UTC(2026, 10, 20);
+    const rows = Array.from({ length: 150_000 }, (_, i) => row(now - i * QUERY_BUCKET, 'claude'));
+    expect(() => buildSeries(rows, 'all', now)).not.toThrow();
   });
 });

@@ -2,7 +2,7 @@ import { AnimatePresence, motion } from 'motion/react';
 import { ArrowUp, ChevronDown, ChevronUp, CircleSlash, ClipboardList, FileText, Folder, Gauge, Hammer, Image as ImageIcon, Info, ListPlus, Paperclip, Send, Square, StepForward, Terminal, TriangleAlert, X, Zap } from 'lucide-react';
 import { memo, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type RefObject } from 'react';
 import { open as openDialog } from '@tauri-apps/plugin-dialog';
-import { canDispatch, catalogModels, draftOf, useStore, workModeFor } from '../../state/store';
+import { canDispatch, catalogModels, draftOf, draftStillIs, useStore, workModeFor } from '../../state/store';
 import type { AgentId, Conversation, ModelCatalog } from '../../lib/types';
 import { AGENT_NAME, effortLabel } from '../../lib/format';
 import { api } from '../../lib/ipc';
@@ -49,7 +49,8 @@ export const Composer = memo(function Composer({ conv, attachments, setAttachmen
   const runId = useStore((s) => s.runs[conv.id]?.runId);
   const busy = !!runId;
   const historyLoaded = useStore((s) => !!s.messages[conv.id]);
-  const stopping = useStore((s) => !!s.runs[conv.id]?.stopping);
+  const persistencePending = useStore((s) => !!s.runs[conv.id]?.persistencePending);
+  const stopping = useStore((s) => !!s.runs[conv.id]?.stopping || !!s.runs[conv.id]?.persistencePending);
   const send = useStore((s) => s.send);
   const steer = useStore((s) => s.steer);
   const steerRun = useStore((s) => {
@@ -95,6 +96,11 @@ export const Composer = memo(function Composer({ conv, attachments, setAttachmen
   /** Momento del último envío o encolado desde este compositor (guarda contra doble clic). */
   const lastSubmit = useRef(0);
   const updateText = (value: string) => { setText(value); saveDraft(conv.id, value); };
+  /**
+   * Tras una confirmación asíncrona, vacía el borrador solo si sigue siendo el texto enviado
+   * (DUO-AUD-0069): lo escrito mientras se esperaba la respuesta se conserva.
+   */
+  const clearSentDraft = (sent: string) => { if (draftStillIs(conv.id, sent)) updateText(''); };
   // ---------- Agent Control Center (fase 5) ----------
   /** Comando elegido en el menú «/» que requiere un envío explícito (comandos del proveedor, `/stop`). */
   const [armed, setArmed] = useState<CommandSpec | null>(null);
@@ -292,8 +298,9 @@ export const Composer = memo(function Composer({ conv, attachments, setAttachmen
     lastSubmit.current = Date.now();
     setSending(true);
     try {
-      const ok = await send(conv.id, providerCommandText(armed, text), [], { providerCommand: true });
-      if (ok) { setArmed(null); updateText(''); }
+      const sent = text;
+      const ok = await send(conv.id, providerCommandText(armed, sent), [], { providerCommand: true });
+      if (ok) { setArmed(null); clearSentDraft(sent); }
     } finally {
       submitting.current = false;
       lastSubmit.current = Date.now();
@@ -316,8 +323,7 @@ export const Composer = memo(function Composer({ conv, attachments, setAttachmen
         : await send(conv.id, outText, outAttachments, action === 'interrupt' ? { interrupt: true } : undefined);
       if (!ok) return;
       for (const ref of refs) useLivePreview.getState().removeRef(conv.id, ref.id);
-      const current = useStore.getState().conversations.find((c) => c.id === conv.id);
-      if (current && draftOf(current) === text) updateText('');
+      clearSentDraft(text);
       if (attachments.length) setAttachments((paths) => paths.filter((path) => !attachments.includes(path)));
       if (document.activeElement === document.body) ta.current?.focus({ preventScroll: true });
     } finally {
@@ -333,8 +339,9 @@ export const Composer = memo(function Composer({ conv, attachments, setAttachmen
     submitting.current = true;
     setSending(true);
     try {
-      const ok = await decidePlan(replyPlan, 'changes', { feedback: text });
-      if (ok) updateText('');
+      const sent = text;
+      const ok = await decidePlan(replyPlan, 'changes', { feedback: sent });
+      if (ok) clearSentDraft(sent);
     } finally {
       submitting.current = false;
       lastSubmit.current = Date.now();
@@ -358,12 +365,12 @@ export const Composer = memo(function Composer({ conv, attachments, setAttachmen
 
   // Botón único: enviar, encolar o cancelar según la ejecución real y el borrador.
   const canReply = replying && !sending && text.trim().length > 0 && !(busy && !(replyPlan.native && replyPlan.status === 'pending'));
-  const primary = replying
+  const primary = persistencePending ? { action: 'cancel' as const, disabled: true } : replying
     ? { action: 'send' as const, disabled: !canReply }
     : armed ? { action: 'send' as const, disabled: sending || (localId(armed) !== 'stop' && busy) }
     : primaryAction({ running: busy, queuePending, hasDraft, canSend, stopping });
   // Menú del botón principal durante una ejecución con borrador: intervenir, encolar o interrumpir y continuar.
-  const primaryLabel = primary.action === 'cancel'
+  const primaryLabel = persistencePending ? tr('Guardando resultado…') : primary.action === 'cancel'
     ? stopping ? tr('Cancelando…') : tr('Cancelar ejecución')
     : armed ? tr('Ejecutar {command}', { command: armed.name })
     : primary.action === 'queue' ? tr('Añadir a la cola') : replying ? tr('Enviar los cambios del plan') : tr('Enviar mensaje');
@@ -510,7 +517,7 @@ export const Composer = memo(function Composer({ conv, attachments, setAttachmen
               void submit();
             }
           }}
-          aria-label="Mensaje"
+          aria-label={tr('Mensaje')}
         />
 
         <div className="composer-bar">

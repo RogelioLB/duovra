@@ -27,7 +27,7 @@ export default function WidgetViewer({ view }: { view: WidgetView }) {
     <div className="visual-title">
       <div className="min-w-0">
         <h3 className="truncate" title={title}>{title}</h3>
-        <p>Vista interactiva</p>
+        <p>{tr('Vista interactiva')}</p>
       </div>
       <div className="visual-title-actions">
         <CopyButton text={view.source} label={tr('Copiar definición')} announcement={tr('Definición copiada')} />

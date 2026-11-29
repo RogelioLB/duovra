@@ -2,7 +2,7 @@
 //!
 //! La interfaz decide cuándo avisar (el usuario no está viendo esa conversación) y este módulo
 //! compone el texto. Los avisos nunca incluyen prompts, respuestas, rutas ni errores: solo el
-//! agente, el estado y el título de la conversación. Un tap en el aviso trae Duovra al frente y
+//! agente y el estado. Un tap en el aviso trae Duovra al frente y
 //! pide a la interfaz que abra esa conversación.
 
 use std::sync::Arc;
@@ -19,7 +19,6 @@ use crate::agents::Studio;
 pub const SETTING: &str = "notify.native";
 /// Evento que recibe la interfaz al pulsar un aviso: `{ conversationId }`.
 pub const OPEN_EVENT: &str = "notification-open";
-const MAX_TITLE_CHARS: usize = 60;
 const MAX_REMEMBERED: usize = 256;
 
 /// Avisos ya mostrados (clave por ejecución o por autorización) para no repetirlos.
@@ -34,49 +33,32 @@ pub struct Notice {
     /// Identidad del evento: `run:<runId>:<estado>` o `approval:<approvalId>`.
     pub key: String,
     pub conversation_id: String,
-    pub title: String,
     pub agent: String,
     /// Idioma de la interfaz (`es` o `en`). Ausente en versiones anteriores: español.
     #[serde(default)]
     pub locale: Option<String>,
 }
 
-fn clip(title: &str) -> String {
-    let collapsed = title.split_whitespace().collect::<Vec<_>>().join(" ");
-    if collapsed.chars().count() <= MAX_TITLE_CHARS {
-        return collapsed;
-    }
-    let head: String = collapsed.chars().take(MAX_TITLE_CHARS - 1).collect();
-    format!("{}…", head.trim_end())
-}
-
-/// Texto del aviso en español (idioma fuente). Ver `compose_in`.
-pub fn compose(kind: &str, agent: &str, title: &str) -> Option<(String, String)> {
-    compose_in(kind, agent, title, false)
-}
-
 /// Texto del aviso: título y cuerpo, en inglés si `english`. `None` si el tipo o el agente no son conocidos.
-pub fn compose_in(kind: &str, agent: &str, title: &str, english: bool) -> Option<(String, String)> {
+pub fn compose_in(kind: &str, agent: &str, english: bool) -> Option<(String, String)> {
     let label = match agent {
         "claude" => "Claude Code",
         "codex" => "Codex",
         _ => return None,
     };
-    let clipped = clip(title);
-    let quoted = if clipped.is_empty() { String::new() } else if english { format!("“{clipped}”") } else { format!("«{clipped}»") };
     if english {
         let (head, body) = match kind {
             "finished" => (
                 format!("{label} has finished"),
-                if quoted.is_empty() { "Your response is ready in Duovra.".to_string() } else { format!("{quoted} is ready to review.") },
+                "Your response is ready in Duovra.".to_string(),
             ),
             "failed" => (
                 format!("{label} could not finish"),
-                if quoted.is_empty() { "Open Duovra to review the error.".to_string() } else { format!("Open {quoted} in Duovra to review the error.") },
+                "Open Duovra to review the error.".to_string(),
             ),
             "approval" => (
                 format!("{label} needs your approval"),
-                if quoted.is_empty() { "Open Duovra to respond.".to_string() } else { format!("Open {quoted} in Duovra to respond.") },
+                "Open Duovra to respond.".to_string(),
             ),
             _ => return None,
         };
@@ -85,15 +67,15 @@ pub fn compose_in(kind: &str, agent: &str, title: &str, english: bool) -> Option
     let (head, body) = match kind {
         "finished" => (
             format!("{label} ha terminado"),
-            if quoted.is_empty() { "Tu respuesta está lista en Duovra.".to_string() } else { format!("{quoted} está lista para revisar.") },
+            "Tu respuesta está lista en Duovra.".to_string(),
         ),
         "failed" => (
             format!("{label} no pudo terminar"),
-            if quoted.is_empty() { "Abre Duovra para revisar el error.".to_string() } else { format!("Abre {quoted} en Duovra para revisar el error.") },
+            "Abre Duovra para revisar el error.".to_string(),
         ),
         "approval" => (
             format!("{label} necesita tu autorización"),
-            if quoted.is_empty() { "Abre Duovra para responder.".to_string() } else { format!("Abre {quoted} en Duovra para responder.") },
+            "Abre Duovra para responder.".to_string(),
         ),
         _ => return None,
     };
@@ -120,7 +102,7 @@ pub fn notify_native(app: AppHandle, studio: State<'_, Arc<Studio>>, delivered: 
         return Ok(false);
     }
     let english = notice.locale.as_deref() == Some("en");
-    let (title, body) = compose_in(&notice.kind, &notice.agent, &notice.title, english).ok_or("Aviso no reconocido.")?;
+    let (title, body) = compose_in(&notice.kind, &notice.agent, english).ok_or("Aviso no reconocido.")?;
     if notice.key.is_empty() || notice.key.chars().count() > 200 || notice.conversation_id.is_empty() {
         return Err("Aviso no válido.".into());
     }
@@ -166,37 +148,43 @@ mod tests {
 
     #[test]
     fn avisos_sin_contenido_privado() {
-        let (title, body) = compose("finished", "claude", "Refactor de   la API").unwrap();
+        let (title, body) = compose_in("finished", "claude", false).unwrap();
         assert_eq!(title, "Claude Code ha terminado");
-        assert_eq!(body, "«Refactor de la API» está lista para revisar.");
-        let (title, body) = compose("failed", "codex", "").unwrap();
+        assert_eq!(body, "Tu respuesta está lista en Duovra.");
+        let (title, body) = compose_in("failed", "codex", false).unwrap();
         assert_eq!(title, "Codex no pudo terminar");
         assert_eq!(body, "Abre Duovra para revisar el error.");
-        let (title, body) = compose("approval", "claude", "Plan").unwrap();
+        let (title, body) = compose_in("approval", "claude", false).unwrap();
         assert_eq!(title, "Claude Code necesita tu autorización");
-        assert_eq!(body, "Abre «Plan» en Duovra para responder.");
-        assert!(!body.contains("rm -rf") && !body.contains("C:\\"));
+        assert_eq!(body, "Abre Duovra para responder.");
     }
 
     #[test]
     fn avisos_en_ingles() {
-        let (title, body) = compose_in("finished", "codex", "API refactor", true).unwrap();
+        let (title, body) = compose_in("finished", "codex", true).unwrap();
         assert_eq!(title, "Codex has finished");
-        assert_eq!(body, "“API refactor” is ready to review.");
-        let (title, body) = compose_in("approval", "claude", "", true).unwrap();
+        assert_eq!(body, "Your response is ready in Duovra.");
+        let (title, body) = compose_in("approval", "claude", true).unwrap();
         assert_eq!(title, "Claude Code needs your approval");
         assert_eq!(body, "Open Duovra to respond.");
-        assert!(compose_in("started", "claude", "x", true).is_none());
+        assert_eq!(compose_in("failed", "claude", true).unwrap().1, "Open Duovra to review the error.");
     }
 
     #[test]
-    fn recorta_titulos_largos_y_rechaza_tipos_desconocidos() {
-        let long = "palabra ".repeat(40);
-        let (_, body) = compose("finished", "claude", &long).unwrap();
-        assert!(body.chars().count() <= MAX_TITLE_CHARS + 40, "{body}");
-        assert!(body.contains('…'));
-        assert!(compose("started", "claude", "x").is_none());
-        assert!(compose("finished", "otro", "x").is_none());
+    fn ignora_titulos_de_clientes_antiguos_y_conserva_ruta() {
+        for kind in ["finished", "failed", "approval"] {
+            for locale in ["es", "en"] {
+                let notice: Notice = serde_json::from_value(json!({
+                    "kind": kind, "key": "evento", "conversationId": "c1",
+                    "title": "PROMPT_PRIVADO_FICTICIO", "agent": "codex", "locale": locale
+                })).unwrap();
+                let (title, body) = compose_in(&notice.kind, &notice.agent, locale == "en").unwrap();
+                assert!(!title.contains("PROMPT_PRIVADO") && !body.contains("PROMPT_PRIVADO"));
+                assert_eq!(notice.conversation_id, "c1");
+            }
+        }
+        assert!(compose_in("started", "claude", false).is_none());
+        assert!(compose_in("finished", "otro", false).is_none());
     }
 
     #[test]

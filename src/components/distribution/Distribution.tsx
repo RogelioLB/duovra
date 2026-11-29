@@ -9,6 +9,11 @@ import { ReportDialog } from './ReportDialog';
 import { UpdateScreen, type UpdatePhase } from './UpdateScreen';
 import { fmt, tr } from '../../i18n';
 
+/** Una comprobación automática exige ajustes cargados sin error y la preferencia activada (DUO-AUD-0040). */
+export function automaticCheckAllowed(s: { ready: boolean; bootError: string | null; settings: Record<string, unknown> }): boolean {
+  return s.ready && !s.bootError && s.settings['updates.autoCheck'] !== false;
+}
+
 /**
  * Distribución: reportes de errores y actualizaciones firmadas (Tauri Updater).
  *
@@ -59,6 +64,8 @@ export function DistributionProvider({ children }: { children: ReactNode }) {
   const [phaseError, setPhaseError] = useState('');
   const [progress, setProgress] = useState<Progress>();
   const ready = useStore((s) => s.ready);
+  // DUO-AUD-0040: la preferencia solo vale una vez cargados los ajustes sin error de arranque.
+  const hydrated = useStore((s) => s.ready && !s.bootError);
   const autoCheck = useStore((s) => s.settings['updates.autoCheck'] !== false);
   const running = useStore((s) => Object.keys(s.runs).length);
   const operation = useRef(false);
@@ -95,6 +102,7 @@ export function DistributionProvider({ children }: { children: ReactNode }) {
 
   const check = useCallback(async (manual = false) => {
     if (!info?.updaterEnabled || operation.current || screenOpen.current || modalOpen.current === 'update') return;
+    if (!manual && !automaticCheckAllowed(useStore.getState())) return;
     operation.current = true;
     setStatus('checking');
     setCheckError('');
@@ -119,11 +127,11 @@ export function DistributionProvider({ children }: { children: ReactNode }) {
   }, [info?.updaterEnabled, open]);
 
   useEffect(() => {
-    if (!info?.updaterEnabled || !autoCheck) return;
+    if (!info?.updaterEnabled || !hydrated || !autoCheck) return;
     const initial = window.setTimeout(() => void check(), 1500);
     const periodic = window.setInterval(() => void check(), CHECK_INTERVAL);
     return () => { window.clearTimeout(initial); window.clearInterval(periodic); };
-  }, [info?.updaterEnabled, autoCheck, check]);
+  }, [info?.updaterEnabled, hydrated, autoCheck, check]);
 
   /** Pantalla de actualización: descarga → verificación → preparación → instalación. */
   const run = useCallback(async () => {
@@ -300,7 +308,7 @@ export function UpdateSettings() {
   const channel = info?.updaterEnabled;
   return (
     <>
-      <Card title="Actualizaciones">
+      <Card title={tr('Actualizaciones')}>
         <Field label={tr('Versión instalada')} hint={info?.platform}>
           <span className="tabular-nums text-[14px]" style={{ color: 'var(--text-strong)' }}>{info?.version ?? '…'}</span>
         </Field>

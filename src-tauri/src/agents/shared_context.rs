@@ -22,6 +22,15 @@ use crate::db::memory::{Delivery, Memory};
 use crate::db::{Conversation, Message, ProviderSession};
 use crate::util::now_ms;
 
+#[derive(Debug, Clone)]
+pub(super) struct CompactionOwner {
+    agent: String,
+    state: String,
+    generation: String,
+    session_id: String,
+    account_id: Option<String>,
+}
+
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub enum Stage {
     #[default]
@@ -41,6 +50,8 @@ pub struct DeliveryTrack {
     pub user_seq: i64,
     pub fresh: (Revisions, Revisions),
     pub resumed: Option<(Revisions, Revisions)>,
+    /// El proveedor compactó su contexto durante este turno con el reenvío activado (DUO-AUD-0072).
+    pub compacted: bool,
 }
 
 impl DeliveryTrack {
@@ -52,6 +63,7 @@ impl DeliveryTrack {
             user_seq: user.seq,
             fresh: (fresh.memories.clone(), fresh.retracted.clone()),
             resumed: resume.map(|p| (p.memories.clone(), p.retracted.clone())),
+            compacted: false,
         }
     }
 }
@@ -107,6 +119,9 @@ impl Studio {
 
     #[allow(clippy::too_many_arguments)]
     fn record_deliveries(&self, run: &Run, session: &str, account: Option<&str>, memories: &[(String, i64)], retracted: &[(String, i64)], confirmed: bool) {
+        // DUO-AUD-0072: si el turno compactó con el reenvío activado, lo entregado antes de la
+        // compactación no cuenta como conocido: queda pendiente para el siguiente turno.
+        let memories = if run.delivery.lock().compacted { &[][..] } else { memories };
         let ordinary: Vec<_> = retracted.iter().filter(|(id, _)| !id.starts_with(crate::db::instructions::CONTEXT_PREFIX)).cloned().collect();
         let _ = self.db.record_memory_deliveries(&run.conversation_id, &run.agent, session, account, &run.message_id, memories, &ordinary, confirmed);
         if confirmed && retracted.iter().any(|(id, _)| id == crate::db::instructions::RETIREMENT_KEY) {
@@ -114,13 +129,13 @@ impl Studio {
         }
     }
 
-    fn invalidate_deliveries(&self, conversation_id: &str, agent: &str, session: &str) {
-        let _ = self.db.invalidate_memory_deliveries(conversation_id, agent, session);
+    fn invalidate_deliveries(&self, conversation_id: &str, agent: &str, session: &str, account_id: Option<&str>) {
+        let _ = self.db.invalidate_memory_deliveries(conversation_id, agent, session, account_id);
     }
 
     /// Planes de contexto para un envío: con la sesión existente (si la hay) y para una sesión nueva.
     pub(super) fn context_plans(
-        &self, conv: &Conversation, agent: &str, history: &[Message], session: Option<&ProviderSession>, user_text: &str, root: &str,
+        &self, conv: &Conversation, agent: &str, history: &[Message], session: Option<&ProviderSession>, user_text: &str, fresh_text: &str, root: &str,
     ) -> Result<(Option<ContextPlan>, ContextPlan)> {
         let prefs = self.effective_prefs(conv);
         let memories = self.context_memories(conv)?;
@@ -144,7 +159,7 @@ impl Studio {
             history, target_agent: agent, seen_until: None, uncertain_from: None, memories: &memories, delivered: &none,
             // Sin la sesión anterior (o en una bifurcación o importación que no pudo continuar de forma
             // nativa) la sesión nueva se presenta como reconstruida, nunca como la original.
-            prefs: &prefs, native: fresh_window, user_text, rebuilt: session.is_some() || conv.origin["native"][agent].is_object(),
+            prefs: &prefs, native: fresh_window, user_text: fresh_text, rebuilt: session.is_some() || conv.origin["native"][agent].is_object(),
             attachment_status: Some(&check),
         });
         Ok((resume, fresh))
@@ -188,6 +203,16 @@ impl Studio {
     }
 
     // ---------- Seguimiento de la entrega ----------
+
+    /// Algún turno en curso lleva este recuerdo en el contexto que preparó (DUO-AUD-0005).
+    pub fn memory_in_flight(&self, memory_id: &str) -> bool {
+        let runs: Vec<Arc<Run>> = self.runs.lock().values().cloned().collect();
+        runs.iter().filter(|run| !run.is_finished()).any(|run| {
+            let d = run.delivery.lock();
+            let carries = |(memories, _): &(Revisions, Revisions)| memories.iter().any(|(id, _)| id == memory_id);
+            carries(&d.fresh) || d.resumed.as_ref().is_some_and(carries)
+        })
+    }
 
     pub fn context_chosen(&self, run: &Run, resume: bool) {
         let mut d = run.delivery.lock();
@@ -263,39 +288,40 @@ impl Studio {
         c["at"] = json!(now_ms());
         let _ = self.db.patch_native_context(&run.conversation_id, &run.agent, &sid, &json!({ "compaction": c }));
         if self.resend_after_compaction() {
-            self.invalidate_deliveries(&run.conversation_id, &run.agent, &sid);
+            run.delivery.lock().compacted = true;
+            self.invalidate_deliveries(&run.conversation_id, &run.agent, &sid, run.account_id.as_deref());
         }
     }
 
     /// Avanza el estado de una compactación en curso (nunca retrocede).
-    pub fn compaction_progress(&self, conversation_id: &str, agent: &str, state: &str) {
+    pub fn compaction_progress(&self, conversation_id: &str, agent: &str, generation: &str, state: &str) {
         const ORDER: [&str; 4] = ["requested", "accepted", "started", "running"];
         let rank = |s: &str| ORDER.iter().position(|x| *x == s).unwrap_or(0);
-        {
-            let mut map = self.compactions.lock();
-            let Some(entry) = map.get_mut(conversation_id) else { return };
-            if entry.0 != agent || rank(&entry.1) >= rank(state) {
-                return;
-            }
-            entry.1 = state.to_owned();
+        let mut map = self.compactions.lock();
+        let Some(entry) = map.get_mut(conversation_id) else { return };
+        if entry.agent != agent || entry.generation != generation || rank(&entry.state) >= rank(state) {
+            return;
         }
-        self.emit(json!({ "type": "compaction", "conversationId": conversation_id, "agent": agent, "state": state }));
+        entry.state = state.to_owned();
+        self.emit(json!({ "type": "compaction", "conversationId": conversation_id, "agent": agent, "generation": generation, "state": state }));
     }
 
-    pub fn compaction_finished(&self, conversation_id: &str, agent: &str, session_id: &str, state: &str, error: Option<String>, detail: Value) {
-        self.compactions.lock().remove(conversation_id);
-        let mut record = detail.clone();
-        record["state"] = json!(state);
-        record["at"] = json!(now_ms());
-        record["error"] = json!(error);
-        if !session_id.is_empty() {
+    pub fn compaction_finished(&self, conversation_id: &str, agent: &str, session_id: &str, generation: &str, state: &str, error: Option<String>, detail: Value) {
+        let mut map = self.compactions.lock();
+        if !map.get(conversation_id).is_some_and(|entry| entry.agent == agent && entry.session_id == session_id && entry.generation == generation) {
+            return;
+        }
+        let owner = map.remove(conversation_id).expect("propietario comprobado");
+        let (record, error) = compaction_record(state, error.as_deref(), &detail, now_ms());
+        if !session_id.is_empty() && self.db.get_provider_session(conversation_id, agent).ok().flatten()
+            .is_some_and(|s| s.session_id == session_id && s.account_id == owner.account_id) {
             let _ = self.db.patch_native_context(conversation_id, agent, session_id, &json!({ "compaction": record }));
-            if state == "completed" && self.resend_after_compaction() {
-                self.invalidate_deliveries(conversation_id, agent, session_id);
+            if matches!(state, "completed" | "unknown") && self.resend_after_compaction() {
+                self.invalidate_deliveries(conversation_id, agent, session_id, owner.account_id.as_deref());
             }
         }
         self.emit(json!({
-            "type": "compaction", "conversationId": conversation_id, "agent": agent, "state": state,
+            "type": "compaction", "conversationId": conversation_id, "agent": agent, "generation": generation, "state": state,
             "error": error, "detail": detail,
         }));
     }
@@ -310,42 +336,47 @@ impl Studio {
         if !super::AGENTS.contains(&agent) {
             bail!("Agente desconocido: {agent}");
         }
+        let gate = self.lifecycle.lock();
         let conv = self.db.get_conversation(conversation_id)?;
-        let account = self.active_account(agent);
-        let account_id = account.as_ref().map(|a| a.id.clone());
+        self.ensure_workspace_available(&conv.project_id)?;
+        let target = self.active_provider_target(agent)?;
+        let account_id = target.account_id;
         let session = self.db.get_provider_session(&conv.id, agent)?
             .filter(|s| s.account_id == account_id)
             .ok_or_else(|| anyhow!("Este agente todavía no tiene una sesión nativa en esta conversación con la cuenta activa."))?;
         let root = self.db.conversation_root(&conv.id)?;
+        let generation = crate::util::new_id();
         {
-            let _gate = self.lifecycle.lock();
-            if self.conv_runs.lock().contains_key(&conv.id) || self.steering.lock().contains(&conv.id) {
+            if self.conv_runs.lock().contains_key(&conv.id) || self.steering.lock().contains(&conv.id) || self.preparing.lock().contains(&conv.id) {
                 bail!("Hay una ejecución activa en esta conversación: espera a que termine antes de compactar.");
             }
             let mut map = self.compactions.lock();
             if map.contains_key(&conv.id) {
                 bail!("Ya hay una compactación en curso en esta conversación.");
             }
-            map.insert(conv.id.clone(), (agent.to_owned(), "requested".to_owned()));
+            map.insert(conv.id.clone(), CompactionOwner { agent: agent.to_owned(), state: "requested".to_owned(), generation: generation.clone(), session_id: session.session_id.clone(), account_id: account_id.clone() });
+            self.emit(json!({ "type": "compaction", "conversationId": conv.id, "agent": agent, "generation": generation, "state": "requested" }));
         }
-        self.emit(json!({ "type": "compaction", "conversationId": conv.id, "agent": agent, "state": "requested" }));
-        let config_dir = account.and_then(|a| a.config_dir);
+        drop(gate);
+        let config_dir = target.config_dir;
         let result = match agent {
-            "codex" => codex::compact(self.clone(), &conv.id, &session.session_id, config_dir, &root).await,
+            "codex" => codex::compact(self.clone(), &conv.id, &session.session_id, config_dir, &root, generation.clone()).await,
             _ => {
                 let model = conv.agent_prefs["claude"]["model"].as_str().map(str::to_owned)
                     .or_else(|| self.db.list_messages(&conv.id).ok()?.into_iter().rev()
                         .find(|m| m.role == "assistant" && m.agent.as_deref() == Some("claude")).and_then(|m| m.model));
                 match model {
-                    Some(model) => claude::compact(self.clone(), conv.id.clone(), session.session_id.clone(), config_dir, PathBuf::from(&root), model).await,
+                    Some(model) => claude::compact(self.clone(), conv.id.clone(), session.session_id.clone(), config_dir, PathBuf::from(&root), model, generation.clone()).await,
                     None => Err(anyhow!("No se conoce el modelo de la sesión de Claude Code.")),
                 }
             }
         };
-        if let Err(e) = &result {
-            self.compaction_finished(&conv.id, agent, &session.session_id, "failed", Some(format!("{e:#}")), json!({}));
-        }
-        result
+        result.map_err(|error| {
+            // Este mismo error llega tanto al evento y a SQLite como a la respuesta IPC.
+            let safe = super::redact_secrets(&format!("{error:#}"));
+            self.compaction_finished(&conv.id, agent, &session.session_id, &generation, "failed", Some(safe.clone()), json!({}));
+            anyhow!(safe)
+        })
     }
 
     // ---------- Estado para el compositor ----------
@@ -358,7 +389,7 @@ impl Studio {
         }
         let conv = self.db.get_conversation(conversation_id)?;
         let history = self.db.list_messages(&conv.id)?;
-        let account_id = self.active_account(agent).map(|a| a.id);
+        let account_id = self.active_provider_target(agent)?.account_id;
         let stored = self.db.get_provider_session(&conv.id, agent)?;
         let session = stored.clone().filter(|s| s.account_id == account_id);
         let (window, meta) = native_window(&history, agent, session.as_ref());
@@ -373,7 +404,7 @@ impl Studio {
                 last_seq: f.last_seq, account_id: account_id.clone(), uncertain_seq: None, native_context: json!({}),
             })
         } else { None };
-        let (resume, fresh) = self.context_plans(&conv, agent, &history, session.as_ref().or(pending_session.as_ref()), "", &root)?;
+        let (resume, fresh) = self.context_plans(&conv, agent, &history, session.as_ref().or(pending_session.as_ref()), "", "", &root)?;
         let plan = resume.as_ref().unwrap_or(&fresh);
         let memories = self.db.list_memories(&conv.id, false)?;
         let mut by_category: HashMap<&str, usize> = HashMap::new();
@@ -396,7 +427,7 @@ impl Studio {
                 "compaction": session.as_ref().map(|s| s.native_context["compaction"].clone()).unwrap_or(Value::Null),
                 "uncertain": session.as_ref().is_some_and(|s| s.uncertain_seq.is_some()),
             },
-            "activeCompaction": active.map(|(a, state)| json!({ "agent": a, "state": state })),
+            "activeCompaction": active.map(|owner| json!({ "agent": owner.agent, "state": owner.state, "generation": owner.generation })),
             "shared": {
                 "prefs": self.effective_prefs(&conv),
                 "override": conv.context_prefs["mode"].is_string(),
@@ -409,6 +440,16 @@ impl Studio {
             },
         }))
     }
+}
+
+/// Un único valor saneado para el registro persistido y el evento de compactación.
+fn compaction_record(state: &str, error: Option<&str>, detail: &Value, at: i64) -> (Value, Option<String>) {
+    let safe = error.map(super::redact_secrets);
+    let mut record = detail.clone();
+    record["state"] = json!(state);
+    record["at"] = json!(at);
+    record["error"] = json!(safe);
+    (record, safe)
 }
 
 #[cfg(test)]
@@ -456,5 +497,17 @@ mod tests {
         // Una compactación fallida no cambia nada.
         let failed = session("s1", json!({ "compaction": { "state": "failed", "at": 500 } }));
         assert_eq!(native_window(&h, "claude", Some(&failed)).0.context_tokens, Some(150_000));
+    }
+
+    #[test]
+    fn compactacion_sanea_error_antes_del_registro_y_evento() {
+        let raw = "Falló la operación: Authorization: Bearer valorFicticio";
+        let (record, safe) = compaction_record("failed", Some(raw), &json!({"preTokens": 100}), 1);
+        let safe = safe.unwrap();
+        assert!(safe.contains("[oculto]"));
+        assert!(!safe.contains("valorFicticio"));
+        assert_eq!(record["error"].as_str(), Some(safe.as_str()));
+        assert_eq!(record["preTokens"], 100);
+        assert_eq!(compaction_record("completed", None, &json!({}), 2).1, None);
     }
 }

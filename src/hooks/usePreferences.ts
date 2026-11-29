@@ -18,26 +18,61 @@ const MIN_H = 520;
 const clamp = (v: number, lo: number, hi: number) => Math.min(hi, Math.max(lo, v));
 const num = (v: unknown, fallback: number) => (typeof v === 'number' && Number.isFinite(v) ? v : fallback);
 
+/**
+ * Zoom del WebView serializado (DUO-AUD-0077). Se distingue el zoom aplicado (confirmado por el
+ * WebView) del solicitado más reciente: las peticiones se coalescen y se aplican en orden, de modo
+ * que una confirmación antigua nunca sustituye a la última preferencia y volver al valor aplicado
+ * mientras otra petición está en curso también surte efecto. Un fallo deja el zoom aplicado sin
+ * cambios y la siguiente solicitud lo reintenta.
+ */
+export function createZoomController(apply: (z: number) => Promise<void>, initial = 1) {
+  let applied = initial;
+  let target = initial;
+  let running: Promise<void> | null = null;
+  const same = (a: number, b: number) => Math.abs(a - b) < 0.001;
+  return {
+    applied: () => applied,
+    request(z: number): Promise<void> {
+      target = z;
+      if (running) return running;
+      if (same(target, applied)) return Promise.resolve();
+      running = (async () => {
+        try {
+          while (!same(target, applied)) {
+            const want = target;
+            try {
+              await apply(want);
+            } catch {
+              // Fuera de Tauri (vista previa en navegador) el zoom del WebView no existe.
+              return;
+            }
+            applied = want;
+          }
+        } finally {
+          running = null;
+        }
+      })();
+      return running;
+    },
+  };
+}
+
 // La ventana se crea al 100 %. Solo enviamos IPC si la escala efectiva cambia.
-let currentZoom = 1;
+const zoom = createZoomController(async (z) => {
+  const { getCurrentWebview } = await import('@tauri-apps/api/webview');
+  await getCurrentWebview().setZoom(z);
+});
 
 /** Mayor zoom que mantiene el área lógica por encima de 760 × 520. */
 export function maxZoom() {
   const { width, height } = viewport();
-  const w = width * currentZoom;
-  const h = height * currentZoom;
+  const w = width * zoom.applied();
+  const h = height * zoom.applied();
   return Math.max(0.9, Math.min(w / MIN_W, h / MIN_H));
 }
 
-async function setZoom(z: number) {
-  if (Math.abs(z - currentZoom) < 0.001) return;
-  try {
-    const { getCurrentWebview } = await import('@tauri-apps/api/webview');
-    await getCurrentWebview().setZoom(z);
-    currentZoom = z;
-  } catch {
-    // Fuera de Tauri (vista previa en navegador) el zoom del WebView no existe.
-  }
+function setZoom(z: number) {
+  return zoom.request(z);
 }
 
 export function usePreferences() {

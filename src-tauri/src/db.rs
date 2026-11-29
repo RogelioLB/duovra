@@ -16,6 +16,7 @@ use crate::util::now_ms;
 mod background_images;
 pub(crate) use background_images::parse_image_id as background_image_id;
 pub mod queue;
+pub(crate) mod pending_result;
 pub mod insights;
 pub mod instructions;
 pub mod interactions;
@@ -31,6 +32,8 @@ pub struct Db {
     _owner: Option<Mutex<Connection>>,
     /// Carpeta de datos de la instancia. `None` solo en las pruebas en memoria.
     dir: Option<std::path::PathBuf>,
+    // Identidad de la generación de datos abierta, distinta después de restaurar.
+    pending_result_owner: String,
 }
 
 /// Abre la base con el modo WAL y aplica el esquema y las migraciones aditivas.
@@ -369,7 +372,11 @@ const EMPTY_CONVERSATION: &str = "trim(conversations.draft, char(9, 10, 13, 32))
     AND NOT EXISTS(SELECT 1 FROM memories WHERE conversation_id=conversations.id)
     AND NOT EXISTS(SELECT 1 FROM instructions WHERE conversation_id=conversations.id)";
 
+pub(crate) const SCHEMA_VERSION: i64 = 2;
+
 fn init_schema(conn: &mut Connection) -> Result<()> {
+    let version: i64 = conn.pragma_query_value(None, "user_version", |r| r.get(0))?;
+    anyhow::ensure!((0..=SCHEMA_VERSION).contains(&version), "La base de datos requiere una versión compatible de Duovra.");
     conn.pragma_update(None, "foreign_keys", true)?;
     let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
     tx.execute_batch(SCHEMA)?;
@@ -377,6 +384,7 @@ fn init_schema(conn: &mut Connection) -> Result<()> {
     tx.execute_batch(background_images::SCHEMA)?;
     tx.execute_batch(worktrees::SCHEMA)?;
     tx.execute_batch(memory::SCHEMA)?;
+    memory::migrate_delivery_identity(&tx)?;
     tx.execute_batch(sessions::SCHEMA)?;
     tx.execute_batch(interactions::SCHEMA)?;
     // Compatibilidad con datos de las funciones retiradas de la fase 6 (sin cambiar user_version).
@@ -390,12 +398,14 @@ fn init_schema(conn: &mut Connection) -> Result<()> {
     if !had_retirements {
         instructions::migrate_retirements(&tx)?;
     }
+    tx.pragma_update(None, "user_version", SCHEMA_VERSION)?;
     tx.commit()?;
     Ok(())
 }
 
 fn backup_before_schema_update(conn: &Connection, path: &Path) -> Result<()> {
     let version: i64 = conn.pragma_query_value(None, "user_version", |r| r.get(0))?;
+    anyhow::ensure!((0..=SCHEMA_VERSION).contains(&version), "La base de datos requiere una versión compatible de Duovra.");
     let legacy: bool = conn.query_row(
         "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE type='table' AND name='projects')",
         [], |r| r.get(0),
@@ -411,6 +421,8 @@ fn backup_before_schema_update(conn: &Connection, path: &Path) -> Result<()> {
         path.with_extension("pre-0.6.0.sqlite3.bak")
     } else if !has_background_images {
         path.with_extension("pre-1.0.0.sqlite3.bak")
+    } else if version < SCHEMA_VERSION {
+        path.with_extension("pre-1.0.12.sqlite3.bak")
     } else {
         return Ok(());
     };
@@ -442,10 +454,13 @@ impl Db {
         })?;
         // Una restauración preparada se aplica con el bloqueo tomado y antes de abrir los datos.
         let restored = crate::backup::apply_pending(path)?;
-        let conn = match connect(path) {
+        let (conn, pending_result_owner) = match connect(path).and_then(|conn| {
+            let owner = pending_result::open_owner(&conn, restored.is_some())?;
+            Ok((conn, owner))
+        }) {
             Ok(conn) => {
                 if let Some(restored) = restored {
-                    restored.finish(path);
+                    restored.finish(path)?;
                 }
                 conn
             }
@@ -453,7 +468,9 @@ impl Db {
                 // La copia restaurada no abre: se devuelven los datos anteriores intactos.
                 Some(restored) => {
                     restored.rollback(path, &error)?;
-                    connect(path)?
+                    let conn = connect(path)?;
+                    let owner = pending_result::open_owner(&conn, false)?;
+                    (conn, owner)
                 }
                 None => return Err(error),
             },
@@ -462,7 +479,9 @@ impl Db {
             dir: path.parent().map(Path::to_path_buf),
             _owner: Some(Mutex::new(owner)),
             conn: Mutex::new(conn),
+            pending_result_owner,
         };
+        db.recover_pending_results()?;
         db.recover_interrupted()?;
         db.recover_interactions()?;
         let _ = db.recover_background_images();
@@ -474,16 +493,33 @@ impl Db {
         self.dir.clone()
     }
 
+    /// Ruta que declara la conexión SQLite abierta, no la calculada desde la configuración.
+    pub(crate) fn database_path(&self) -> Result<std::path::PathBuf> {
+        let path: String = self.conn.lock().query_row(
+            "SELECT file FROM pragma_database_list WHERE name = 'main'", [], |row| row.get(0)
+        )?;
+        if path.is_empty() { return Err(anyhow!("QA: SQLite no tiene archivo")); }
+        Ok(std::path::PathBuf::from(path))
+    }
+
     /// Instantánea consistente de la base (incluye las transacciones del WAL) en una ruta nueva.
     pub(crate) fn snapshot_to(&self, target: &Path) -> Result<()> {
         crate::backup::snapshot_into(&self.conn.lock(), target)
     }
 
     #[cfg(test)]
+    /// Solo pruebas: SQL arbitrario sobre la conexión (inyección de fallos con TEMP TRIGGER).
+    #[cfg(test)]
+    pub fn exec_for_tests(&self, sql: &str) -> Result<()> {
+        self.conn.lock().execute_batch(sql)?;
+        Ok(())
+    }
+
     pub fn open_memory() -> Result<Self> {
         let mut conn = Connection::open_in_memory()?;
         init_schema(&mut conn)?;
-        Ok(Db { dir: None, _owner: None, conn: Mutex::new(conn) })
+        let pending_result_owner = pending_result::open_owner(&conn, false)?;
+        Ok(Db { dir: None, _owner: None, conn: Mutex::new(conn), pending_result_owner })
     }
 
     /// Un turno sin cierre persistido pierde el control de esta instancia. Se conserva
@@ -592,7 +628,14 @@ impl Db {
         )? {
             return Err(anyhow!("Detén las ejecuciones activas antes de eliminar el proyecto."));
         }
+        let conversations = {
+            let mut stmt = c.prepare("SELECT id FROM conversations WHERE project_id=?1")?;
+            let ids = stmt.query_map([id], |r| r.get::<_, String>(0))?.collect::<rusqlite::Result<Vec<_>>>()?;
+            ids
+        };
         c.execute("DELETE FROM projects WHERE id=?1", [id])?;
+        drop(c);
+        self.retire_deleted_result_spools(&conversations);
         Ok(())
     }
 
@@ -665,6 +708,8 @@ impl Db {
             return Err(anyhow!("Detén la ejecución activa antes de eliminar la conversación."));
         }
         c.execute("DELETE FROM conversations WHERE id=?1", [id])?;
+        drop(c);
+        self.retire_deleted_result_spools(&[id.to_owned()]);
         Ok(())
     }
 
@@ -999,7 +1044,14 @@ impl Db {
         let rows = st.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?;
         for row in rows {
             let (k, v) = row?;
-            map.insert(k, serde_json::from_str(&v).unwrap_or(Value::Null));
+            let value = match serde_json::from_str(&v) {
+                Ok(value) => value,
+                Err(_) if matches!(k.as_str(), "accounts.active.claude" | "accounts.active.codex") => {
+                    return Err(anyhow!("La selección de cuenta no es válida."));
+                }
+                Err(_) => Value::Null,
+            };
+            map.insert(k, value);
         }
         Ok(map)
     }
@@ -1016,6 +1068,29 @@ impl Db {
 
     pub fn get_setting_str(&self, key: &str) -> Option<String> {
         self.get_setting(key).and_then(|v| v.as_str().map(str::to_string))
+    }
+
+    /// Sustituye una entrada de un ajuste-mapa bajo un único bloqueo (DUO-AUD-0031): dos
+    /// actualizaciones de cuentas distintas no se pisan, y una instantánea más antigua (`order`)
+    /// de la misma entrada no sustituye a otra más reciente. Devuelve el mapa resultante.
+    pub fn merge_setting_entry(&self, key: &str, entry: &str, value: &Value, order: &str) -> Result<Value> {
+        let conn = self.conn.lock();
+        let current: Option<String> = conn
+            .query_row("SELECT value FROM settings WHERE key=?1", params![key], |r| r.get(0))
+            .optional()?;
+        let mut map = current.and_then(|s| serde_json::from_str::<Value>(&s).ok()).filter(Value::is_object).unwrap_or_else(|| json!({}));
+        let newer = match (map[entry][order].as_i64(), value[order].as_i64()) {
+            (Some(old), Some(new)) => new >= old,
+            _ => true,
+        };
+        if newer {
+            map[entry] = value.clone();
+            conn.execute(
+                "INSERT INTO settings(key,value) VALUES(?1,?2) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+                params![key, map.to_string()],
+            )?;
+        }
+        Ok(map)
     }
 
     pub fn set_setting(&self, key: &str, value: &Value) -> Result<()> {
@@ -1092,6 +1167,29 @@ mod tests {
     use super::*;
 
     #[test]
+    fn cuotas_de_cuentas_distintas_no_se_pisan_y_una_antigua_no_sustituye() {
+        // DUO-AUD-0031
+        let db = Db::open_memory().unwrap();
+        db.merge_setting_entry("quota.claude", "A", &json!({ "receivedAt": 1 }), "receivedAt").unwrap();
+        db.merge_setting_entry("quota.claude", "B", &json!({ "receivedAt": 2 }), "receivedAt").unwrap();
+        let map = db.merge_setting_entry("quota.claude", "A", &json!({ "receivedAt": 0, "old": true }), "receivedAt").unwrap();
+        assert_eq!(map["A"]["receivedAt"], 1);
+        assert_eq!(map["B"]["receivedAt"], 2);
+        assert_eq!(db.get_setting("quota.claude").unwrap(), map);
+    }
+
+    #[test]
+    fn seleccion_de_cuenta_corrupta_no_se_convierte_en_predeterminada() {
+        let db = Db::open_memory().unwrap();
+        db.set_setting("accounts.active.codex", &serde_json::json!("cuenta-qa")).unwrap();
+        assert_eq!(db.get_settings().unwrap()["accounts.active.codex"], "cuenta-qa");
+        db.conn.lock().execute("UPDATE settings SET value=?1 WHERE key='accounts.active.codex'", ["{JSON incompleto"]).unwrap();
+        assert!(db.get_settings().is_err());
+        db.set_setting("accounts.active.codex", &Value::Null).unwrap();
+        assert!(db.get_settings().unwrap()["accounts.active.codex"].is_null());
+    }
+
+    #[test]
     fn preferencias_independientes_por_agente() {
         let db = Db::open_memory().unwrap();
         db.create_project("p1", "Demo", "C:/tmp").unwrap();
@@ -1158,7 +1256,7 @@ mod tests {
         .unwrap();
         init_schema(&mut conn).unwrap();
         init_schema(&mut conn).unwrap(); // idempotente
-        let db = Db { dir: None, _owner: None, conn: Mutex::new(conn) };
+        let db = Db { dir: None, _owner: None, conn: Mutex::new(conn), pending_result_owner: "test".into() };
         let c = db.get_conversation("c").unwrap();
         assert_eq!(c.agent_prefs["claude"]["model"], "haiku");
         assert_eq!(c.title, "T");
@@ -1177,7 +1275,7 @@ mod tests {
         ).unwrap();
         init_schema(&mut conn).unwrap();
         init_schema(&mut conn).unwrap();
-        let db = Db { dir: None, _owner: None, conn: Mutex::new(conn) };
+        let db = Db { dir: None, _owner: None, conn: Mutex::new(conn), pending_result_owner: "test".into() };
         let c = db.get_conversation("c").unwrap();
         assert_eq!(c.context_prefs, json!({}));
         let s = db.get_provider_session("c", "codex").unwrap().unwrap();
@@ -1268,12 +1366,12 @@ mod tests {
                 (table.clone(), rows)
             }).collect()
         }
-        fn integrity(conn: &Connection) {
+        fn integrity(conn: &Connection, version: i64) {
             assert_eq!(conn.query_row("PRAGMA integrity_check", [], |r| r.get::<_, String>(0)).unwrap(), "ok");
             assert!(!conn.prepare("PRAGMA foreign_key_check").unwrap().query([]).unwrap().next().unwrap().is_some());
-            assert_eq!(conn.pragma_query_value(None, "user_version", |r| r.get::<_, i64>(0)).unwrap(), 1);
+            assert_eq!(conn.pragma_query_value(None, "user_version", |r| r.get::<_, i64>(0)).unwrap(), version);
         }
-        integrity(&conn);
+        integrity(&conn, 1);
         let old_columns = columns(&conn);
         let before = snapshot(&conn, &old_columns);
         assert_eq!(old_columns.len(), 14);
@@ -1298,7 +1396,7 @@ mod tests {
         let migrated;
         {
             let conn = db.conn.lock();
-            integrity(&conn);
+            integrity(&conn, SCHEMA_VERSION);
             assert_eq!(snapshot(&conn, &old_columns), before, "se modificaron datos de 1.0.10");
             new_columns = columns(&conn);
             migrated = snapshot(&conn, &new_columns);
@@ -1311,7 +1409,7 @@ mod tests {
         let reopened = Db::open(&path).unwrap();
         assert_eq!(reopened.purge_empty_conversations().unwrap(), 0);
         let conn = reopened.conn.lock();
-        integrity(&conn);
+        integrity(&conn, SCHEMA_VERSION);
         assert_eq!(columns(&conn), new_columns);
         assert_eq!(snapshot(&conn, &new_columns), migrated, "la segunda apertura no es idempotente");
     }

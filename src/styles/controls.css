@@ -95,7 +95,8 @@
 .menu-item:disabled { opacity: .55; }
 .menu-icon { display: grid; place-items: center; width: 18px; color: var(--text-secondary); }
 .menu-hint { color: var(--text-tertiary); font-size: var(--fs-xs); }
-.popover { border-radius: var(--p-radius-md); overscroll-behavior: contain; }
+/* DUO-AUD-0049: ninguna superficie supera el área útil; si su contenido no cabe, se desplaza dentro de ella. */
+.popover { border-radius: var(--p-radius-md); overscroll-behavior: contain; max-height: calc(100vh - 16px); overflow-y: auto; overflow-x: hidden; }
 .popover[data-state='open'] { animation: menu-in var(--motion-base) var(--motion-ease) both; }
 .popover[data-side='top'] { --popover-offset: 4px; }
 @keyframes menu-in { from { opacity: 0; translate: 0 var(--popover-offset, -4px); } }

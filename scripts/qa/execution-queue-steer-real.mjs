@@ -1,3 +1,4 @@
+import './native-qa-blocked.mjs';
 // Prueba optativa con una sola inferencia de la política de QA. No escribe en el proyecto.
 import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';

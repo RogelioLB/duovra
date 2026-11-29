@@ -68,7 +68,7 @@ export function UsageDashboard() {
         </div>
       </header>
       <div className="stats-toolbar">
-        <Segmented id="stats-period" value={period} onChange={(value) => setPeriod(value as Period)}
+        <Segmented id="stats-period" label={tr('Periodo')} value={period} onChange={(value) => setPeriod(value as Period)}
           options={PERIODS.map((p) => ({ value: p.id, label: p.label }))} />
         <button type="button" className="btn-icon" aria-label={tr('Actualizar estadísticas')} data-tip={tr('Actualizar')}
           onClick={() => setRevision((n) => n + 1)}><RefreshCw size={15} aria-hidden /></button>

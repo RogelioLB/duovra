@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import './native-qa-blocked.mjs';
 // Comprobación visual y de rendimiento en el WebView2 real (ejecutable QA con identificador propio).
 //
 // Usa el IPC real de una instalación QA aislada (`-c '{"identifier":"dev.duovra.qa",...}'`): crea

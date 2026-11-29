@@ -5,6 +5,21 @@ import { getLocale } from './index';
  * completo y conservan los detalles variables, como rutas, modelos y errores de las CLIs.
  */
 const BACKEND_EN: Record<string, string> = {
+  // 1.0.12 (estabilidad)
+  'Hay demasiadas vistas de Live Preview abiertas. Cierra o vuelve a integrar una ventana para abrir otra.': 'Too many Live Preview views are open. Close or re-attach a window to open another.',
+  // 1.0.12 (estabilidad)
+  'Detén el servidor de Live Preview de este espacio antes de eliminarlo.': 'Stop this space’s Live Preview server before deleting it.',
+  'No se pudo asociar el servidor a un grupo de procesos controlado por Duovra.': 'The server could not be attached to a process group controlled by Duovra.',
+  'No se pudo detener el servidor. Vuelve a intentarlo.': 'The server could not be stopped. Try again.',
+  // 1.0.12 (estabilidad)
+  'La carpeta del worktree no existe o no se puede leer.': 'The worktree folder does not exist or cannot be read.',
+  'La salida de Git supera el límite admitido por Duovra.': 'Git output exceeds the limit Duovra accepts.',
+  // 1.0.12 (estabilidad)
+  'La solicitud contiene preguntas con la misma clave.': 'The request contains questions with the same key.',
+  // 1.0.12 (estabilidad)
+  'Codex repitió la paginación del catálogo de modelos. Vuelve a intentarlo más tarde.': 'Codex repeated the model catalog pagination. Try again later.',
+  'El catálogo de modelos de Codex supera el máximo de páginas admitido.': 'The Codex model catalog exceeds the maximum number of pages allowed.',
+  'Codex App Server no está en ejecución': 'Codex App Server is not running',
   // Exportación (export.rs)
   'La conversación ya no existe.': 'The conversation no longer exists.',
   // Actualizaciones y reportes (distribution.rs)
@@ -54,6 +69,10 @@ const BACKEND_EN: Record<string, string> = {
   'La solicitud no admite esa decisión.': 'The request does not accept that decision.',
   'El proceso de Claude Code ya terminó': 'The Claude Code process has already finished',
   'Codex no está disponible': 'Codex is not available',
+  'Cambió la configuración de la cuenta seleccionada.': 'The selected account configuration has changed.',
+  'La selección de cuenta no es válida.': 'The account selection is invalid.',
+  'Selecciona otra cuenta antes de quitar la cuenta activa.': 'Select another account before removing the active account.',
+  'La revisión de Codex no admite cambiar permisos. Envía primero un turno normal con los permisos elegidos.': 'Codex review does not support changing permissions. Send a regular turn with the selected permissions first.',
   'El usuario rechazó esta acción desde Duovra.': 'The user declined this action from Duovra.',
   // Espacio de trabajo (workspace.rs)
   'No se encontró Git en PATH': 'Git was not found in PATH',
@@ -183,6 +202,10 @@ const BACKEND_EN: Record<string, string> = {
 };
 
 const BACKEND_PATTERNS: ReadonlyArray<readonly [RegExp, string]> = [
+  [/^La imagen «([\s\S]+)» no tiene un formato admitido por Claude Code\.$/, 'The image “$1” is not in a format supported by Claude Code.'],
+  [/^No se pudo leer la imagen adjunta «([\s\S]+)»\. Comprueba que sigue disponible y vuelve a enviarla\.$/, 'The attached image “$1” could not be read. Check that it is still available and send it again.'],
+  [/^La imagen «([\s\S]+)» supera el tamaño que admite Claude Code \(5 MB\)\.$/, 'The image “$1” exceeds the size Claude Code accepts (5 MB).'],
+  [/^Codex no confirmó si aceptó el turno: puede haberse iniciado\. Revisa la conversación antes de reintentarlo\.([\s\S]*)$/, 'Codex did not confirm whether it accepted the turn: it may have started. Review the conversation before retrying.$1'],
   [/^La carpeta de destino no existe: ([\s\S]+)$/, 'The destination folder does not exist: $1'],
   [/^«([\s\S]+)» no es un nombre de rama válido\.$/, '“$1” is not a valid branch name.'],
   [/^La rama «([\s\S]+)» ya existe\. Elige otro nombre o usa la rama existente\.$/, 'The “$1” branch already exists. Choose another name or use the existing branch.'],
@@ -209,6 +232,9 @@ const BACKEND_PATTERNS: ReadonlyArray<readonly [RegExp, string]> = [
   [/^No se pudo guardar el archivo en ([\s\S]+)\.$/, 'The file could not be saved to $1.'],
   [/^Windows no mostró el aviso: ([\s\S]+)$/, 'Windows did not show the notification: $1'],
   [/^No se pudo guardar el resultado\. Reinicia Duovra para revisarlo: ([\s\S]+)$/, 'The result could not be saved. Restart Duovra to review it: $1'],
+  [/^No se pudo guardar el resultado\. Se conserva en memoria y se reintentará la escritura\.$/, 'The result could not be saved. It is kept in memory and saving will be retried.'],
+  [/^La ejecución ya terminó; espera a que se guarde el resultado\.$/, 'The run has ended; wait until the result is saved.'],
+  [/^El máximo de importación es de 50 sesiones por lote\.$/, 'The import limit is 50 sessions per batch.'],
   [/^No se encontró la CLI de (Claude Code|Codex)\. Revisa Ajustes → Agentes\.$/, 'The $1 CLI was not found. Check Settings → Agents.'],
   [/^Referencia inválida: ([\s\S]+)$/, 'Invalid reference: $1'],
   [/^No se pudo resolver la referencia: ([\s\S]+)$/, 'The reference could not be resolved: $1'],
@@ -221,7 +247,7 @@ const BACKEND_PATTERNS: ReadonlyArray<readonly [RegExp, string]> = [
   [/^Cambió el modelo o esfuerzo asociado a «([\s\S]+)»\. Edita el encargo para revisarlo\.$/, 'The model or effort for “$1” changed. Edit the task to review it.'],
   [/^El modelo «([\s\S]+)» ya no está disponible para esta cuenta\.$/, 'The “$1” model is no longer available for this account.'],
   [/^El modelo «([\s\S]+)» no admite el modo rápido\.$/, 'The “$1” model does not support fast mode.'],
-  [/^(Claude Code|Codex) no se detuvo a tiempo\. La decisión queda guardada; vuelve a intentarlo cuando termine\.$/, '$1 did not stop in time. The decision is saved; try again when it finishes.'],
+  [/^(Claude Code|Codex) no se detuvo a tiempo\. El plan sigue disponible; repite la decisión cuando termine\.$/, '$1 did not stop in time. The plan is still available; repeat the decision when it finishes.'],
 ];
 
 export function trBackend(message: string): string {

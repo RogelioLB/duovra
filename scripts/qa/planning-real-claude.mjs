@@ -1,3 +1,4 @@
+import './native-qa-blocked.mjs';
 // QA 1.0.11 · fase 4: UNA prueba real del modo plan de Claude Code desde Duovra (perfil QA aislado).
 // Política de pruebas: Claude Code Haiku 5.5 (`haiku` → `claude-haiku-5-5`) / Medio, un turno breve en el
 // proyecto temporal de QA, con la cuenta y la configuración reales del usuario (incluido `opusplan`).

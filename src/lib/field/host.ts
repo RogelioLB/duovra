@@ -93,9 +93,21 @@ function publishQuality(id: number, level: number | null) {
 // ── atlas de glifos para ASCII: necesita las fuentes de la página, así que se dibuja aquí ──
 
 const atlases = new Map<string, Promise<HTMLCanvasElement>>();
+/**
+ * DUO-AUD-0076: caché LRU acotada. Cada combinación de celda, DPR efectivo y fuente genera un
+ * lienzo; sin cota, los cambios de escala o zoom los acumulaban durante toda la sesión. Retirar
+ * una entrada solo suelta la referencia de la caché: quien ya recibió el lienzo lo sigue usando.
+ */
+export const ATLAS_CACHE_LIMIT = 8;
+export function rememberAtlas<T>(cache: Map<string, T>, key: string, value: T, limit = ATLAS_CACHE_LIMIT) {
+  cache.delete(key);
+  cache.set(key, value);
+  while (cache.size > limit) cache.delete(cache.keys().next().value!);
+}
 function glyphAtlas(gw: number, gh: number, dpr: number, font: number) {
   const key = `${gw}x${gh}@${dpr}/${font}`;
   let atlas = atlases.get(key);
+  if (atlas) rememberAtlas(atlases, key, atlas);
   if (!atlas) {
     const family = getComputedStyle(document.documentElement).getPropertyValue('--font-mono').trim() || 'monospace';
     atlas = (document.fonts?.load(`${font}px ${family}`) ?? Promise.resolve())
@@ -114,7 +126,7 @@ function glyphAtlas(gw: number, gh: number, dpr: number, font: number) {
         }
         return canvas;
       });
-    atlases.set(key, atlas);
+    rememberAtlas(atlases, key, atlas);
   }
   return atlas;
 }

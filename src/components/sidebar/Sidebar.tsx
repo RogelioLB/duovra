@@ -350,7 +350,7 @@ function Full() {
         menuId={menuId} ariaLabel={menu?.anchor.ariaLabel ?? undefined}>
         {menu?.kind === 'project' && (
           <>
-            <MenuItem icon={<MessageSquarePlus size={14} />} label={tr('Nueva conversación')} onSelect={() => menuAction(() => newConversation(menu.project.id))} />
+            <MenuItem icon={<MessageSquarePlus size={14} />} label={tr('Nueva conversación')} onSelect={() => menuAction(() => newConversation(menu.project.id, null))} />
             <MenuItem icon={<Pencil size={14} />} label={tr('Renombrar')} onSelect={() => menuAction(() => renameProjectFlow(menu.project))} />
             <MenuItem icon={<FolderOpen size={14} />} label={tr('Mostrar en el Explorador')} onSelect={() => menuAction(() => revealItemInDir(menu.project.path))} />
             <MenuItem icon={<ArrowDownToLine size={14} />} label={tr('Importar sesiones…')} onSelect={() => menuAction(() => openSessionDialog({ kind: 'import', project: menu.project }))} />

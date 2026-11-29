@@ -1,3 +1,4 @@
+import './native-qa-blocked.mjs';
 // Pruebas de la build portable, con WebView2 real y dos proveedores locales.
 import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';
@@ -419,7 +420,12 @@ try {
   await poll(() => starts('HOLD-CLAUDE-CANCEL').length === 1, 'No se inició el turno de Claude para cancelarlo');
   await stop().click();
   await finish(h, 'HOLD-CLAUDE-CANCEL', 'cancelled');
-  assert.equal((await queue(h)).pauseReason, 'cancelled');
+  // DUO-AUD-0071: una cancelación directa sin encargos pendientes no deja una pausa vacía
+  // (contrato 1.0.9; db::queue::tests::detener_sin_cola_no_deja_una_pausa_vacia). La pausa
+  // «cancelled» con encargos en cola se comprueba en su propio escenario de cola.
+  const afterCancel = await queue(h);
+  assert.equal(afterCancel.pauseReason, null);
+  assert.equal(afterCancel.entries.length, 0);
 
   const auth = (await makeConversation(projects[0], 'Permisos de Codex')).id;
   await load(auth, projects[0]);
@@ -594,7 +600,7 @@ try {
     assert.equal(rows[0].partial, 1);
     const db = new DatabaseSync(dbPath, { readOnly: true });
     try {
-      assert.equal(db.prepare('PRAGMA user_version').get().user_version, 1);
+      assert.equal(db.prepare('PRAGMA user_version').get().user_version, 2);
       assert.equal(db.prepare('PRAGMA integrity_check').get().integrity_check, 'ok');
       assert.equal(db.prepare('PRAGMA foreign_key_check').all().length, 0);
     } finally {

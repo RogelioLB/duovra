@@ -1,3 +1,4 @@
+import './native-qa-blocked.mjs';
 // QA 1.0.11 · fase 5: revisión, objetivos, intervención e interrupción de Codex App Server SIN invocar modelos.
 //
 // Lanza el `codex app-server` instalado con un CODEX_HOME temporal cuyo proveedor de modelos apunta a
@@ -13,6 +14,7 @@ import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import readline from 'node:readline';
+import { RpcRejection, assertSteerContract, assertReviewContract, assertInterruptContract } from './protocol-oracles.mjs';
 
 const out = process.argv[2] ?? join(tmpdir(), 'duovra-qa-1.0.11-control-codex');
 mkdirSync(out, { recursive: true });
@@ -106,7 +108,7 @@ readline.createInterface({ input: child.stdout }).on('line', (line) => {
 const write = (m) => child.stdin.write(JSON.stringify(m) + '\n');
 const request = (method, params, timeout = 20_000) => new Promise((resolve, reject) => {
   const id = next++;
-  pending.set(id, (m) => (m.error ? reject(new Error(`${method}: ${m.error.message}`)) : resolve(m.result)));
+  pending.set(id, (m) => (m.error ? reject(new RpcRejection(method,m.error)) : resolve(m.result)));
   write({ id, method, params });
   setTimeout(() => { if (pending.delete(id)) reject(new Error(`${method}: sin respuesta`)); }, timeout);
 });
@@ -130,6 +132,10 @@ const check = async (name, fn) => {
     console.log('FAIL', name, String(error?.message ?? error).slice(0, 500));
   }
 };
+const observe = async (name, fn) => {
+  try { results.push({name,observation:true,detail:await fn()}); }
+  catch(error) { results.push({name,observation:true,error:String(error)}); }
+};
 
 // Repositorio git con un cambio sin commit para `review/start`.
 execSync('git init -q && git -c user.email=qa@duovra.invalid -c user.name=QA commit -q --allow-empty -m base', { cwd: project });
@@ -146,9 +152,9 @@ await check('thread/start en el proveedor simulado', async () => {
   return { thread };
 });
 
-await check('thread/goal/get sin objetivo', async () => request('thread/goal/get', { threadId: thread }));
+await observe('thread/goal/get sin objetivo', async () => request('thread/goal/get', { threadId: thread }));
 
-await check('thread/goal/set (origin user): ¿inicia un turno por sí solo?', async () => {
+await observe('thread/goal/set (origin user): ¿inicia un turno por sí solo?', async () => {
   const before = notifications.length;
   const calls = requests.length;
   const r = await request('thread/goal/set', { threadId: thread, objective: 'Objetivo de prueba QA', origin: 'user' });
@@ -157,7 +163,7 @@ await check('thread/goal/set (origin user): ¿inicia un turno por sí solo?', as
     apiCalls: requests.length - calls, events: methodsOf(before) };
 });
 
-await check('thread/goal/set status paused y thread/goal/clear', async () => {
+await observe('thread/goal/set status paused y thread/goal/clear', async () => {
   const before = notifications.length;
   const paused = await request('thread/goal/set', { threadId: thread, status: 'paused', origin: 'user' });
   const cleared = await request('thread/goal/clear', { threadId: thread, origin: 'user' });
@@ -169,6 +175,7 @@ await check('review/start uncommittedChanges: turno inline con enteredReviewMode
   const before = notifications.length;
   const r = await request('review/start', { threadId: thread, target: { type: 'uncommittedChanges' } });
   const done = await waitFor((n, i) => i >= before && n.method === 'turn/completed' && n.params.turn?.id === r.turn.id);
+  assertReviewContract({reply:r,threadId:thread,completion:done,events:notifications.slice(before)});
   const items = notifications.slice(before).filter((n) => n.method === 'item/completed').map((n) => n.params.item.type);
   writeFileSync(join(out, 'review-events.json'), JSON.stringify(notifications.slice(before), null, 2));
   return { reviewThreadId: r.reviewThreadId, sameThread: r.reviewThreadId === thread, turn: r.turn.id, status: done.params.turn.status, items };
@@ -179,12 +186,13 @@ await check('turn/steer con expectedTurnId incorrecto se rechaza', async () => {
   const started = await request('turn/start', { threadId: thread, input: [{ type: 'text', text: 'SCENARIO:steer', text_elements: [] }], model: 'gpt-6-luna', effort: 'high' });
   await waitFor((n) => n.method === 'turn/started' && n.params.turn?.id === started.turn.id);
   let wrong;
-  try { await request('turn/steer', { threadId: thread, expectedTurnId: 'turn-inexistente', input: [{ type: 'text', text: 'x', text_elements: [] }] }); wrong = 'aceptado'; }
-  catch (e) { wrong = e.message; }
+  try { await request('turn/steer', { threadId: thread, expectedTurnId: 'turn-inexistente', input: [{ type: 'text', text: 'x', text_elements: [] }] }); }
+  catch (e) { wrong = e; }
   const right = await request('turn/steer', { threadId: thread, expectedTurnId: started.turn.id, input: [{ type: 'text', text: 'SCENARIO:steer-ok', text_elements: [] }] });
   const done = await waitFor((n) => n.method === 'turn/completed' && n.params.turn?.id === started.turn.id);
   delayMs = 0;
-  return { wrong, rightAck: right, sameTurn: right.turnId === started.turn.id, status: done.params.turn.status };
+  assertSteerContract({wrong,ack:right,turnId:started.turn.id,threadId:thread,completion:done});
+  return { wrong:wrong.message, rightAck: right, sameTurn: true, status: done.params.turn.status };
 });
 
 await check('turn/interrupt y turno nuevo a continuación (interrumpir y continuar)', async () => {
@@ -198,10 +206,11 @@ await check('turn/interrupt y turno nuevo a continuación (interrumpir y continu
   delayMs = 0;
   const next = await request('turn/start', { threadId: thread, input: [{ type: 'text', text: 'SCENARIO:continuar', text_elements: [] }], model: 'gpt-6-luna', effort: 'high' });
   const nextDone = await waitFor((n) => n.method === 'turn/completed' && n.params.turn?.id === next.turn.id);
+  assertInterruptContract({threadId:thread,interruptedTurn:started.turn.id,interrupted:done,nextTurn:next.turn.id,nextDone});
   return { ack, interruptedStatus: done.params.turn.status, confirmMs: waited, nextStatus: nextDone.params.turn.status };
 });
 
-await check('thread/read: agentMessage con moderation/display', async () => {
+await observe('thread/read: agentMessage con moderation/display', async () => {
   const r = await request('thread/read', { threadId: thread, includeTurns: true });
   const msgs = (r.thread.turns ?? []).flatMap((t) => t.items ?? []).filter((i) => i.type === 'agentMessage');
   return { agentMessages: msgs.length, keys: Object.keys(msgs[0] ?? {}), moderation: msgs.map((m) => m.moderation ?? null).slice(0, 3) };
@@ -210,6 +219,7 @@ await check('thread/read: agentMessage con moderation/display', async () => {
 child.kill();
 server.close();
 writeFileSync(join(out, 'control-codex-protocol.json'), JSON.stringify({ codex: init.userAgent, api: 'simulada en 127.0.0.1', results, requests }, null, 2));
-const failed = results.filter((r) => !r.ok).length;
-console.log(`\n${results.length - failed}/${results.length} comprobaciones · ${init.userAgent} · informe en ${join(out, 'control-codex-protocol.json')}`);
+const normative=results.filter(r=>!r.observation);
+const failed = normative.filter((r) => !r.ok).length;
+console.log(`\n${normative.length - failed}/${normative.length} comprobaciones; ${results.length-normative.length} observaciones · ${init.userAgent} · informe en ${join(out, 'control-codex-protocol.json')}`);
 process.exit(failed ? 1 : 0);

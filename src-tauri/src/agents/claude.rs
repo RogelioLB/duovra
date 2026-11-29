@@ -67,19 +67,35 @@ fn session_has_entry(config_dir: Option<&str>, session_id: &str, uuid: &str) -> 
         .is_some_and(|text| text.contains(&needle))
 }
 
-fn image_block(path: &Path) -> Option<Value> {
-    let bytes = std::fs::read(path).ok()?;
-    if bytes.len() as u64 > super::CLAUDE_IMAGE_MAX {
-        return None;
-    }
-    let media = match path.extension()?.to_str()?.to_ascii_lowercase().as_str() {
-        "png" => "image/png",
-        "jpg" | "jpeg" => "image/jpeg",
-        "gif" => "image/gif",
-        "webp" => "image/webp",
-        _ => return None,
+/// Bloque de imagen para Claude (DUO-AUD-0055). Comprueba que es un archivo regular dentro del
+/// límite antes de leerlo y lee como mucho el límite más un byte. Un fallo se comunica: una imagen
+/// registrada como adjunta nunca se omite en silencio.
+fn image_block(path: &Path) -> Result<Value> {
+    use std::io::Read;
+    let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    let media = match path.extension().and_then(|e| e.to_str()).map(str::to_ascii_lowercase).as_deref() {
+        Some("png") => "image/png",
+        Some("jpg" | "jpeg") => "image/jpeg",
+        Some("gif") => "image/gif",
+        Some("webp") => "image/webp",
+        _ => return Err(anyhow!("La imagen «{name}» no tiene un formato admitido por Claude Code.")),
     };
-    Some(json!({
+    let unreadable = || anyhow!("No se pudo leer la imagen adjunta «{name}». Comprueba que sigue disponible y vuelve a enviarla.");
+    let meta = std::fs::metadata(path).map_err(|_| unreadable())?;
+    if !meta.is_file() {
+        return Err(unreadable());
+    }
+    let too_large = || anyhow!("La imagen «{name}» supera el tamaño que admite Claude Code (5 MB).");
+    if meta.len() > super::CLAUDE_IMAGE_MAX {
+        return Err(too_large());
+    }
+    let mut bytes = Vec::new();
+    std::fs::File::open(path).map_err(|_| unreadable())?
+        .take(super::CLAUDE_IMAGE_MAX + 1).read_to_end(&mut bytes).map_err(|_| unreadable())?;
+    if bytes.len() as u64 > super::CLAUDE_IMAGE_MAX {
+        return Err(too_large());
+    }
+    Ok(json!({
         "type": "image",
         "source": { "type": "base64", "media_type": media, "data": base64::engine::general_purpose::STANDARD.encode(bytes) }
     }))
@@ -91,6 +107,13 @@ pub async fn execute(studio: Arc<Studio>, job: RunJob) -> Result<()> {
         studio.finish(&run.id, "interrupted");
         return Ok(());
     }
+    // DUO-AUD-0055: las imágenes se preparan antes de iniciar la CLI; si alguna falla, el turno no
+    // se envía (el contexto queda «no enviado») y el error explica qué imagen revisar.
+    let images = job.attachments.iter()
+        .filter(|a| a["image"] == true)
+        .filter_map(|a| a["path"].as_str())
+        .map(|p| image_block(Path::new(p)))
+        .collect::<Result<Vec<_>>>()?;
     let exe = studio.executable("claude")?;
     let config_dir = &run.config_dir;
     let resumable = job
@@ -179,6 +202,7 @@ pub async fn execute(studio: Arc<Studio>, job: RunJob) -> Result<()> {
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
     let mut child = cmd.spawn().with_context(|| format!("No se pudo iniciar {}", exe.display()))?;
+    studio.analytics_agent(&child);
     let mut stdin = child.stdin.take().ok_or_else(|| anyhow!("Sin stdin"))?;
     let stdout = child.stdout.take().ok_or_else(|| anyhow!("Sin stdout"))?;
     let stderr = child.stderr.take().ok_or_else(|| anyhow!("Sin stderr"))?;
@@ -219,13 +243,7 @@ pub async fn execute(studio: Arc<Studio>, job: RunJob) -> Result<()> {
     // Comando del proveedor (fase 5): el texto exacto, sin el bloque de contexto delante.
     let prompt = run.raw_prompt.clone().unwrap_or_else(|| plan.prompt.clone());
     let mut content = vec![json!({ "type": "text", "text": prompt })];
-    for a in &job.attachments {
-        if a["image"] == true {
-            if let Some(b) = a["path"].as_str().and_then(|p| image_block(Path::new(p))) {
-                content.push(b);
-            }
-        }
-    }
+    content.extend(images);
     let user = json!({
         "type": "user",
         "session_id": "",
@@ -263,6 +281,8 @@ pub async fn execute(studio: Arc<Studio>, job: RunJob) -> Result<()> {
             let mut lines = BufReader::new(stdout).lines();
             let mut got_result = false;
             while let Ok(Some(line)) = lines.next_line().await {
+                // DUO-AUD-0017: tras el cierre del Run, ningún evento tardío produce efectos.
+                if run.is_finished() { break; }
                 let Ok(msg) = serde_json::from_str::<Value>(&line) else { continue };
                 if msg["type"] == "system" && msg["subtype"] == "init" {
                     studio.run_ready(&run, false);
@@ -281,11 +301,16 @@ pub async fn execute(studio: Arc<Studio>, job: RunJob) -> Result<()> {
         _ = child.wait() => {}
         _ = kill_rx => { let _ = child.kill().await; }
     }
-    let got_result = tokio::time::timeout(Duration::from_secs(5), reader)
-        .await
-        .ok()
-        .and_then(|r| r.ok())
-        .unwrap_or(false);
+    // DUO-AUD-0017: si el lector no termina (un descendiente conserva la tubería), se aborta en lugar
+    // de desacoplarlo; así no sigue procesando eventos con referencias al Run cerrado.
+    let mut reader = reader;
+    let got_result = match tokio::time::timeout(Duration::from_secs(5), &mut reader).await {
+        Ok(result) => result.unwrap_or(false),
+        Err(_) => {
+            reader.abort();
+            false
+        }
+    };
     *run.control.lock() = Control::None;
 
     if got_result {
@@ -305,7 +330,7 @@ pub async fn execute(studio: Arc<Studio>, job: RunJob) -> Result<()> {
 /// `--resume` y el mensaje `/compact` por stream-json, la CLI emite `status: compacting`, después
 /// `compact_boundary` (con `pre_tokens` y `post_tokens`) y un `result` sin turnos del modelo. Solo se
 /// da por completada si llega `compact_boundary` y el resultado es correcto.
-pub async fn compact(studio: Arc<Studio>, conversation_id: String, session_id: String, config_dir: Option<String>, cwd: PathBuf, model: String) -> Result<()> {
+pub async fn compact(studio: Arc<Studio>, conversation_id: String, session_id: String, config_dir: Option<String>, cwd: PathBuf, model: String, generation: String) -> Result<()> {
     if !session_exists(config_dir.as_deref(), &session_id) {
         return Err(anyhow!("La sesión de Claude Code ya no está disponible: no hay nada que compactar."));
     }
@@ -322,6 +347,7 @@ pub async fn compact(studio: Arc<Studio>, conversation_id: String, session_id: S
     }
     cmd.current_dir(&cwd).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null());
     let mut child = cmd.spawn().with_context(|| format!("No se pudo iniciar {}", exe.display()))?;
+    studio.analytics_agent(&child);
     let mut stdin = child.stdin.take().ok_or_else(|| anyhow!("Sin stdin"))?;
     let stdout = child.stdout.take().ok_or_else(|| anyhow!("Sin stdout"))?;
     let line = json!({
@@ -331,7 +357,7 @@ pub async fn compact(studio: Arc<Studio>, conversation_id: String, session_id: S
     });
     stdin.write_all(format!("{line}\n").as_bytes()).await?;
     stdin.flush().await?;
-    studio.compaction_progress(&conversation_id, "claude", "accepted");
+    studio.compaction_progress(&conversation_id, "claude", &generation, "accepted");
     tauri::async_runtime::spawn(async move {
         let mut lines = BufReader::new(stdout).lines();
         let mut boundary: Option<Value> = None;
@@ -341,7 +367,7 @@ pub async fn compact(studio: Arc<Studio>, conversation_id: String, session_id: S
                 let Ok(msg) = serde_json::from_str::<Value>(&l) else { continue };
                 match (msg["type"].as_str(), msg["subtype"].as_str()) {
                     (Some("system"), Some("status")) if msg["status"] == "compacting" => {
-                        studio.compaction_progress(&conversation_id, "claude", "running");
+                        studio.compaction_progress(&conversation_id, "claude", &generation, "running");
                     }
                     (Some("system"), Some("compact_boundary")) => boundary = Some(msg["compact_metadata"].clone()),
                     (Some("result"), _) => {
@@ -370,7 +396,7 @@ pub async fn compact(studio: Arc<Studio>, conversation_id: String, session_id: S
                 "Claude Code no compactó la sesión."))),
             (false, None, _) => ("failed", Some("Claude Code terminó sin devolver un resultado.".to_owned())),
         };
-        studio.compaction_finished(&conversation_id, "claude", &session_id, state, error, detail);
+        studio.compaction_finished(&conversation_id, "claude", &session_id, &generation, state, error, detail);
     });
     Ok(())
 }
@@ -402,9 +428,7 @@ fn record_rate_limits(studio: &Arc<Studio>, run: &Arc<Run>, info: &Value) {
     let label = run.account_id.as_ref().and_then(|id| studio.db.list_accounts().ok()?.into_iter().find(|a| &a.id == id).map(|a| a.label));
     let Some(snapshot) = rate_limit_snapshot(info, run.account_id.as_deref(), label.as_deref(), crate::util::now_ms()) else { return };
     let key = run.account_id.clone().unwrap_or_else(|| "default".into());
-    let mut all = studio.db.get_setting("quota.claude").filter(Value::is_object).unwrap_or_else(|| json!({}));
-    all[key] = snapshot;
-    if studio.db.set_setting("quota.claude", &all).is_ok() {
+    if let Ok(all) = studio.db.merge_setting_entry("quota.claude", &key, &snapshot, "receivedAt") {
         studio.emit(json!({ "type": "rateLimits", "agent": "claude", "data": all }));
     }
 }
@@ -446,6 +470,10 @@ struct StreamParser {
     /// Bloques ya emitidos por streaming parcial (id de mensaje → índices).
     streamed: HashMap<String, HashSet<u64>>,
     block_kind: HashMap<String, String>,
+    /// Bloques transmitidos ya reconciliados con el mensaje definitivo (DUO-AUD-0023).
+    reconciled: HashSet<String>,
+    /// Textos definitivos ya incorporados por mensaje (tipo y texto), para no duplicarlos.
+    finals: HashSet<String>,
     /// Carpeta de configuración de la cuenta (para leer un plan que la CLI guardó en su archivo).
     config_dir: Option<String>,
     /// Ya se avisó de que la CLI atendió una petición con otro modelo.
@@ -461,6 +489,15 @@ fn plan_mode_model(plan: bool, requested: &str, exact: Option<&str>) -> String {
         Some(exact) if plan && !requested.starts_with("opusplan") => exact.to_owned(),
         _ => requested.to_owned(),
     }
+}
+
+/// Bloque transmitido que corresponde a un texto definitivo (DUO-AUD-0023): primero, en orden de
+/// índice, del mismo tipo, aún no reconciliado y cuyo texto parcial es un prefijo del definitivo.
+fn streamed_match(candidates: &[(String, Option<String>, Option<String>)], reconciled: &HashSet<String>, kind: &str, text: &str) -> Option<String> {
+    candidates.iter()
+        .find(|(id, block, partial)| !reconciled.contains(id) && block.as_deref() == Some(kind)
+            && partial.as_deref().is_none_or(|p| text.starts_with(p)))
+        .map(|(id, _, _)| id.clone())
 }
 
 /// Dos identificadores del mismo modelo (`claude-haiku-5-5` y su versión con fecha) no son un cambio.
@@ -606,7 +643,6 @@ impl StreamParser {
             self.check_model(studio, run, message["model"].as_str());
         }
         let Some(blocks) = message["content"].as_array() else { return };
-        let streamed = self.streamed.get(&msg_id).cloned().unwrap_or_default();
         for (i, b) in blocks.iter().enumerate() {
             match b["type"].as_str() {
                 Some("tool_use") => {
@@ -614,16 +650,47 @@ impl StreamParser {
                         studio.item(run, normalize_tool(id, b["name"].as_str().unwrap_or("Tool"), &b["input"]));
                     }
                 }
-                // Sin streaming parcial (o si faltó algún evento), el texto llega aquí completo.
-                Some("text") if streamed.is_empty() => {
-                    studio.item(run, json!({ "id": format!("{msg_id}:t{i}"), "kind": "text", "status": "completed", "text": b["text"] }));
-                }
-                Some("thinking") if streamed.is_empty() => {
-                    studio.item(run, json!({ "id": format!("{msg_id}:r{i}"), "kind": "reasoning", "status": "completed", "text": b["thinking"] }));
-                }
+                Some("text") => self.final_block(studio, run, &msg_id, i, "text", b["text"].as_str()),
+                Some("thinking") => self.final_block(studio, run, &msg_id, i, "reasoning", b["thinking"].as_str()),
                 _ => {}
             }
         }
+    }
+
+    /// Reconciliación del texto definitivo con el streaming parcial (DUO-AUD-0023). Cada bloque de
+    /// texto o razonamiento del mensaje completo sustituye al bloque transmitido del mismo tipo cuyo
+    /// contenido es un prefijo suyo (deltas incompletos); si ninguno coincide, porque faltó su
+    /// `content_block_start`, se añade como bloque propio. Un texto ya incorporado no se repite.
+    fn final_block(&mut self, studio: &Arc<Studio>, run: &Arc<Run>, msg_id: &str, index: usize, kind: &str, text: Option<&str>) {
+        let Some(text) = text.filter(|t| !t.is_empty()) else { return };
+        // El identificador de mensaje y el tipo no contienen «|»: la clave es inequívoca.
+        if !self.finals.insert(format!("{msg_id}|{kind}|{text}")) { return; }
+        let mut indices: Vec<u64> = self.streamed.get(msg_id).map(|set| set.iter().copied().collect()).unwrap_or_default();
+        indices.sort_unstable();
+        let candidates: Vec<(String, Option<String>, Option<String>)> = {
+            let state = run.state.lock();
+            indices.into_iter().map(|idx| {
+                let id = format!("{msg_id}:{idx}");
+                let partial = state.get(&id).and_then(|item| item["text"].as_str()).map(str::to_owned);
+                let block = self.block_kind.get(&id).cloned();
+                (id, block, partial)
+            }).collect()
+        };
+        let matched = streamed_match(&candidates, &self.reconciled, kind, text);
+        if let Some(id) = matched {
+            self.reconciled.insert(id.clone());
+            studio.item(run, json!({ "id": id, "status": "completed", "text": text }));
+            return;
+        }
+        // Sin streaming parcial el identificador es el histórico (`t`/`r` + posición); con streaming,
+        // un bloque no transmitido recibe uno propio que no choca con los transmitidos.
+        let tag = if kind == "text" { "t" } else { "r" };
+        let id = if self.streamed.get(msg_id).is_none_or(HashSet::is_empty) {
+            format!("{msg_id}:{tag}{index}")
+        } else {
+            format!("{msg_id}:{tag}f{}", self.finals.len())
+        };
+        studio.item(run, json!({ "id": id, "kind": kind, "status": "completed", "text": text }));
     }
 
     /// Comunica cuando la CLI atiende una petición con un modelo distinto del de la sesión (por ejemplo,
@@ -1160,10 +1227,12 @@ pub(super) fn parse_init(resp: &Value) -> Value {
                 .collect()
         })
         .unwrap_or_default();
-    let commands: Vec<Value> = resp["commands"].as_array().map(|list| list.iter().filter(|c| c["name"].is_string()).map(|c| json!({
+    // DUO-AUD-0025: sin `commands` (o con un valor que no es lista) se conserva `null`: desconocido,
+    // no una lista vacía que haría creer que la CLI no ofrece ningún comando.
+    let commands: Value = resp["commands"].as_array().map(|list| Value::Array(list.iter().filter(|c| c["name"].is_string()).map(|c| json!({
         "name": c["name"], "description": c["description"], "argumentHint": c["argumentHint"],
         "aliases": c["aliases"], "builtin": c["builtin"] == true,
-    })).collect()).unwrap_or_default();
+    })).collect())).unwrap_or(Value::Null);
     json!({
         "source": "Claude Code CLI · initialize",
         "models": models,
@@ -1180,10 +1249,6 @@ pub(super) fn parse_init(resp: &Value) -> Value {
 }
 
 /// `claude auth status` (JSON): si hay sesión iniciada y con qué método. No expone tokens.
-pub async fn auth_status(studio: &Arc<Studio>) -> Result<Value> {
-    auth_status_for(studio, studio.config_dir("claude").as_deref()).await
-}
-
 pub async fn auth_status_for(studio: &Arc<Studio>, config_dir: Option<&str>) -> Result<Value> {
     let exe = studio.executable("claude")?;
     let mut cmd = hidden_command(&exe);
@@ -1201,11 +1266,11 @@ pub async fn auth_status_for(studio: &Arc<Studio>, config_dir: Option<&str>) -> 
 
 /// Abre una consola visible con `claude auth login`: el usuario completa el inicio de sesión
 /// oficial por sí mismo; la aplicación no interviene en las credenciales.
-pub fn open_login_terminal(studio: &Arc<Studio>) -> Result<()> {
+pub fn open_login_terminal(studio: &Arc<Studio>, config_dir: Option<&str>) -> Result<()> {
     let exe = studio.executable("claude")?;
     let mut cmd = std::process::Command::new("cmd");
     cmd.args(["/C", "start", "Claude Code · inicio de sesión", "cmd", "/K"]).arg(&exe).args(["auth", "login"]);
-    if let Some(dir) = studio.config_dir("claude") {
+    if let Some(dir) = config_dir {
         cmd.env("CLAUDE_CONFIG_DIR", dir);
     }
     cmd.spawn().context("No se pudo abrir la consola")?;
@@ -1215,6 +1280,52 @@ pub fn open_login_terminal(studio: &Arc<Studio>) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn una_imagen_que_no_se_puede_preparar_produce_un_error_explicito() {
+        // DUO-AUD-0055: inexistente, carpeta, formato no admitido y archivo válido.
+        let dir = std::env::temp_dir().join(format!("duovra-img-{}", crate::util::new_id()));
+        std::fs::create_dir_all(dir.join("carpeta.png")).unwrap();
+        assert!(image_block(&dir.join("falta.png")).is_err());
+        assert!(image_block(&dir.join("carpeta.png")).is_err());
+        std::fs::write(dir.join("doc.txt"), b"x").unwrap();
+        assert!(image_block(&dir.join("doc.txt")).is_err());
+        std::fs::write(dir.join("ok.png"), [0x89, b'P', b'N', b'G']).unwrap();
+        let block = image_block(&dir.join("ok.png")).unwrap();
+        assert_eq!(block["source"]["media_type"], "image/png");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn comandos_ausentes_no_se_presentan_como_incompatibles() {
+        // DUO-AUD-0025: recorrido real parse_init → claude_capabilities.
+        let status = |resp: Value| {
+            let caps = crate::agents::capabilities::claude_capabilities(&parse_init(&resp), None);
+            caps.iter().find(|c| c["id"] == "compact").map(|c| c["status"].as_str().unwrap_or_default().to_owned()).unwrap_or_default()
+        };
+        assert_eq!(status(json!({})), "unknown");
+        assert_eq!(status(json!({ "commands": null })), "unknown");
+        assert_eq!(status(json!({ "commands": "x" })), "unknown");
+        assert_eq!(status(json!({ "commands": [] })), "unsupported");
+        assert_eq!(status(json!({ "commands": [{ "name": "compact", "builtin": true }] })), "supported");
+    }
+
+    #[test]
+    fn el_texto_definitivo_sustituye_al_parcial_y_recupera_bloques_sin_inicio() {
+        // DUO-AUD-0023: deltas incompletos en el bloque 0 y bloque 1 de otro tipo.
+        let c = |id: &str, kind: &str, partial: Option<&str>| (id.to_owned(), Some(kind.to_owned()), partial.map(str::to_owned));
+        let candidates = vec![c("m:0", "text", Some("Hola, mun")), c("m:1", "reasoning", Some("pienso"))];
+        let mut done = HashSet::new();
+        assert_eq!(streamed_match(&candidates, &done, "text", "Hola, mundo completo").as_deref(), Some("m:0"));
+        done.insert("m:0".to_owned());
+        // Un segundo texto sin `content_block_start` no reutiliza el bloque ya reconciliado.
+        assert_eq!(streamed_match(&candidates, &done, "text", "Otro bloque"), None);
+        // Un texto que no continúa el parcial no lo sustituye.
+        assert_eq!(streamed_match(&candidates, &HashSet::new(), "text", "Distinto"), None);
+        assert_eq!(streamed_match(&candidates, &HashSet::new(), "reasoning", "pienso mucho").as_deref(), Some("m:1"));
+        // Un bloque iniciado sin deltas acepta cualquier texto definitivo de su tipo.
+        assert_eq!(streamed_match(&[c("m:2", "text", None)], &HashSet::new(), "text", "x").as_deref(), Some("m:2"));
+    }
 
     #[test]
     fn instantanea_de_cuota_desde_rate_limit_event() {

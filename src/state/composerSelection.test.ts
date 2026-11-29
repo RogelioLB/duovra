@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { api } from '../lib/ipc';
 import { changeAgent } from '../lib/actions';
 import type { Conversation, ModelCatalog, QueueView } from '../lib/types';
-import { canDispatch, draftOf, ensureCatalog, useStore } from './store';
+import { canDispatch, draftOf, draftStillIs, ensureCatalog, useStore } from './store';
 
 const original = useStore.getState();
 const state = useStore.getState;
@@ -69,7 +69,7 @@ describe('Selección del compositor con catálogos pendientes', () => {
     vi.spyOn(api, 'agentModels').mockImplementation((agent) => agent === 'claude' ? claude.promise : codex.promise);
     await state().init();
     expect(state().prefs.a.agent).toBe('claude');
-    expect(api.agentModels).toHaveBeenCalledExactlyOnceWith('claude', false);
+    expect(api.agentModels).toHaveBeenCalledExactlyOnceWith('claude', false, null);
     changeAgent('codex', 'a');
     // El compositor solicita el catálogo del proveedor al mostrar la nueva selección.
     ensureCatalog('codex');
@@ -210,5 +210,44 @@ describe('Selección del compositor con catálogos pendientes', () => {
       vi.unstubAllGlobals();
       vi.useRealTimers();
     }
+  });
+  it('solo considera vaciable el borrador si sigue siendo el texto enviado (DUO-AUD-0069)', async () => {
+    vi.useFakeTimers();
+    vi.stubGlobal('window', globalThis);
+    try {
+      vi.spyOn(api, 'setDraft').mockResolvedValue();
+      state().saveDraft('a', '/review rama');
+      expect(draftStillIs('a', '/review rama')).toBe(true);
+      // Mientras se espera la confirmación, el usuario escribe otra cosa.
+      state().saveDraft('a', 'texto nuevo');
+      expect(draftStillIs('a', '/review rama')).toBe(false);
+      expect(draftStillIs('b', '')).toBe(true);
+      expect(draftStillIs('inexistente', '')).toBe(false);
+      await state().flushDrafts();
+      expect(draftStillIs('a', 'texto nuevo')).toBe(true);
+    } finally {
+      vi.unstubAllGlobals();
+      vi.useRealTimers();
+    }
+  });
+  it('conserva los adjuntos pendientes si falla el vaciado y reintenta la última lista', async () => {
+    const first = deferred<void>();
+    const save = vi.spyOn(api, 'setDraftAttachments').mockReturnValueOnce(first.promise)
+      .mockRejectedValueOnce(new Error('SQLite ocupado')).mockResolvedValue();
+    state().saveDraftAttachments('a', () => ['C:/QA/first.txt']);
+    await Promise.resolve();
+    await Promise.resolve();
+    state().saveDraftAttachments('a', () => ['C:/QA/latest.txt']);
+    const closing = expect(state().flushDrafts()).resolves.toBeUndefined();
+    first.resolve();
+    await closing;
+    expect(save.mock.calls.at(-1)).toEqual(['a',['C:/QA/latest.txt']]);
+    expect(state().conversations[0].draftAttachments).toEqual(['C:/QA/latest.txt']);
+    save.mockRejectedValue(new Error('disco no disponible'));
+    state().saveDraftAttachments('a', () => []);
+    await expect(state().flushDrafts()).rejects.toThrow('No se pudieron guardar los adjuntos');
+    save.mockResolvedValue();
+    await state().flushDrafts();
+    expect(save.mock.calls.at(-1)).toEqual(['a',[]]);
   });
 });

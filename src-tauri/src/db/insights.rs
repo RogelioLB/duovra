@@ -199,7 +199,8 @@ impl Db {
     /// Turnos, tiempo, tokens y coste por intervalo y agente, de todos los proyectos. Solo suma lo
     /// registrado: cada medida lleva su número de turnos con dato para no presentar huecos como cero.
     pub fn insights_timeline(&self, scope: &TimelineScope) -> Result<Vec<Value>> {
-        let bucket = scope.bucket_ms.clamp(3_600_000, 31 * 86_400_000);
+        // DUO-AUD-0061: la interfaz pide intervalos UTC de 15 minutos y los agrupa en su zona local.
+        let bucket = scope.bucket_ms.clamp(900_000, 31 * 86_400_000);
         let conn = self.conn.lock();
         let mut stmt = conn.prepare(
             "SELECT json_object(
@@ -244,7 +245,7 @@ mod tests {
         ).unwrap();
         crate::db::migrate(&conn).unwrap();
         crate::db::migrate(&conn).unwrap();
-        let db = Db { dir: None, _owner: None, conn: parking_lot::Mutex::new(conn) };
+        let db = Db { dir: None, _owner: None, conn: parking_lot::Mutex::new(conn), pending_result_owner: "test".into() };
         assert_eq!(db.get_message("old").unwrap().content, "Historial");
         assert_eq!(db.usage_summary(0).unwrap()[0].input_tokens, 156000);
         assert_eq!(db.run_insights("old").unwrap().unwrap()["legacy"], true);
@@ -285,5 +286,13 @@ mod tests {
         assert_eq!(codex[0]["runs"], 1);
         assert_eq!(codex[0]["outputTokens"], 70);
         assert_eq!(codex[0]["bucket"].as_i64().unwrap() % 86_400_000, 0);
+        // DUO-AUD-0061: la interfaz pide intervalos UTC de 15 minutos; un valor menor se acota a 15 min.
+        for bucket in [900_000, 60_000] {
+            let quarter = db.insights_timeline(&TimelineScope { since: 0, bucket_ms: bucket, offset_ms: 0 }).unwrap();
+            let codex: Vec<_> = quarter.iter().filter(|r| r["agent"] == "codex").collect();
+            assert_eq!(codex.len(), 1);
+            assert_eq!(codex[0]["runs"], 1);
+            assert_eq!(codex[0]["bucket"].as_i64().unwrap() % 900_000, 0);
+        }
     }
 }

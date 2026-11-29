@@ -20,6 +20,8 @@ export const GoalCapsule = memo(function GoalCapsule({ conversationId, agent, op
 }) {
   useTr();
   const memories = useContextStore((s) => s.memories[conversationId]);
+  const complete = useContextStore((s) => s.memoriesComplete[conversationId]);
+  const loadState = useContextStore((s) => s.memoryLoadState[conversationId]);
   const load = useContextStore((s) => s.loadMemories);
   const goal = activeGoal(memories);
   const [open, setOpen] = useState(false);
@@ -28,8 +30,8 @@ export const GoalCapsule = memo(function GoalCapsule({ conversationId, agent, op
   const dialogId = useId();
 
   useEffect(() => {
-    if (memories === undefined) void load(conversationId).catch(() => undefined);
-  }, [conversationId, memories === undefined]);
+    if (!complete) void load(conversationId).catch(() => undefined);
+  }, [conversationId, complete, load]);
   useEffect(() => { if (openSignal) setOpen(true); }, [openSignal]);
 
   // La actualización asíncrona puede crear o retirar la propia cápsula. Cierra
@@ -43,6 +45,7 @@ export const GoalCapsule = memo(function GoalCapsule({ conversationId, agent, op
 
   return (
     <>
+      {loadState === 'error' && !complete && <button type="button" className="btn" onClick={() => void load(conversationId).catch(() => undefined)}>{tr('Reintentar')}</button>}
       {goal && (
         <div className="goal-row">
         <button ref={btn} type="button" className="goal-capsule" onClick={() => setOpen((v) => !v)}

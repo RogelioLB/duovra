@@ -1,0 +1,19 @@
+{
+  "productName": "Duovra QA aislada",
+  "identifier": "dev.duovra.studio.qa.isolated",
+  "app": {
+    "windows": [{
+      "label": "main",
+      "title": "Duovra QA aislada",
+      "create": false,
+      "url": "index.html",
+      "width": 1360,
+      "height": 768,
+      "decorations": false,
+      "transparent": false,
+      "dragDropEnabled": false
+    }]
+  },
+  "bundle": { "active": false, "createUpdaterArtifacts": false },
+  "plugins": { "updater": { "endpoints": [] } }
+}

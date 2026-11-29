@@ -1,3 +1,4 @@
+import './native-qa-blocked.mjs';
 // QA 1.0.11 · fase 4: tras reiniciar Duovra, las solicitudes nativas que ya no existen quedan
 // interrumpidas; los planes sin solicitud nativa (Codex) siguen pendientes. Después deja una pregunta y
 // un plan vivos como datos de prueba para revisar la interfaz. Requiere las APIs simuladas y las cuentas

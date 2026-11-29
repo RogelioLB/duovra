@@ -162,7 +162,7 @@ export function UpdateScreen({
         {(phase === 'error' || phase === 'waiting') && (
           <div className="update-actions">
             <button type="button" className="btn" onClick={onLeave} data-update-focus>
-              Volver a Duovra
+              {tr('Volver a Duovra')}
             </button>
             {phase === 'error' ? (
               <button type="button" className="btn btn-primary" onClick={onRetry}>{tr('Reintentar')}</button>

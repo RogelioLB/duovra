@@ -1,0 +1,212 @@
+import { useEffect, useId, useRef, useState } from 'react';
+import { openUrl } from '@tauri-apps/plugin-opener';
+import { ChartColumn, ChevronLeft, ExternalLink, EyeOff, ShieldCheck } from 'lucide-react';
+import { getLocale, tr, type Locale } from '../../i18n';
+import {
+  completeTelemetryNotice, dismissTelemetryNoticeForSession, setTelemetryConsent, setTelemetryObjection,
+  telemetryNoticeKind, useTelemetryNoticeVisible, useTelemetryStatus, type TelemetryMetric, type TelemetryStatus,
+} from '../../lib/telemetry';
+import { Card } from '../ui/Controls';
+
+/**
+ * Política completa publicada en la web oficial, en el idioma de la interfaz (fuente: docs/privacy.md).
+ * La versión resumida va dentro de la aplicación.
+ */
+export const PRIVACY_POLICY_URL: Record<Locale, string> = {
+  es: 'https://duovra.pages.dev/privacidad',
+  en: 'https://duovra.pages.dev/en/privacy',
+};
+const openPolicy = () => void openUrl(PRIVACY_POLICY_URL[getLocale()]).catch(() => {});
+
+export type TelemetryNoticeKind = 'consent' | 'informative';
+
+const metricLabel = (metric: TelemetryMetric) => ({
+  opens: tr('Aperturas'),
+  new_installations: tr('Instalaciones nuevas'),
+  active_installations: tr('Instalaciones activas'),
+  messages: tr('Mensajes'),
+  session_seconds: tr('Duración de las sesiones'),
+  startup_ms: tr('Tiempo de arranque'),
+  unexpected_closes: tr('Cierres inesperados'),
+  models: tr('Familias de modelos'),
+  features: tr('Funciones utilizadas'),
+  language: tr('Idioma'),
+  errors: tr('Errores internos'),
+  failed_operations: tr('Operaciones fallidas'),
+  ram_mib: tr('Memoria RAM'),
+  cpu_percent: tr('Uso de CPU'),
+})[metric];
+const metricList = (metrics: TelemetryMetric[]) => metrics.map(metricLabel).join(', ');
+
+/** Resumen de la política. Distingue lo automático (si existe) de lo opcional, sin afirmar anonimato total. */
+function PolicyDetails({ kind, status }: { kind: TelemetryNoticeKind; status?: TelemetryStatus | null }) {
+  const automatic = status?.automaticMetrics ?? [];
+  const optional = status?.consentMetrics ?? [];
+  return <>
+    <p>{tr('Duovra calcula en tu equipo totales diarios de uso, rendimiento y estabilidad para mejorar la aplicación. No utiliza publicidad ni vende datos.')}</p>
+    {kind === 'informative' && automatic.length > 0 && <p>{tr('Automáticas, tras este aviso: {list}.', { list: metricList(automatic) })}</p>}
+    {optional.length > 0 && <p>{tr('Opcionales, solo si las aceptas: {list}.', { list: metricList(optional) })}</p>}
+    <p>{tr('Los envíos no llevan ningún identificador de instalación, usuario ni equipo, ni la hora: solo totales por día y un código aleatorio propio de cada envío para no contarlo dos veces.')}</p>
+    <p>{tr('Nunca se envían conversaciones, prompts, respuestas, código, archivos, rutas, proyectos, credenciales, identidad, ubicación ni comandos.')}</p>
+    <p>{tr('Los datos se reciben en Cloudflare (Workers y D1). Tu dirección IP interviene en la conexión y se usa brevemente para frenar abusos, pero no se guarda ni forma parte de las estadísticas.')}</p>
+    <p>{tr('Los totales se conservan un máximo de 90 días. Puedes cambiar tu decisión en cualquier momento desde Ajustes, sin que se limite ninguna función.')}</p>
+  </>;
+}
+
+const points = () => [
+  { icon: ChartColumn, title: tr('Solo totales diarios'), detail: tr('Calculados en tu equipo, sin identificadores de instalación ni de usuario.') },
+  { icon: EyeOff, title: tr('Sin recopilar tus conversaciones ni archivos'), detail: tr('Ni prompts, código, rutas, proyectos ni credenciales.') },
+  { icon: ShieldCheck, title: tr('Tú decides'), detail: tr('Rechazar no limita ninguna función. Puedes cambiarlo en Ajustes.') },
+];
+
+export interface TelemetryNoticeViewProps {
+  /** `consent`: solo estadísticas opcionales. `informative`: aviso de las automáticas y elección sobre las opcionales. */
+  kind?: TelemetryNoticeKind;
+  status?: TelemetryStatus | null;
+  busy?: boolean;
+  failed?: boolean;
+  /** Elección explícita sobre las estadísticas opcionales: `true` acepta, `false` rechaza. */
+  onChoice: (optional: boolean) => void;
+  /** Escape: oculta el aviso en esta sesión sin decidir ni recopilar. */
+  onDismiss: () => void;
+}
+
+/**
+ * Aviso de Analytics (presentación). Reglas que no dependen del estilo:
+ * - Aceptar y rechazar tienen el mismo tamaño, estilo y número de pasos; ninguna opción está preseleccionada
+ *   y el foco inicial va al propio panel, así que pulsar Intro al aparecer no decide nada.
+ * - No hay un «Continuar» genérico: en el modo informativo las dos opciones registran que el aviso se ha
+ *   mostrado y, por separado, la decisión sobre las opcionales. Mostrar el aviso nunca es consentimiento.
+ * - Escape solo lo oculta en esta sesión, sin decidir ni empezar ninguna recopilación.
+ * - La política resumida se consulta dentro del aviso, sin conexión.
+ */
+export function TelemetryNoticeView({ kind = 'consent', status, busy = false, failed = false, onChoice, onDismiss }: TelemetryNoticeViewProps) {
+  const dialog = useRef<HTMLDialogElement>(null);
+  const panel = useRef<HTMLDivElement>(null);
+  const title = useId();
+  const description = useId();
+  const [policy, setPolicy] = useState(false);
+  const informative = kind === 'informative';
+  useEffect(() => {
+    const el = dialog.current;
+    if (!el) return;
+    if (!el.open) el.showModal();
+    panel.current?.focus({ preventScroll: true });
+    return () => { if (el.open) el.close(); };
+  }, []);
+  useEffect(() => { panel.current?.focus({ preventScroll: true }); }, [policy]);
+  return <dialog ref={dialog} className="telemetry-notice" data-kind={kind} aria-labelledby={title} aria-describedby={description}
+    onCancel={e => { e.preventDefault(); if (!busy) onDismiss(); }}>
+    <div ref={panel} tabIndex={-1} className="telemetry-notice-panel" data-view={policy ? 'policy' : 'summary'}>
+      {policy ? <>
+        <header className="telemetry-notice-policy-head">
+          <button type="button" className="btn-icon" onClick={() => setPolicy(false)} aria-label={tr('Volver')}><ChevronLeft size={17} aria-hidden /></button>
+          <h1 id={title}>{tr('Política de privacidad')}</h1>
+        </header>
+        <div id={description} className="telemetry-notice-policy"><PolicyDetails kind={kind} status={status} /></div>
+        <button type="button" className="telemetry-notice-link" onClick={openPolicy}>
+          {tr('Política de privacidad completa')}<ExternalLink size={12} aria-hidden />
+        </button>
+      </> : <>
+        <div className="telemetry-notice-mark" aria-hidden><ChartColumn size={22} strokeWidth={1.9} /></div>
+        <h1 id={title}>{tr('Ayúdanos a mejorar Duovra')}</h1>
+        <p id={description} className="telemetry-notice-lead">{informative
+          ? tr('Duovra envía totales diarios de uso, sin identificadores, para mejorar la aplicación. Además, puedes compartir diagnóstico opcional de rendimiento y fallos.')
+          : tr('¿Quieres compartir estadísticas diarias de uso y rendimiento, sin identificadores, para ayudarnos a mejorar la aplicación?')}</p>
+        <ul className="telemetry-notice-points">
+          {points().map(({ icon: Icon, title: point, detail }) => <li key={point}>
+            <span className="telemetry-notice-point-icon" aria-hidden><Icon size={15} strokeWidth={2} /></span>
+            <span><strong>{point}</strong><span>{detail}</span></span>
+          </li>)}
+        </ul>
+      </>}
+      {failed && <p className="telemetry-notice-error" role="alert">{tr('No se pudo guardar tu elección. Vuelve a intentarlo.')}</p>}
+      <div className="telemetry-notice-actions" data-kind={kind}>
+        <button type="button" className="btn telemetry-notice-choice" data-choice="decline" disabled={busy} onClick={() => onChoice(false)}>
+          {informative ? tr('Continuar sin diagnóstico') : tr('Continuar sin estadísticas')}
+        </button>
+        <button type="button" className="btn telemetry-notice-choice" data-choice="accept" disabled={busy} onClick={() => onChoice(true)}>
+          {informative ? tr('Compartir diagnóstico') : tr('Compartir estadísticas')}
+        </button>
+      </div>
+      {!policy && <button type="button" className="telemetry-notice-link" onClick={() => setPolicy(true)}>{tr('Política de privacidad')}</button>}
+    </div>
+  </dialog>;
+}
+
+export function TelemetryNotice() {
+  const visible = useTelemetryNoticeVisible();
+  const status = useTelemetryStatus();
+  const [busy, setBusy] = useState(false);
+  const [failed, setFailed] = useState(false);
+  if (!visible) return null;
+  const choose = async (optional: boolean) => {
+    setBusy(true);
+    setFailed(false);
+    try { await completeTelemetryNotice(optional); }
+    catch { setFailed(true); }
+    finally { setBusy(false); }
+  };
+  return <TelemetryNoticeView kind={telemetryNoticeKind(status)} status={status} busy={busy} failed={failed}
+    onChoice={optional => void choose(optional)} onDismiss={dismissTelemetryNoticeForSession} />;
+}
+
+function serviceLabel(status: TelemetryStatus | null) {
+  if (!status?.available) return tr('Esta compilación no tiene el servicio de estadísticas activado.');
+  if (status.service === 'unreachable') return tr('El servicio de estadísticas no responde ahora. Los datos esperan en el equipo y Duovra funciona con normalidad.');
+  return tr('Servicio de estadísticas configurado.');
+}
+
+/** Ajustes → Privacidad: información completa y solo los controles que corresponden a cada régimen. */
+export function TelemetryPrivacyCard() {
+  const status = useTelemetryStatus();
+  const [busy, setBusy] = useState(false);
+  const [failed, setFailed] = useState(false);
+  const run = async (action: () => Promise<void>) => {
+    setBusy(true); setFailed(false);
+    try { await action(); }
+    catch { setFailed(true); }
+    finally { setBusy(false); }
+  };
+  const kind = telemetryNoticeKind(status);
+  const consentEnabled = status?.decision === 'enabled' && status.available;
+  // Sin servicio solo se puede retirar una participación anterior; no se registra un «no» ficticio.
+  const canWithdraw = !!status && (status.decision === 'enabled' || (status.available && status.decision === 'pending'));
+  const automatic = status?.automaticMetrics ?? [];
+  const consent = status?.consentMetrics ?? [];
+  const rows: [string, string][] = [
+    [tr('Estado del servicio'), serviceLabel(status)],
+    ...(kind === 'informative' ? [[tr('Estadísticas automáticas'), automatic.length ? metricList(automatic) : '—'] as [string, string]] : []),
+    [tr('Estadísticas opcionales'), consent.length ? tr('Solo si las aceptas: {list}.', { list: metricList(consent) }) : '—'],
+    [tr('En el servidor'), tr('Totales diarios sumados al recibirlos; las cifras con menos de 3 aportaciones no se muestran. Descargas públicas de GitHub.')],
+    [tr('Finalidad'), tr('Mejorar la estabilidad, optimizar la aplicación y desarrollar nuevas funcionalidades. Sin publicidad ni venta de datos.')],
+    [tr('Conservación'), tr('90 días como máximo, incluidas las copias de recuperación.')],
+    [tr('Identificadores'), tr('Ninguno de instalación, usuario, sesión ni equipo, ni huella digital. Cada envío lleva un código aleatorio propio que solo evita contarlo dos veces y se descarta al confirmarse.')],
+    [tr('Derechos'), tr('Puedes oponerte o retirar el consentimiento aquí; se borran los datos pendientes del equipo. Lo ya recibido son totales sin identificadores que no pueden asociarse a ti. Puedes reclamar ante la AEPD.')],
+    [tr('Contacto'), tr('El procedimiento de contacto y ejercicio de derechos figura en la política de privacidad.')],
+  ];
+  return <Card title={tr('Privacidad y estadísticas')}>
+    <dl className="telemetry-privacy-facts">
+      {rows.map(([term, detail]) => <div key={term}><dt>{term}</dt><dd>{detail}</dd></div>)}
+    </dl>
+    <button className="btn mt-3" type="button" onClick={openPolicy}>{tr('Política de privacidad completa')}</button>
+    {kind === 'informative' && status?.available && <>
+      <p className="mt-3 text-[13px]" role="status">{status.automatic === 'active' ? tr('Estadísticas automáticas activas')
+        : status.automatic === 'objected' ? tr('Te has opuesto a las estadísticas automáticas')
+        : tr('Las estadísticas automáticas empiezan cuando se muestra el aviso informativo')}</p>
+      <div className="flex flex-wrap gap-2">
+        {status.automatic === 'objected'
+          ? <button className="btn" type="button" disabled={busy} onClick={() => void run(() => setTelemetryObjection(false))}>{tr('Retirar la oposición')}</button>
+          : <button className="btn" type="button" disabled={busy} onClick={() => void run(() => setTelemetryObjection(true))}>{tr('Oponerme a las estadísticas automáticas')}</button>}
+      </div>
+    </>}
+    {consent.length > 0 && <>
+      <p className="mt-3 text-[13px]" role="status">{consentEnabled ? tr('Estadísticas opcionales activadas') : tr('Estadísticas opcionales desactivadas')}</p>
+      <div className="flex flex-wrap gap-2">
+        <button className="btn" type="button" disabled={busy || !canWithdraw} onClick={() => void run(() => setTelemetryConsent(false))}>{tr('Retirar consentimiento')}</button>
+        <button className="btn" type="button" disabled={busy || !status?.available || consentEnabled} onClick={() => void run(() => setTelemetryConsent(true))}>{tr('Permitir estadísticas opcionales')}</button>
+      </div>
+    </>}
+    {failed && <p role="alert">{tr('No se pudo guardar la decisión. Vuelve a intentarlo.')}</p>}
+  </Card>;
+}

@@ -1,5 +1,6 @@
 // Envoltorios tipados de los comandos Tauri.
 import { invoke } from './tauriTransport';
+import { trackOperation, trackSteer } from './telemetry';
 import type { InsightUsageRow, RunInsights, UsageScope } from './insights';
 import type { BackupSummary, RestoreNotice } from './backups';
 import type { NativeNotice } from './nativeNotices';
@@ -70,16 +71,16 @@ export const api = {
     invoke<Conversation>('create_conversation', { projectId, title, worktreeId: worktreeId ?? null }),
   worktreePreflight: (projectId: string, request?: WorktreeCreateRequest) =>
     invoke<WorktreePreflight>('worktree_preflight', { projectId, request: request ?? null }),
-  worktreeCreate: (projectId: string, request: WorktreeCreateRequest) => invoke<Worktree>('worktree_create', { projectId, request }),
+  worktreeCreate: (projectId: string, request: WorktreeCreateRequest) => trackOperation(invoke<Worktree>('worktree_create', { projectId, request }), 'worktrees', 'worktree'),
   worktreeImportable: (projectId: string) => invoke<GitWorktree[]>('worktree_importable', { projectId }),
-  worktreeImport: (projectId: string, path: string) => invoke<Worktree>('worktree_import', { projectId, path }),
-  worktreeRename: (id: string, label: string) => invoke<void>('worktree_rename', { id, label }),
+  worktreeImport: (projectId: string, path: string) => trackOperation(invoke<Worktree>('worktree_import', { projectId, path }), 'worktrees', 'worktree'),
+  worktreeRename: (id: string, label: string) => trackOperation(invoke<void>('worktree_rename', { id, label }), 'worktrees', 'worktree'),
   worktreeStatus: (id: string) => invoke<WorktreeStatus>('worktree_status', { id }),
   worktreeSize: (id: string) => invoke<{ bytes: number; partial: boolean }>('worktree_size', { id }),
   worktreeRemovalCheck: (id: string) => invoke<RemovalCheck>('worktree_removal_check', { id }),
   worktreeRemove: (id: string, deleteDir: boolean, deleteBranch: boolean) =>
-    invoke<void>('worktree_remove', { id, deleteDir, deleteBranch }),
-  worktreeRepair: (id: string, path: string) => invoke<Worktree>('worktree_repair', { id, path }),
+    trackOperation(invoke<{ retired: boolean; directoryRemoved: boolean; branchRemoved: boolean; conversations: number; warning: string | null }>('worktree_remove', { id, deleteDir, deleteBranch }), 'worktrees', 'worktree'),
+  worktreeRepair: (id: string, path: string) => trackOperation(invoke<Worktree>('worktree_repair', { id, path }), 'worktrees', 'worktree'),
   worktreeIntegration: (id: string) => invoke<Integration>('worktree_integration', { id }),
   renameConversation: (id: string, title: string) => invoke<void>('rename_conversation', { id, title }),
   deleteConversation: (id: string) => invoke<void>('delete_conversation', { id }),
@@ -97,11 +98,11 @@ export const api = {
     invoke<void>('forget_provider_session', { conversationId, agent }),
   setSetting: (key: string, value: unknown) => invoke<void>('set_setting', { key, value }),
   detectAgents: () => invoke<AgentDetection[]>('detect_agents'),
-  agentModels: (agent: AgentId, refresh = false) => invoke<ModelCatalog>('agent_models', { agent, refresh }),
-  agentCapabilities: (agent: AgentId, refresh = false) => invoke<AgentCapabilities>('agent_capabilities', { agent, refresh }),
-  agentAccount: (agent: AgentId) => invoke<Record<string, unknown>>('agent_account', { agent }),
-  codexRateLimits: () => invoke<Record<string, unknown>>('codex_rate_limits'),
-  startLogin: (agent: AgentId) => invoke<Record<string, unknown>>('start_login', { agent }),
+  agentModels: (agent: AgentId, refresh = false, accountId: string | null = null) => invoke<ModelCatalog>('agent_models', { agent, refresh, accountSelection: { accountId } }),
+  agentCapabilities: (agent: AgentId, refresh = false, accountId: string | null = null) => invoke<AgentCapabilities>('agent_capabilities', { agent, refresh, accountSelection: { accountId } }),
+  agentAccount: (agent: AgentId, accountId: string | null) => invoke<Record<string, unknown>>('agent_account', { agent, accountSelection: { accountId } }),
+  codexRateLimits: (accountId: string | null = null) => invoke<Record<string, unknown>>('codex_rate_limits', { accountSelection: { accountId } }),
+  startLogin: (agent: AgentId, accountId: string | null) => invoke<Record<string, unknown>>('start_login', { agent, accountSelection: { accountId } }),
   usageSummary: (days = 30) => invoke<{ days: number; rows: UsageRow[] }>('usage_summary', { days }),
   runInsights: (messageId: string) => invoke<RunInsights | null>('run_insights', { messageId }),
   insightsUsage: (scope: UsageScope) => invoke<InsightUsageRow[]>('insights_usage', { scope }),
@@ -110,21 +111,21 @@ export const api = {
   addAccount: (agent: AgentId, label: string, configDir: string | null) =>
     invoke<{ accounts: Account[] }>('add_account', { agent, label, configDir }),
   removeAccount: (id: string) => invoke<{ accounts: Account[] }>('remove_account', { id }),
-  sendMessage: (request: SendRequest) => invoke<SendResult>('send_message', { request }),
+  sendMessage: (request: SendRequest) => trackOperation(invoke<SendResult>('send_message', { request }), undefined, 'send'),
   submitMessage: (id: string, request: SendRequest, accountId: string | null) =>
-    invoke<SubmitResult>('submit_message', { id, request, accountId }),
+    trackOperation(invoke<SubmitResult>('submit_message', { id, request, accountId }), undefined, 'send'),
   messageQueue: (conversationId: string) => invoke<QueueView>('message_queue', { conversationId }),
   enqueueMessage: (id: string, request: SendRequest, accountId: string | null, defer: boolean) =>
-    invoke<QueueView>('enqueue_message', { id, request, accountId, defer }),
+    trackOperation(invoke<QueueView>('enqueue_message', { id, request, accountId, defer }), undefined, 'queue'),
   editQueuedMessage: (id: string, request: SendRequest, replaceTarget: boolean, accountId: string | null) =>
-    invoke<QueueView>('edit_queued_message', { id, request, replaceTarget, accountId }),
+    trackOperation(invoke<QueueView>('edit_queued_message', { id, request, replaceTarget, accountId }), undefined, 'queue'),
   updateMessageQueue: (conversationId: string, action: QueueAction) =>
-    invoke<QueueView>('update_message_queue', { conversationId, action }),
+    trackOperation(invoke<QueueView>('update_message_queue', { conversationId, action }), undefined, 'queue'),
   reconcileQueuedMessage: (conversationId: string, id: string) =>
     invoke<string>('reconcile_queued_message', { conversationId, id }),
   /** `confirmed` con acuse del turno; `uncertain` sin acuse (queda registrada como no confirmada). */
-  steerRun: (runId: string, text: string, attachments: string[]) => invoke<'confirmed' | 'uncertain'>('steer_run', { runId, text, attachments }),
-  interruptAndSubmit: (runId: string, request: SendRequest) => invoke<SubmitResult>('interrupt_and_submit', { runId, request }),
+  steerRun: (runId: string, text: string, attachments: string[]) => trackSteer(invoke<'confirmed' | 'uncertain'>('steer_run', { runId, text, attachments })),
+  interruptAndSubmit: (runId: string, request: SendRequest, accountId: string | null) => trackOperation(invoke<SubmitResult>('interrupt_and_submit', { runId, request, accountId }), undefined, 'send'),
   goalSet: (conversationId: string, content: string) => invoke<import('./context').Memory>('goal_set', { conversationId, content }),
   cancelRun: (runId: string) => invoke<void>('cancel_run', { runId }),
   respondApproval: (approvalId: string, decision: ApprovalDecision) =>
@@ -133,10 +134,10 @@ export const api = {
     invoke<void>('set_conversation_work_mode', { conversationId, agent, mode }),
   listInteractions: (conversationId: string) => invoke<Interaction[]>('list_interactions', { conversationId }),
   pendingInteractions: () => invoke<Array<{ conversationId: string; count: number }>>('pending_interactions'),
-  answerQuestion: (interactionId: string, answers: Answer[]) => invoke<void>('answer_question', { interactionId, answers }),
+  answerQuestion: (interactionId: string, answers: Answer[]) => trackOperation(invoke<void>('answer_question', { interactionId, answers }), 'questions', undefined),
   dismissQuestion: (interactionId: string) => invoke<void>('dismiss_question', { interactionId }),
-  decidePlan: (interactionId: string, action: PlanAction, feedback: string | null, request: SendRequest | null) =>
-    invoke<{ mode: 'native' | 'resolved' | 'started'; started?: SendResult }>('decide_plan', { interactionId, action, feedback, request }),
+  decidePlan: (interactionId: string, action: PlanAction, feedback: string | null, request: SendRequest | null, accountSelection: { accountId: string | null } | null) =>
+    trackOperation(invoke<{ mode: 'native' | 'resolved' | 'started'; started?: SendResult }>('decide_plan', { interactionId, action, feedback, request, accountSelection }), 'plans', undefined),
   inspectAttachments: (paths: string[]) =>
     invoke<Array<{ path: string; exists: boolean; isDir: boolean; size: number }>>('inspect_attachments', { paths }),
   workspaceList: (projectId: string, path = '') => invoke<WorkspaceListing>('workspace_list', { projectId, path }),
@@ -147,7 +148,7 @@ export const api = {
   gitDiff: (projectId: string, path: string, scope: GitScope) =>
     invoke<{ diff: string; limited: boolean }>('workspace_git_diff', { projectId, path, scope }),
   /** Ruta del archivo escrito, o `null` si el usuario cancela el selector. */
-  exportConversation: (id: string, options?: ExportOptions) => invoke<string | null>('export_conversation', { id, options: options ?? null }),
+  exportConversation: (id: string, options?: ExportOptions) => trackOperation(invoke<string | null>('export_conversation', { id, options: options ?? null }), 'export', 'export'),
   // Session Manager (1.0.11, fase 3)
   forkConversation: (request: ForkRequest) => invoke<Conversation>('fork_conversation', { request }),
   setConversationPinned: (id: string, pinned: boolean) => invoke<Conversation>('set_conversation_pinned', { id, pinned }),
@@ -158,22 +159,22 @@ export const api = {
     invoke<{ messages: Array<{ role: 'user' | 'assistant'; text: string; model: string | null; createdAt: number }> }>('import_preview', { target, sessionId }),
   importSessions: (target: ImportTarget, projectId: string, worktreeId: string | null, sessions: string[], native: boolean) =>
     invoke<{ created: Conversation[]; failed: Array<{ sessionId: string; error: string }> }>('import_sessions', { target, projectId, worktreeId, sessions, native }),
-  backupCreate: () => invoke<string | null>('backup_create'),
+  backupCreate: () => trackOperation(invoke<string | null>('backup_create'), 'backup', 'backup'),
   backupPickRestore: () => invoke<BackupSummary | null>('backup_pick_restore'),
   /** Reinicia Duovra para aplicar la copia elegida; la promesa no llega a resolverse con éxito. */
-  backupConfirmRestore: () => invoke<void>('backup_confirm_restore'),
+  backupConfirmRestore: () => trackOperation(invoke<void>('backup_confirm_restore'), undefined, 'restore'),
   notifyNative: (notice: NativeNotice) => invoke<boolean>('notify_native', { notice }),
   // Context Engine 2.0 (1.0.11)
   memoryList: (conversationId: string, includeArchived = true) => invoke<Memory[]>('memory_list', { conversationId, includeArchived }),
   memorySave: (input: { id?: string; conversationId: string; content: string; category: MemoryCategory; priority: number; origin?: 'manual' | 'message'; sourceMessages?: string[] }) =>
-    invoke<Memory>('memory_save', { input }),
+    trackOperation(invoke<Memory>('memory_save', { input }), 'context', undefined),
   memoryArchive: (id: string, archived: boolean) => invoke<Memory>('memory_archive', { id, archived }),
   memoryDelete: (id: string) => invoke<void>('memory_delete', { id }),
   memoryHistory: (id: string) => invoke<MemoryHistory>('memory_history', { id }),
   memoryImport: (conversationId: string, sourceMessageId: string, items: ProposedMemory[], archive: string[]) =>
-    invoke<Memory[]>('memory_import', { conversationId, sourceMessageId, items, archive }),
+    trackOperation(invoke<Memory[]>('memory_import', { conversationId, sourceMessageId, items, archive }), 'context', undefined),
   setContextPrefs: (conversationId: string, prefs: Partial<Omit<ContextPrefs, 'mode'>> & { mode: ContextPrefs['mode'] | null }) =>
-    invoke<Partial<ContextPrefs>>('set_context_prefs', { conversationId, prefs }),
+    trackOperation(invoke<Partial<ContextPrefs>>('set_context_prefs', { conversationId, prefs }), 'context', undefined),
   contextStatus: (conversationId: string, agent: AgentId, includeBlock = false) =>
     invoke<ContextStatus>('context_status', { conversationId, agent, includeBlock }),
   compactNative: (conversationId: string, agent: AgentId) => invoke<void>('compact_native', { conversationId, agent }),

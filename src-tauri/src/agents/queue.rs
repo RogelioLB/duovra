@@ -14,6 +14,13 @@ pub struct ProviderTarget {
     pub config_dir: Option<String>,
 }
 
+/// Ausente en clientes anteriores; presente incluso para elegir explícitamente la cuenta CLI.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AccountSelection {
+    pub account_id: Option<String>,
+}
+
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct QueuedInput {
@@ -48,17 +55,34 @@ struct Catalog {
 }
 
 impl Studio {
-    fn provider_target(&self, agent: &str, account_id: Option<&str>) -> Result<ProviderTarget> {
-        let account = match account_id {
-            Some(id) => Some(self.db.list_accounts()?.into_iter().find(|a| a.id == id && a.agent == agent)
-                .ok_or_else(|| anyhow!("La cuenta seleccionada de {} ya no existe.", super::context::agent_label(agent)))?),
-            None => None,
+    pub(crate) fn provider_target(&self, agent: &str, account_id: Option<&str>) -> Result<ProviderTarget> {
+        resolve_provider_target(&self.db, agent, account_id)
+    }
+
+    pub(crate) fn active_provider_target(&self, agent: &str) -> Result<ProviderTarget> {
+        let settings = self.db.get_settings()?;
+        let id = match settings.get(&format!("accounts.active.{agent}")) {
+            Some(Value::String(id)) if !id.is_empty() => Some(id.as_str()),
+            Some(Value::String(_)) | Some(Value::Null) | None => None,
+            _ => bail!("La selección de cuenta no es válida."),
         };
-        Ok(ProviderTarget {
-            account_id: account_id.map(str::to_owned),
-            label: account.as_ref().map(|a| a.label.clone()).unwrap_or_else(|| "Cuenta predeterminada".into()),
-            config_dir: account.and_then(|a| a.config_dir),
-        })
+        self.provider_target(agent, id)
+    }
+
+    pub(crate) fn persist_active_provider(&self, agent: &str, value: &Value) -> Result<()> {
+        let _gate = self.lifecycle.lock();
+        let id = match value {
+            Value::String(id) if !id.is_empty() => Some(id.as_str()),
+            Value::String(_) | Value::Null => None,
+            _ => bail!("La selección de cuenta no es válida."),
+        };
+        self.provider_target(agent, id)?;
+        self.db.set_setting(&format!("accounts.active.{agent}"), value)
+    }
+
+    pub(crate) fn remove_inactive_account(&self, id: &str) -> Result<()> {
+        let _gate = self.lifecycle.lock();
+        remove_inactive_account(&self.db, id)
     }
 
     async fn queue_catalog(self: &Arc<Self>, agent: &str, target: &ProviderTarget) -> Result<Catalog> {
@@ -95,13 +119,13 @@ impl Studio {
         }.await;
         let (identity, resolved_model, effective_effort, capture_error) = match captured {
             Ok((identity, resolved, effort)) => (Some(identity), resolved, effort, None),
-            Err(err) => (None, None, None, Some(err.to_string())),
+            Err(err) => (None, None, None, Some(super::redact_secrets(&err.to_string()))),
         };
         QueuedInput { request: req, target, attachments, identity, resolved_model, effective_effort, capture_error }
     }
 
-    pub async fn enqueue(self: &Arc<Self>, id: &str, req: SendRequest, account_id: Option<&str>, defer: bool) -> Result<QueueView> {
-        req.validate()?;
+    pub async fn enqueue(self: &Arc<Self>, id: &str, mut req: SendRequest, account_id: Option<&str>, defer: bool) -> Result<QueueView> {
+        self.freeze_permissions(&mut req)?;
         req.direct_only()?;
         let cid = req.conversation_id.clone();
         let conv = self.db.get_conversation(&cid)?;
@@ -116,6 +140,7 @@ impl Studio {
         };
         let inserted = {
             let _gate = self.lifecycle.lock();
+            self.ensure_workspace_available(&self.db.get_conversation(&cid)?.project_id)?;
             let inserted = self.db.enqueue(id, &conv.project_id, &initial, defer)?;
             if inserted {
                 self.capturing.lock().insert(id.to_owned());
@@ -152,8 +177,8 @@ impl Studio {
     /// intervención ni cola pendiente o pausada) inicia el turno; si no, lo encola. La decisión y el
     /// inicio ocurren bajo el bloqueo de ciclo de vida, así que dos envíos rápidos nunca inician dos
     /// ejecuciones en la misma conversación: el segundo encuentra la primera y se encola.
-    pub async fn submit(self: &Arc<Self>, id: &str, req: SendRequest, account_id: Option<&str>) -> Result<Value> {
-        req.validate()?;
+    pub async fn submit(self: &Arc<Self>, id: &str, mut req: SendRequest, account_id: Option<&str>) -> Result<Value> {
+        self.freeze_permissions(&mut req)?;
         // Revisiones y comandos del proveedor (fase 5) se inician si la conversación está libre, pero
         // nunca se encolan. Los encargos de memoria y los planes aprobados no pasan por aquí.
         let direct = req.review.is_some() || req.provider_command;
@@ -164,7 +189,8 @@ impl Studio {
         {
             let _gate = self.lifecycle.lock();
             if self.conversation_free(&cid)? {
-                if let Some(started) = self.start_run(req.clone(), None, None)? {
+                let target = self.provider_target(&req.agent, account_id)?;
+                if let Some(started) = self.start_run_for(req.clone(), None, None, target)? {
                     return Ok(json!({ "mode": "started", "started": started }));
                 }
             }
@@ -181,8 +207,9 @@ impl Studio {
     /// pendientes), espera a que la ejecución se cierre y guarde su trabajo, y solo entonces inicia el
     /// mensaje nuevo, antes que la cola (que queda en pausa, como tras cualquier cancelación). Si la
     /// interrupción no se confirma a tiempo, no envía nada: el mensaje sigue en el compositor.
-    pub async fn interrupt_and_submit(self: &Arc<Self>, run_id: &str, req: SendRequest) -> Result<Value> {
-        req.validate()?;
+    pub async fn interrupt_and_submit(self: &Arc<Self>, run_id: &str, mut req: SendRequest, account_id: Option<&str>) -> Result<Value> {
+        self.freeze_permissions(&mut req)?;
+        let target = self.provider_target(&req.agent, account_id)?;
         let cid = req.conversation_id.clone();
         let run = self.run(run_id).ok_or_else(|| anyhow!("La ejecución ya terminó. Envía el mensaje con normalidad."))?;
         if run.conversation_id != cid {
@@ -211,7 +238,7 @@ impl Studio {
             }
             let mut req = req;
             req.ahead_of_queue = true;
-            self.start_run(req, None, None)?.ok_or_else(|| anyhow!("No se pudo iniciar el mensaje."))
+            self.start_run_for(req, None, None, target)?.ok_or_else(|| anyhow!("No se pudo iniciar el mensaje."))
         }.await;
         self.preparing.lock().remove(&cid);
         let started = outcome?;
@@ -220,7 +247,8 @@ impl Studio {
 
     /// Se llama con lifecycle adquirido.
     fn conversation_free(&self, cid: &str) -> Result<bool> {
-        if self.conv_runs.lock().contains_key(cid) || self.preparing.lock().contains(cid) || self.steering.lock().contains(cid) {
+        self.ensure_workspace_available(&self.db.get_conversation(cid)?.project_id)?;
+        if self.conv_runs.lock().contains_key(cid) || self.preparing.lock().contains(cid) || self.steering.lock().contains(cid) || self.compacting(cid) {
             return Ok(false);
         }
         let queue = self.db.queue(cid)?;
@@ -235,7 +263,7 @@ impl Studio {
     }
 
     pub async fn edit_queued(
-        self: &Arc<Self>, id: &str, req: SendRequest, replace_target: bool, account_id: Option<&str>,
+        self: &Arc<Self>, id: &str, mut req: SendRequest, replace_target: bool, account_id: Option<&str>,
     ) -> Result<QueueView> {
         req.validate()?;
         req.direct_only()?;
@@ -250,6 +278,7 @@ impl Studio {
         }
         let attachments = resolve_attachments(&req, &self.db.conversation_root(&cid)?)?;
         if replace_target {
+            self.freeze_permissions(&mut req)?;
             let target = self.provider_target(&req.agent, account_id)?;
             input = self.capture_input(req, target, attachments).await;
         } else {
@@ -257,6 +286,7 @@ impl Studio {
             input.attachments = attachments;
         }
         let _gate = self.lifecycle.lock();
+        self.ensure_workspace_available(&self.db.get_conversation(&cid)?.project_id)?;
         let latest = self.db.queue(&cid)?.entries.into_iter().find(|e| e.id == id && e.state != "running")
             .ok_or_else(|| anyhow!("El encargo ya no se puede editar."))?;
         if latest.input.request != old.input.request || latest.input.target != old.input.target || latest.state != old.state {
@@ -273,6 +303,7 @@ impl Studio {
 
     pub fn update_queue(self: &Arc<Self>, cid: &str, action: QueueAction) -> Result<QueueView> {
         let _gate = self.lifecycle.lock();
+        self.ensure_workspace_available(&self.db.get_conversation(cid)?.project_id)?;
         self.db.queue_action(cid, action)?;
         self.queue_changed(cid);
         self.kick_queue(cid);
@@ -327,6 +358,13 @@ impl Studio {
         let recovered = self.db.reconcile_completed(
             &entry, if content.is_empty() { &previous.content } else { &content }, &Value::Array(restored.items),
         )?;
+        // DUO-AUD-0010: Codex acredita el turno exacto como completado, así que la sesión conoce la
+        // conversación hasta esa respuesta. El cursor avanza solo si la sesión registrada sigue
+        // siendo la misma (hilo y cuenta); las entregas de memoria no acreditadas no se confirman.
+        let account = frozen.account_id.as_deref();
+        if self.db.get_provider_session(cid, "codex")?.is_some_and(|s| &s.session_id == session && s.account_id.as_deref() == account) {
+            self.db.upsert_provider_session(cid, "codex", session, recovered.seq, account)?;
+        }
         self.emit(json!({ "type": "historyMessage", "conversationId": cid, "message": recovered }));
         self.queue_changed(cid);
         Ok("Codex confirmó que el turno terminó. La cola sigue pausada hasta que decidas reanudarla.".into())
@@ -339,6 +377,9 @@ impl Studio {
     // Se llama con lifecycle adquirido. Un único candidato por conversación prepara el
     // despacho. SQLite vuelve a comprobar posición, revisión, pausa y exclusión al iniciar.
     pub(super) fn kick_queue(self: &Arc<Self>, cid: &str) {
+        if self.db.get_conversation(cid).and_then(|c| self.ensure_workspace_available(&c.project_id)).is_err() || self.compacting(cid) {
+            return;
+        }
         if self.conv_runs.lock().contains_key(cid) || self.preparing.lock().contains(cid) || self.steering.lock().contains(cid)
             || *self.installing_update.lock() || self.shutting_down.load(std::sync::atomic::Ordering::SeqCst) {
             return;
@@ -396,6 +437,38 @@ impl Studio {
     }
 }
 
+fn resolve_provider_target(db: &crate::db::Db, agent: &str, account_id: Option<&str>) -> Result<ProviderTarget> {
+    if !super::AGENTS.contains(&agent) {
+        bail!("Agente desconocido");
+    }
+    let account = match account_id {
+        Some(id) => Some(db.list_accounts()?.into_iter().find(|a| a.id == id && a.agent == agent)
+            .ok_or_else(|| anyhow!("La cuenta seleccionada de {} ya no existe.", super::context::agent_label(agent)))?),
+        None => None,
+    };
+    let mut target = ProviderTarget {
+        account_id: account_id.map(str::to_owned),
+        label: account.as_ref().map(|a| a.label.clone()).unwrap_or_else(|| "Cuenta predeterminada".into()),
+        config_dir: account.and_then(|a| a.config_dir),
+    };
+    if let Some(session) = crate::qa_isolation::current() {
+        target.config_dir = Some(session.target(agent, target.account_id.as_deref(), target.config_dir.as_deref())?);
+    }
+    if target.config_dir.as_deref().is_some_and(|dir| !Path::new(dir).is_dir()) {
+        bail!("La carpeta de la cuenta «{}» ya no está disponible.", target.label);
+    }
+    Ok(target)
+}
+
+fn remove_inactive_account(db: &crate::db::Db, id: &str) -> Result<()> {
+    let settings = db.get_settings()?;
+    if db.list_accounts()?.iter().any(|a| a.id == id &&
+        settings.get(&format!("accounts.active.{}", a.agent)).and_then(Value::as_str) == Some(id)) {
+        bail!("Selecciona otra cuenta antes de quitar la cuenta activa.");
+    }
+    db.remove_account(id)
+}
+
 fn actual_config(req: &SendRequest, catalog: &Value) -> Result<(Option<String>, Option<String>)> {
     let model = catalog["models"].as_array().and_then(|models| models.iter().find(|m| m["id"] == req.model))
         .ok_or_else(|| anyhow!("El modelo «{}» ya no está disponible para esta cuenta.", req.model))?;
@@ -415,4 +488,42 @@ fn actual_config(req: &SendRequest, catalog: &Value) -> Result<(Option<String>, 
         bail!("Claude Code no informó el modelo asociado a «Predeterminado». Elige un modelo explícito.");
     }
     Ok((resolved, effort))
+}
+
+#[cfg(test)]
+mod target_tests {
+    use super::*;
+
+    #[test]
+    fn cuenta_explicita_independiente_del_ajuste_activo() {
+        let db = crate::db::Db::open_memory().unwrap();
+        db.add_account("a", "codex", "A", None).unwrap();
+        db.add_account("b", "codex", "B", None).unwrap();
+        db.add_account("c", "claude", "C", None).unwrap();
+        db.set_setting("accounts.active.codex", &json!("a")).unwrap();
+        let target = resolve_provider_target(&db, "codex", Some("b")).unwrap();
+        assert_eq!(target.account_id.as_deref(), Some("b"));
+        assert_eq!(target.label, "B");
+        assert!(resolve_provider_target(&db, "codex", None).unwrap().account_id.is_none());
+        assert!(resolve_provider_target(&db, "codex", Some("c")).is_err());
+        assert!(resolve_provider_target(&db, "codex", Some("missing")).is_err());
+        db.remove_account("b").unwrap();
+        assert!(resolve_provider_target(&db, "codex", target.account_id.as_deref()).is_err());
+        assert_eq!(db.get_setting_str("accounts.active.codex").as_deref(), Some("a"));
+    }
+
+    #[test]
+    fn eliminar_cuenta_activa_no_cambia_al_perfil_predeterminado() {
+        let db = crate::db::Db::open_memory().unwrap();
+        db.add_account("a", "codex", "A", None).unwrap();
+        db.add_account("b", "codex", "B", None).unwrap();
+        db.set_setting("accounts.active.codex", &json!("a")).unwrap();
+        assert!(remove_inactive_account(&db, "a").is_err());
+        assert_eq!(db.list_accounts().unwrap().len(), 2);
+        assert_eq!(db.get_setting_str("accounts.active.codex").as_deref(), Some("a"));
+        db.set_setting("accounts.active.codex", &json!("b")).unwrap();
+        remove_inactive_account(&db, "a").unwrap();
+        assert!(resolve_provider_target(&db, "codex", Some("a")).is_err());
+        assert_eq!(db.get_setting_str("accounts.active.codex").as_deref(), Some("b"));
+    }
 }

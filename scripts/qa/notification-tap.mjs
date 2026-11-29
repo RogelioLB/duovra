@@ -1,3 +1,4 @@
+import './native-qa-blocked.mjs';
 // Comprobación manual del aviso nativo de Windows. Solo habla con la instalación QA (CDP en 127.0.0.1:19333).
 //   node scripts/qa/notification-tap.mjs enviar "Título de una conversación QA"
 //   (pulsa el aviso de Windows mientras esté visible)

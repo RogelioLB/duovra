@@ -1,3 +1,4 @@
+import './native-qa-blocked.mjs';
 // QA 1.0.11 · fase 4: Planning & Decisions sobre la app en desarrollo (perfil QA aislado).
 //
 // Requisitos:

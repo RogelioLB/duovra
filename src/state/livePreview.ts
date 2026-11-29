@@ -5,6 +5,7 @@ import { useStore } from './store';
 import { spaceOf } from '../lib/worktrees';
 import { DEFAULT_VIEWPORT, type Capture, type ElementInfo, type LpSummary, type PreviewRef, type Viewport } from '../lib/livePreview';
 import { tr } from '../i18n';
+import { sanitizeElementInfo } from '../lib/livePreviewSanitize';
 
 export interface SpaceConfig {
   url: string;
@@ -105,7 +106,7 @@ export const useLivePreview = create<LpState>((set, get) => ({
     set((s) => ({ open: { ...s.open, [space]: open } }));
   },
   setElement(space, element) {
-    set((s) => ({ element: { ...s.element, [space]: element } }));
+    set((s) => ({ element: { ...s.element, [space]: element ? { ...element, info: sanitizeElementInfo(element.info) } : null } }));
   },
   addCapture(space, capture) {
     set((s) => ({ captures: { ...s.captures, [space]: [capture, ...(s.captures[space] ?? []).filter((c) => c.path !== capture.path)].slice(0, 6) } }));
@@ -127,7 +128,7 @@ export const useLivePreview = create<LpState>((set, get) => ({
       app.toast(tr('La conversación activa pertenece a otro espacio: no se mezcla el contexto entre worktrees.'), 'error');
       return false;
     }
-    const full = { ...ref, id: `lp-${++nextRef}` } as PreviewRef;
+    const full = { ...ref, ...(ref.kind === 'element' ? { info: sanitizeElementInfo(ref.info) } : {}), id: `lp-${++nextRef}` } as PreviewRef;
     set((s) => ({ refs: { ...s.refs, [conv.id]: [...(s.refs[conv.id] ?? []), full].slice(-8) } }));
     return true;
   },

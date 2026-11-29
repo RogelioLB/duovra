@@ -234,7 +234,7 @@ if (mode === '--version') {
     const file = join(profile, run.threadId + '.turns.json');
     const turns = existsSync(file) ? JSON.parse(readFileSync(file, 'utf8')) : [];
     writeFileSync(file, JSON.stringify([...turns, { ...event.turn, items: [item] }]));
-    log({ type: 'terminal', tag: run.tag, status, turnId: run.id, silent });
+    log({ type: 'terminal', tag: run.tag, status, threadId: run.threadId, turnId: run.id, silent });
     if (silent) return;
     notify('item/completed', { threadId: run.threadId, turnId: run.id, item });
     notify('turn/completed', event);
@@ -271,7 +271,12 @@ if (mode === '--version') {
         { reasoningEffort: 'medium' }, { reasoningEffort: 'high' },
       ], defaultReasoningEffort: 'high', isDefault: model === 'gpt-6-luna',
       serviceTiers: model === 'gpt-6-luna' ? [{ id: 'priority', name: 'Fast', description: '1.5x speed' }] : [] })) });
-    } else if (method === 'thread/start') reply({ thread: { id: randomUUID() }, model: params.model });
+    } else if (method === 'thread/start') {
+      // La política del hilo viaja aquí; turn/start solo la repite si cambia (prepare_turn_policy).
+      const id = randomUUID();
+      log({ type: 'thread', threadId: id, sandbox: params.sandbox, approvalPolicy: params.approvalPolicy });
+      reply({ thread: { id }, model: params.model });
+    }
     else if (method === 'thread/resume') reply({ thread: { id: params.threadId }, model: 'gpt-6-luna' });
     else if (method === 'thread/read') {
       const file = join(profile, params.threadId + '.turns.json');
@@ -293,7 +298,7 @@ if (mode === '--version') {
       }
       const run = { id: randomUUID(), threadId, tag };
       active.set(threadId, run);
-      log({ type: 'start', tag, model: params.model, effort: params.effort, speed: params.serviceTierForTurn ?? null, prompt: markers(prompt), threadId, turnId: run.id });
+      log({ type: 'start', tag, model: params.model, effort: params.effort, speed: params.serviceTierForTurn ?? null, prompt: markers(prompt), threadId, turnId: run.id, sandboxPolicy: params.sandboxPolicy, approvalPolicy: params.approvalPolicy });
       reply({ turn: { id: run.id, status: 'inProgress' } });
       notify('turn/started', { threadId, turn: { id: run.id } });
       const old = previous.get(threadId);
@@ -407,7 +412,7 @@ if (mode === '--version') {
       const run = active.get(params.threadId);
       if (run?.id !== params.turnId) reject(-32600, 'active_turn_mismatch');
       else {
-        log({ type: 'cancel', tag: run.tag });
+        log({ type: 'cancel', tag: run.tag, threadId: run.threadId, turnId: run.id });
         reply({});
         if (run.tag === 'HOLD-CANCEL') ask(run, 'late');
         finish(run, 'interrupted', 'Codex se detuvo');

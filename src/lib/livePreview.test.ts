@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { contextText, detectedUrls, fitViewport, isLocalUrl, loadErrorText, localUrls, normalizeAddress, refAttachments, DEFAULT_VIEWPORT, type ElementInfo, type PreviewRef } from './livePreview';
 import type { Message } from './types';
+import { sanitizeElementInfo } from './livePreviewSanitize';
 
 const info: ElementInfo = {
   tag: 'button', id: null, classes: ['btn', 'primary'], text: 'Comprar', selector: 'main > button.btn.primary', unique: true,
@@ -63,5 +64,46 @@ describe('Live Preview', () => {
     expect(text).toContain('no determinado de forma fiable');
     expect(text).toContain('C:/demo-pagos');
     expect(refAttachments(refs)).toEqual(['C:/cache/element-1.png']);
+  });
+
+  it('sanea HTML, resumen y contexto final de un padre con campos y URL sensibles', () => {
+    const unsafe: ElementInfo = {
+      ...info, tag: 'form', text: 'Texto visible FIXTURE_TEXTAREA FIXTURE_OPTION FIXTURE_EDIT',
+      url: 'https://fixture-user:FIXTURE_PASSWORD@example.test/form?token=FIXTURE_QUERY#FIXTURE_HASH',
+      attrs: { token: 'FIXTURE_ATTR', href: 'https://example.test/?token=FIXTURE_ATTR_QUERY' },
+      styles: { color: 'rgb(1, 2, 3)', 'background-image': 'url("https://example.test/?key=FIXTURE_CSS")' },
+      html: '<form data-token="FIXTURE_DATA" action="/?token=FIXTURE_ACTION">' +
+        '<p>Texto visible</p><input type="password" value="FIXTURE_VALUE">' +
+        '<textarea>FIXTURE_TEXTAREA</textarea><select><option selected value="FIXTURE_OPTVAL">FIXTURE_OPTION</option></select>' +
+        '<div contenteditable="true"><span>FIXTURE_EDIT</span></div>' +
+        '<template><input value="FIXTURE_TEMPLATE"></template><script>FIXTURE_SCRIPT</script><!--FIXTURE_COMMENT-->' +
+        '<a href="/next?key=FIXTURE_LINK#FIXTURE_LINKHASH">Siguiente</a><img src="data:image/png;base64,FIXTURE_DATAURI">' +
+        '<span>https://example.test/ok?secret=FIXTURE_INLINE</span></form>',
+    };
+    const sanitized = sanitizeElementInfo(unsafe);
+    const final = contextText([{ id: 'x', space: 's', kind: 'element', info: unsafe, capture: null }], { label: 'fixture', root: undefined });
+    for (const content of [JSON.stringify(sanitized), final]) {
+      expect(content).not.toContain('FIXTURE_');
+      expect(content).toContain('Texto visible');
+      expect(content).toContain('https://example.test/next');
+      expect(content).toContain('https://example.test/form');
+      expect(content).toContain('rgb(1, 2, 3)');
+    }
+    expect(sanitized.text).not.toContain('FIXTURE_');
+    expect(sanitized.html).toContain('<textarea></textarea>');
+    expect(sanitized.html).toContain('<select></select>');
+    expect(sanitized.html).toContain('<input type="password">');
+    expect(sanitized.attrs).toEqual({});
+    expect(sanitizeElementInfo(sanitized)).toEqual(sanitized);
+    expect(unsafe.html).toContain('FIXTURE_TEXTAREA'); // la entrada no se modifica
+  });
+
+  it('no incluye texto de controles seleccionados directamente ni confía en el resumen separado', () => {
+    const unsafe = { ...info, tag: 'textarea', html: '<textarea aria-label="FIXTURE_LABEL">FIXTURE_DEFAULT</textarea>',
+      text: 'FIXTURE_RUNTIME', attrs: { 'aria-label': 'FIXTURE_LABEL' } };
+    const sanitized = sanitizeElementInfo(unsafe);
+    expect(sanitized.text).toBe('');
+    expect(sanitized.html).toBe('<textarea></textarea>');
+    expect(sanitized.attrs).toEqual({});
   });
 });

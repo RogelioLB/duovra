@@ -91,13 +91,20 @@ export const localOffset = (at: number) => -new Date(at).getTimezoneOffset() * 6
 
 const floorTo = (t: number, size: number, offset: number) => Math.floor((t + offset) / size) * size - offset;
 
-/** Consulta para el backend: intervalos de una hora en 24 h y de un día en el resto. */
+/**
+ * Consulta para el backend (DUO-AUD-0061): intervalos UTC de 15 minutos, que la interfaz agrupa
+ * después en horas, días, semanas o meses locales con el desplazamiento horario de cada instante.
+ * Así un turno anterior a un cambio de horario cae en su día local real, y los husos con
+ * desplazamientos de media hora o tres cuartos no mezclan dos días en un intervalo. El inicio del
+ * periodo se calcula en hora local, no restando días de 24 horas.
+ */
+export const QUERY_BUCKET = 15 * 60_000;
 export function timelineQuery(period: Period, now: number) {
-  const offset = localOffset(now);
-  if (period === '24h') return { since: floorTo(now, HOUR, offset) - 23 * HOUR, bucketMs: HOUR, offsetMs: offset };
-  const today = floorTo(now, DAY, offset);
-  const since = period === '7d' ? today - 6 * DAY : period === '30d' ? today - 29 * DAY : 0;
-  return { since, bucketMs: DAY, offsetMs: offset };
+  if (period === '24h') return { since: floorTo(now, HOUR, localOffset(now)) - 23 * HOUR, bucketMs: QUERY_BUCKET, offsetMs: 0 };
+  const d = new Date(now);
+  const daysBack = period === '7d' ? 6 : period === '30d' ? 29 : null;
+  const since = daysBack == null ? 0 : new Date(d.getFullYear(), d.getMonth(), d.getDate() - daysBack).getTime();
+  return { since, bucketMs: QUERY_BUCKET, offsetMs: 0 };
 }
 
 export type Grain = 'hour' | 'day' | 'week' | 'month';
@@ -146,7 +153,8 @@ function align(t: number, grain: Grain): number {
  * diarios del historial completo se agrupan por semana o mes cuando el historial es largo.
  */
 export function buildSeries(rows: TimelineRow[], period: Period, now: number): { grain: Grain; buckets: Bucket[] } {
-  const first = rows.length ? Math.min(...rows.map((r) => r.bucket)) : null;
+  // Sin `Math.min(...filas)`: un historial con muchos intervalos superaría el límite de argumentos.
+  const first = rows.reduce<number | null>((min, r) => (min == null || r.bucket < min ? r.bucket : min), null);
   const grain = grainFor(period, first, now);
   const query = timelineQuery(period, now);
   const startAt = period === 'all' ? (first == null ? align(now, grain) : align(first, grain)) : align(query.since, grain);
@@ -159,8 +167,8 @@ export function buildSeries(rows: TimelineRow[], period: Period, now: number): {
     index.set(t, bucket);
   }
   for (const row of rows) {
-    // Los días del backend usan el desplazamiento actual: un cambio de horario los adelanta como mucho una hora.
-    const bucket = index.get(align(grain === 'hour' ? row.bucket : row.bucket + 2 * HOUR, grain));
+    // Cada intervalo UTC de 15 minutos pertenece a una única hora y un único día locales.
+    const bucket = index.get(align(row.bucket, grain));
     if (bucket && (row.agent === 'claude' || row.agent === 'codex')) addRow(bucket.agents[row.agent], row);
   }
   return { grain, buckets };
