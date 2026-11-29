@@ -3,10 +3,10 @@
 // viaja en el binario. Las builds `--unsigned` (CI de PR y QA local) no llevan ninguno.
 export const REPORT_ENDPOINT = 'https://duovra-bug-reports.duovra.workers.dev/report';
 
-// Duovra 1.0.12 se publica con Analytics operativo (fase C, 29/11/2026). Sin dominio propio, la
-// ingestión vive en un Worker público dedicado (duovra-analytics-ingest), separado del panel privado
-// (duovra-analytics, tras Cloudflare Access en todo su hostname). Si se vacía, la build firmada falla
-// a propósito: no puede publicarse una 1.0.12 sin Analytics.
+// Sin dominio propio, la ingestión vive en un Worker público dedicado (duovra-analytics-ingest),
+// separado del panel privado (duovra-analytics). La build firmada solo lo incrusta cuando
+// services/analytics/legal-basis.json declara cumplidos todos los requisitos generales
+// (scripts/release/telemetry-regime.mjs, collectionReady); si no, Analytics queda inerte.
 export const TELEMETRY_ENDPOINT = 'https://duovra-analytics-ingest.duovra.workers.dev/api/v1/ingest';
 
 /** Único hostname workers.dev admitido para la ingestión: el Worker público separado del panel. */

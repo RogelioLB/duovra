@@ -1,6 +1,6 @@
-// Recinto visual del aviso de consentimiento (QA, no forma parte del paquete). Monta la vista real
-// con los estilos reales, sin backend: no hay Tauri, red, SQLite ni telemetría. Parámetros:
-// ?lang=es|en&hue=<HueId>&contrast=high&failed=1&policy=1&kind=informative
+// Recinto visual del aviso de Analytics (QA, no forma parte del paquete). Monta la vista real con los
+// estilos reales, sin backend: no hay Tauri, red, SQLite ni telemetría. Parámetros:
+// ?lang=es|en&hue=<HueId>&contrast=high&failed=1&kind=informative
 import { StrictMode, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import '../../../src/styles/globals.css';
@@ -16,12 +16,13 @@ root.lang = q.get('lang') === 'en' ? 'en' : 'es';
 for (const [k, v] of Object.entries(hueVars(asHue(q.get('hue'))))) root.style.setProperty(k, v);
 if (q.get('contrast') === 'high') root.dataset.contrast = 'high';
 const kind = q.get('kind') === 'informative' ? 'informative' : 'consent';
-// Estado sintético del régimen mixto: métricas elegibles automáticas y el resto con consentimiento.
+const automatic = ['opens', 'new_installations', 'active_installations', 'messages', 'session_seconds', 'startup_ms', 'models', 'features'] as const;
+const optional = ['unexpected_closes', 'language', 'errors', 'failed_operations', 'ram_mib', 'cpu_percent'] as const;
+// Estado sintético: régimen mixto (automáticas + opcionales) o solo opcionales.
 const status: TelemetryStatus = { decision: 'pending', available: true, service: 'configured', mode: kind === 'informative' ? 'hybrid' : 'consent',
-  notice: 'pending', automatic: 'inactive', noticeRevision: 1,
-  automaticMetrics: kind === 'informative' ? ['opens', 'new_installations', 'messages', 'session_seconds', 'startup_ms', 'models', 'features'] : [],
-  consentMetrics: kind === 'informative' ? ['unexpected_closes', 'language', 'errors', 'failed_operations', 'ram_mib', 'cpu_percent']
-    : ['opens', 'new_installations', 'messages', 'session_seconds', 'startup_ms', 'unexpected_closes', 'models', 'features', 'language', 'errors', 'failed_operations', 'ram_mib', 'cpu_percent'] };
+  notice: 'pending', automatic: 'inactive', noticeRevision: 2,
+  automaticMetrics: kind === 'informative' ? [...automatic] : [],
+  consentMetrics: kind === 'informative' ? [...optional] : [...automatic, ...optional] };
 const log: string[] = [];
 (window as unknown as { __noticeLog: string[] }).__noticeLog = log;
 
@@ -30,8 +31,7 @@ function Stage() {
   return <div style={{ height: '100vh', background: 'var(--bg-window)', color: 'var(--text-secondary)', padding: 24 }}>
     <p>Duovra</p>
     {open && <TelemetryNoticeView kind={kind} status={status} failed={q.get('failed') === '1'}
-      onContinue={() => { log.push('continue'); setOpen(false); }}
-      onAccept={() => { log.push('accept'); setOpen(false); }}
+      onChoice={(choice) => { log.push(choice ? 'accept' : 'decline'); if (q.get('failed') !== '1') setOpen(false); }}
       onDismiss={() => { log.push('dismiss'); setOpen(false); }} />}
   </div>;
 }

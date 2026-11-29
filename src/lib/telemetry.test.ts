@@ -140,12 +140,12 @@ describe('aviso de consentimiento: una sola vez por perfil', () => {
 });
 
 describe('régimen automático: aviso informativo, no consentimiento', () => {
-  const automaticMetrics = ['opens', 'new_installations', 'messages', 'session_seconds', 'startup_ms', 'models', 'features'];
+  const automaticMetrics = ['opens', 'new_installations', 'active_installations', 'messages', 'session_seconds', 'startup_ms', 'models', 'features'];
   const consentMetrics = ['unexpected_closes', 'language', 'errors', 'failed_operations', 'ram_mib', 'cpu_percent'];
   type State = { decision: string; notice: string; automatic: string; service?: string };
   const backend = (initial: State, opts: { failNotice?: boolean } = {}) => {
     const state = { ...initial };
-    const snapshot = () => ({ ...state, available: true, service: state.service ?? 'configured', mode: 'hybrid', automaticMetrics, consentMetrics, noticeRevision: 1 });
+    const snapshot = () => ({ ...state, available: true, service: state.service ?? 'configured', mode: 'hybrid', automaticMetrics, consentMetrics, noticeRevision: 2 });
     invoke.mockImplementation(async (command: string, args?: { enabled?: boolean; objected?: boolean }) => {
       if (command === 'telemetry_status') return snapshot();
       if (command === 'telemetry_acknowledge_notice') {
@@ -173,15 +173,45 @@ describe('régimen automático: aviso informativo, no consentimiento', () => {
     expect(invoke.mock.calls.some(c => c[0] === 'telemetry_set_consent')).toBe(false);
     expect(state.decision).toBe('pending');
     expect(t.__statusForTest()?.decision).toBe('pending');
-    expect(t.shouldShowTelemetryNotice(t.__statusForTest(), false)).toBe(false);
+    // Registrado el aviso, sigue pendiente la elección explícita sobre las opcionales.
+    expect(t.shouldShowTelemetryNotice(t.__statusForTest(), false)).toBe(true);
     expect(invoke).toHaveBeenCalledWith('telemetry_ready', { locale: 'es', startupMs: null });
     t.recordTelemetryFeature('chat');
     expect(invoke).toHaveBeenCalledWith('telemetry_record', { event: { kind: 'feature', feature: 'chat' } });
   });
-  it('no reaparece al reiniciar con el aviso ya mostrado, ni con oposición', async () => {
-    for (const automatic of ['active', 'objected']) {
+  it('rechazar las opcionales registra el aviso y el rechazo, y no vuelve a preguntar', async () => {
+    const state = backend({ decision: 'pending', notice: 'pending', automatic: 'inactive' });
+    const t = await load();
+    await t.completeTelemetryNotice(false);
+    expect(invoke.mock.calls.filter(c => c[0] !== 'telemetry_status' && c[0] !== 'telemetry_ready').map(c => [c[0], c[1]]))
+      .toEqual([['telemetry_acknowledge_notice', {}], ['telemetry_set_consent', { enabled: false }]]);
+    expect(state).toMatchObject({ notice: 'shown', decision: 'disabled', automatic: 'active' });
+    expect(t.shouldShowTelemetryNotice(t.__statusForTest(), false)).toBe(false);
+    vi.resetModules();
+    const again = await load();
+    expect(again.shouldShowTelemetryNotice(again.__statusForTest(), false)).toBe(false);
+  });
+  it('aceptar las opcionales es una decisión explícita con el mismo número de pasos', async () => {
+    const state = backend({ decision: 'pending', notice: 'pending', automatic: 'inactive' });
+    const t = await load();
+    await t.completeTelemetryNotice(true);
+    expect(invoke.mock.calls.filter(c => c[0] !== 'telemetry_status' && c[0] !== 'telemetry_ready').map(c => c[0]))
+      .toEqual(['telemetry_acknowledge_notice', 'telemetry_set_consent']);
+    expect(state).toMatchObject({ notice: 'shown', decision: 'enabled' });
+    expect(t.shouldShowTelemetryNotice(t.__statusForTest(), false)).toBe(false);
+  });
+  it('si falla guardar la elección, el aviso vuelve a pedir solo la decisión opcional', async () => {
+    const state = backend({ decision: 'pending', notice: 'shown', automatic: 'active' });
+    const t = await load();
+    expect(t.shouldShowTelemetryNotice(t.__statusForTest(), false)).toBe(true);
+    await t.completeTelemetryNotice(false);
+    expect(invoke.mock.calls.some(c => c[0] === 'telemetry_acknowledge_notice')).toBe(false);
+    expect(state.decision).toBe('disabled');
+  });
+  it('no reaparece al reiniciar con el aviso ya mostrado y la decisión guardada, ni con oposición', async () => {
+    for (const [automatic, decision] of [['active', 'disabled'], ['active', 'enabled'], ['objected', 'disabled']]) {
       vi.resetModules();
-      backend({ decision: 'pending', notice: 'shown', automatic });
+      backend({ decision, notice: 'shown', automatic });
       const t = await load();
       expect(t.shouldShowTelemetryNotice(t.__statusForTest(), false)).toBe(false);
     }
@@ -190,7 +220,7 @@ describe('régimen automático: aviso informativo, no consentimiento', () => {
     backend({ decision: 'pending', notice: 'pending', automatic: 'inactive' });
     const t = await load();
     expect(t.shouldShowTelemetryNotice(t.__statusForTest(), false)).toBe(true);
-    await t.acknowledgeTelemetryNotice();
+    await t.completeTelemetryNotice(false);
     expect(t.shouldShowTelemetryNotice(t.__statusForTest(), false)).toBe(false);
   });
   it('un rechazo anterior se conserva como oposición y no activa nada', async () => {
@@ -222,7 +252,7 @@ describe('régimen automático: aviso informativo, no consentimiento', () => {
     expect(invoke.mock.calls.some(c => c[0] === 'telemetry_ready' || c[0] === 'telemetry_record')).toBe(false);
   });
   it('un servicio temporalmente inaccesible no bloquea ni cambia el régimen', async () => {
-    backend({ decision: 'pending', notice: 'shown', automatic: 'active', service: 'unreachable' });
+    backend({ decision: 'disabled', notice: 'shown', automatic: 'active', service: 'unreachable' });
     const t = await load();
     expect(t.__statusForTest()?.service).toBe('unreachable');
     expect(t.telemetryCollecting(t.__statusForTest())).toBe(true);
@@ -240,7 +270,7 @@ describe('régimen automático: aviso informativo, no consentimiento', () => {
     expect(t.normalizeTelemetryStatus({ decision: 'pending', available: true, mode: 'hybrid', automaticMetrics: ['prompts'] })).toBeNull();
     expect(t.normalizeTelemetryStatus({ decision: 'pending', available: true, mode: 'silent' })).toBeNull();
     expect(t.normalizeTelemetryStatus({ decision: 'pending', available: true })?.notice).toBe('pending');
-    expect(t.TELEMETRY_METRICS).toHaveLength(13);
+    expect(t.TELEMETRY_METRICS).toHaveLength(14);
     expect([...automaticMetrics, ...consentMetrics].sort()).toEqual([...t.TELEMETRY_METRICS].sort());
   });
 });

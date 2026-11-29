@@ -11,7 +11,8 @@ import { dayAt } from '../../services/analytics/contract.mjs';
 const arg = (name, fallback) => process.argv.find((a) => a.startsWith('--' + name + '='))?.slice(name.length + 3) ?? fallback;
 let failFirst = Number(arg('fail-first', '0'));
 const sql = new DatabaseSync(':memory:');
-sql.exec(readFileSync(new URL('../../services/analytics/migrations/0001_initial.sql', import.meta.url), 'utf8'));
+for (const migration of ['0001_initial.sql', '0002_anonymous_aggregates.sql'])
+  sql.exec(readFileSync(new URL('../../services/analytics/migrations/' + migration, import.meta.url), 'utf8'));
 const db = {
   prepare(query) { return { bind(...args) { return { query, args }; } }; },
   async batch(statements) {
@@ -39,10 +40,12 @@ const server = createServer(async (req, res) => {
   const body = Buffer.concat(chunks);
   if (req.method === 'GET' && req.url === '/__qa/stats') {
     const today = dayAt();
-    const stats = await readStats(db, { from: dayAt(Date.now(), -1), to: today, version: 'all' });
+    // Umbral 1 solo en el arnés (una única instalación sintética); producción exige al menos 3.
+    const stats = await readStats(db, { from: dayAt(Date.now(), -1), to: today, version: 'all' }, Date.now(), { threshold: 1 });
     const count = (t) => sql.prepare(`SELECT COUNT(*) AS n FROM ${t}`).get().n;
     res.writeHead(200, { 'Content-Type': 'application/json' });
-    res.end(JSON.stringify({ stats, batches: count('telemetry_batches'), events: count('telemetry_events'), log }));
+    const accepted = log.filter((e) => e.status === 202 && !e.duplicate).length;
+    res.end(JSON.stringify({ stats, batches: count('analytics_receipts'), receipts: count('analytics_receipts'), accepted, totals: count('analytics_totals'), log }));
     return;
   }
   if (req.method === 'POST' && req.url === '/api/v1/ingest' && failFirst > 0) {

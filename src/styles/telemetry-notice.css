@@ -1,4 +1,4 @@
-/* Aviso de consentimiento de Analytics (1.0.12). Reutiliza superficies, radios, sombras y curvas.
+/* Aviso de Analytics (1.0.12). Reutiliza superficies, radios, sombras y curvas.
    El acento es siempre la lima de marca Dominó (`--brand-lime`, #C4F25A, valor por defecto de
    `--accent`), también si el usuario eligió otro matiz: no introduce colores propios.
    El reset de Tailwind anula el `margin: auto` con el que el navegador centra un <dialog> modal: la
@@ -105,8 +105,8 @@
 
 .telemetry-notice-actions {
   display: grid;
-  /* Un único botón de ancho completo: «Aceptar y continuar» (obligatorio) o «Continuar» (informativo). */
-  grid-template-columns: minmax(0, 1fr);
+  /* Aceptar y rechazar: mismo tamaño, estilo y peso visual, uno junto al otro. */
+  grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 8px;
   margin-top: 2px;
 }
@@ -122,9 +122,9 @@
 }
 .telemetry-notice-actions .btn:active:not(:disabled) { transform: scale(.98); }
 .telemetry-notice-actions .btn:focus-visible { outline-offset: 2px; }
-.telemetry-notice-accept { color: var(--accent-ink); font-weight: 620; }
-.telemetry-notice-accept:hover { color: var(--accent-ink); }
-.telemetry-notice-accept:active:not(:disabled) { background: color-mix(in srgb, var(--accent) 88%, black); }
+/* Las dos opciones comparten el contorno lima de marca; ninguna se destaca sobre la otra. */
+.telemetry-notice-choice { font-weight: 600; color: var(--text-strong); border-color: var(--accent-line); }
+.telemetry-notice-choice:hover:not(:disabled) { background: var(--accent-soft); color: var(--text-strong); }
 
 .telemetry-notice-link {
   display: inline-flex;
@@ -149,6 +149,10 @@
 .telemetry-notice-error { margin: 0; font-size: 12px; color: var(--danger); text-align: center; }
 
 /* Ventanas bajas: menos aire y la lista sigue desplazándose sin cortar botones ni enlace. */
+/* Ventanas estrechas: las dos opciones se apilan con el mismo ancho. */
+@media (max-width: 400px) {
+  .telemetry-notice-actions { grid-template-columns: minmax(0, 1fr); }
+}
 @media (max-height: 560px) {
   .telemetry-notice-panel { gap: 10px; padding: 18px 18px 12px; }
   .telemetry-notice-mark { width: 38px; height: 38px; border-radius: 12px; }

@@ -8,7 +8,7 @@ import { fileURLToPath } from 'node:url';
 import { dependencyNotices, windowsCargoPackages } from './dependency-notices.mjs';
 import { systemTar } from './system-tar.mjs';
 import { REPORT_ENDPOINT, TELEMETRY_ENDPOINT, telemetryEndpointProblem } from './production-endpoints.mjs';
-import { automaticMetrics, loadLegalBasis, regimeProblems } from './telemetry-regime.mjs';
+import { automaticMetrics, collectionReady, loadLegalBasis, pendingRequirements, regimeProblems } from './telemetry-regime.mjs';
 
 const root = fileURLToPath(new URL('../..', import.meta.url));
 const readJson = (path) => JSON.parse(readFileSync(join(root, path), 'utf8'));
@@ -34,12 +34,14 @@ const publicKey = Buffer.from(config.plugins.updater.pubkey, 'base64').toString(
 const publicKeyBytes = Buffer.from(publicKey.trim().split(/\r?\n/).at(-1), 'base64');
 assert(publicKey.startsWith('untrusted comment: ') && publicKeyBytes.length === 42, 'Falta la clave pública de Tauri');
 if (!unsigned) assert(process.env.TAURI_SIGNING_PRIVATE_KEY, 'Falta TAURI_SIGNING_PRIVATE_KEY para firmar la distribución');
-// 1.0.12: la release firmada incluye Analytics (desactivado hasta que cada usuario acepte).
 if (!unsigned) assert.equal(telemetryEndpointProblem(TELEMETRY_ENDPOINT), null, telemetryEndpointProblem(TELEMETRY_ENDPOINT) ?? '');
-// Régimen por métrica: sin base jurídica acreditada (services/analytics/legal-basis.json) todo sigue con
-// consentimiento. Un manifiesto incoherente o una activación no acreditada bloquea la build firmada.
+// Régimen por métrica (services/analytics/legal-basis.json). Un manifiesto incoherente o una activación
+// automática no acreditada bloquea la build firmada. Mientras falte algún requisito general (responsable,
+// encargado, política publicada, autorización), la build firmada no incrusta el endpoint: Analytics inerte.
 const legalBasis = loadLegalBasis();
 if (!unsigned) assert.deepEqual(regimeProblems(legalBasis), [], 'Régimen de Analytics no acreditado');
+const collecting = !unsigned && collectionReady(legalBasis);
+if (!unsigned && !collecting) console.log('Analytics inerte en esta build: requisitos pendientes ' + pendingRequirements(legalBasis).join(', '));
 
 const run = (file, args, options = {}) => execFileSync(file, args, { cwd: root, ...options });
 const git = (...args) => run('git', args, { encoding: 'utf8' }).trim();
@@ -90,8 +92,10 @@ const env = Object.fromEntries(Object.entries(process.env).filter(([name]) => !e
 Object.assign(env, { CARGO_TARGET_DIR: target, DUOVRA_RELEASE_BUILD: '1', VITE_DUOVRA_QA: '0' });
 if (!unsigned) {
   env.STUDIO_REPORT_ENDPOINT = REPORT_ENDPOINT;
-  env.STUDIO_TELEMETRY_ENDPOINT = TELEMETRY_ENDPOINT;
-  env.STUDIO_TELEMETRY_AUTOMATIC = automaticMetrics(legalBasis).join(',');
+  if (collecting) {
+    env.STUDIO_TELEMETRY_ENDPOINT = TELEMETRY_ENDPOINT;
+    env.STUDIO_TELEMETRY_AUTOMATIC = automaticMetrics(legalBasis).join(',');
+  }
   env.TAURI_SIGNING_PRIVATE_KEY = process.env.TAURI_SIGNING_PRIVATE_KEY;
   env.TAURI_SIGNING_PRIVATE_KEY_PASSWORD = process.env.TAURI_SIGNING_PRIVATE_KEY_PASSWORD ?? '';
 }

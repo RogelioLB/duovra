@@ -1,12 +1,22 @@
-//! Telemetría: contrato cerrado, persistencia independiente y transporte nativo.
+//! Telemetría: contrato cerrado v2, agregación en el equipo, persistencia independiente y transporte nativo.
 //!
-//! Régimen por métrica (docs/telemetry-analytics.md, «Régimen jurídico por métrica»):
-//! - **Consentimiento** (por defecto para todas): nada se registra hasta aceptar; revocable.
+//! Anonimización desde el origen (docs/telemetry-analytics.md, «Arquitectura v2»):
+//! - Ningún identificador de instalación, usuario, sesión ni equipo sale del equipo, ni se sustituye por
+//!   hashes, identificadores rotatorios o huellas. Cada lote lleva solo un UUID aleatorio propio, que sirve
+//!   para deduplicar sus reintentos y no se reutiliza en ningún otro lote.
+//! - Todo se agrega en el equipo por **día UTC** (sin horas ni marcas de tiempo), con contadores,
+//!   categorías cerradas e histogramas de 9 intervalos; se envían solo días ya cerrados.
+//! - Las instalaciones activas se cuentan por contribución local limitada por periodo: cada perfil aporta
+//!   como máximo 1 por día UTC y 1 por mes natural. La memoria de lo ya aportado no sale del equipo.
+//! - Estadísticas automáticas y opcionales viajan en lotes separados (`scope`) y se borran por separado.
+//!
+//! Régimen por métrica:
+//! - **Opcional** (por defecto para todas): nada se registra hasta aceptar; revocable.
 //! - **Automático**: solo las métricas que la build firmada declara en `STUDIO_TELEMETRY_AUTOMATIC`
 //!   (y solo si figuran en `AUTOMATIC_ELIGIBLE`) tras acreditar su base jurídica
 //!   (services/analytics/legal-basis.json). Empieza cuando el aviso informativo vigente se ha mostrado
-//!   y el usuario lo ha cerrado con «Continuar», y se detiene con la oposición. «Continuar» nunca se
-//!   registra como consentimiento: la tabla `consent` solo cambia con `set_consent`.
+//!   y se detiene con la oposición. El aviso nunca se registra como consentimiento: la tabla `consent`
+//!   solo cambia con `set_consent`.
 use std::{
     path::{Path, PathBuf},
     sync::{atomic::{AtomicBool, AtomicU8, Ordering}, Arc},
@@ -30,23 +40,30 @@ const LIVE_DAYS: i64 = 82;
 const MAX_VALUE: i64 = 1_000_000_000;
 const MAX_SAMPLES: i64 = 100_000;
 const VERSION: &str = env!("CARGO_PKG_VERSION");
-/// Revisión del aviso informativo. Se incrementa solo ante un cambio material del tratamiento que
-/// exija informar de nuevo: entonces el aviso reaparece una vez y la recopilación automática se
-/// detiene hasta cerrarlo. Cambiar de idioma, tema, cuenta, proyecto o versión no la modifica.
-pub(crate) const NOTICE_REVISION: i64 = 1;
-/// Vida máxima del identificador del régimen automático (AEPD, medición de audiencia: hasta 13 meses
-/// sin prórroga automática). Se rota sin contarlo como instalación nueva.
-const ID_LIFETIME_DAYS: i64 = 390;
-/// Las 13 métricas que se originan en el cliente. Las otras dos del catálogo (instalaciones activas,
-/// derivada en el servidor del identificador, y descargas de GitHub, API pública) no salen del equipo.
-const METRICS: [&str; 13] = ["opens", "new_installations", "messages", "session_seconds", "startup_ms",
-    "unexpected_closes", "models", "features", "language", "errors", "failed_operations", "ram_mib", "cpu_percent"];
+/// Versión del contrato de lote. La v1 (con identificador de instalación y horas) ya no se genera.
+const SCHEMA: u8 = 2;
+/// Esquema de la base local (`PRAGMA user_version`). La 2 elimina cualquier rastro del formato v1.
+const STORE_SCHEMA: i64 = 2;
+/// Un lote pendiente se reintenta como máximo durante estos días y después se descarta sin enviarse.
+/// El servidor recuerda los UUID de lote 10 días, así que un reintento tardío nunca se cuenta dos veces.
+const PENDING_DAYS: i64 = 8;
+/// Solo se envían días cerrados: el día UTC en curso se queda en el equipo hasta que termina.
+/// En las pruebas se envía también el día actual para no depender de la hora.
+const SEND_LAG_DAYS: i64 = if cfg!(test) { 0 } else { 1 };
+/// Revisión del aviso informativo. Se incrementa solo ante un cambio material del tratamiento: el aviso
+/// reaparece una vez y la recopilación automática se detiene hasta mostrarlo. La 2 corresponde a la
+/// arquitectura sin identificadores.
+pub(crate) const NOTICE_REVISION: i64 = 2;
+/// Las 14 métricas que se originan en el cliente. La 15.ª del catálogo (descargas de GitHub) es externa.
+const METRICS: [&str; 14] = ["opens", "new_installations", "active_installations", "messages", "session_seconds",
+    "startup_ms", "unexpected_closes", "models", "features", "language", "errors", "failed_operations", "ram_mib",
+    "cpu_percent"];
 /// Únicas métricas que pueden pasar al régimen automático: encajan en la lista de mediciones de audiencia
 /// estrictamente necesarias de la AEPD (audiencia, tiempo de carga, tiempo dedicado, acciones). El resto
-/// (idioma, RAM, CPU, cierres inesperados, errores y operaciones fallidas) sigue sujeto a consentimiento
-/// aunque la build pida otra cosa.
-pub(crate) const AUTOMATIC_ELIGIBLE: [&str; 7] = ["opens", "new_installations", "messages", "session_seconds",
-    "startup_ms", "models", "features"];
+/// (idioma, RAM, CPU, cierres inesperados, errores y operaciones fallidas) sigue siendo opcional aunque la
+/// build pida otra cosa.
+pub(crate) const AUTOMATIC_ELIGIBLE: [&str; 8] = ["opens", "new_installations", "active_installations", "messages",
+    "session_seconds", "startup_ms", "models", "features"];
 
 /// Conjunto de métricas del cliente (bit i = `METRICS[i]`).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -59,7 +76,12 @@ impl Metrics {
     fn union(self, other: Self) -> Self { Self(self.0 | other.0) }
     fn without(self, other: Self) -> Self { Self(self.0 & !other.0) }
     fn names(self) -> Vec<&'static str> { METRICS.iter().copied().filter(|m| self.contains(m)).collect() }
-    /// Falla cerrado: un nombre desconocido o no elegible anula toda la lista (régimen de consentimiento).
+    /// Lista SQL de nombres (constantes cerradas, nunca datos externos).
+    fn sql(self) -> String {
+        let names = self.names();
+        if names.is_empty() { "''".into() } else { names.iter().map(|m| format!("'{m}'")).collect::<Vec<_>>().join(",") }
+    }
+    /// Falla cerrado: un nombre desconocido o no elegible anula toda la lista (todo opcional).
     fn parse_automatic(raw: Option<&str>) -> Self {
         let Some(raw) = raw.map(str::trim).filter(|r| !r.is_empty()) else { return Self(0) };
         let mut set = 0;
@@ -68,6 +90,17 @@ impl Metrics {
             set |= Self::bit(name).unwrap_or(0);
         }
         Self(set)
+    }
+}
+
+/// Categoría técnica de un lote. Cada lote contiene solo métricas de una categoría.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum Scope { Automatic, Optional }
+impl Scope {
+    fn key(self) -> &'static str { match self { Self::Automatic => "automatic", Self::Optional => "optional" } }
+    fn metrics(self, automatic: Metrics) -> Metrics {
+        match self { Self::Automatic => automatic, Self::Optional => Metrics::ALL.without(automatic) }
     }
 }
 
@@ -106,16 +139,18 @@ pub enum Event {
     CpuPercent { component: Component, value: u32 },
 }
 impl Event {
-    fn metric(self) -> Option<(&'static str, &'static str, i64, i64)> {
+    /// (métrica, categoría, valor). En las métricas con histograma el valor es la muestra que se
+    /// clasifica en su intervalo; nunca se envía.
+    fn metric(self) -> Option<(&'static str, &'static str, i64)> {
         Some(match self {
-            Self::Model { model } => ("models", model.key(), 1, 0),
-            Self::Message {} => ("messages", "total", 1, 0),
-            Self::Language { locale } => ("language", locale.key(), 1, 0),
-            Self::Feature { feature } => ("features", feature.key(), 1, 0),
-            Self::Error { error } => ("errors", error.key(), 1, 0),
-            Self::FailedOperation { operation } => ("failed_operations", operation.key(), 1, 0),
-            Self::RamMib { component, value } if value <= 1_048_576 => ("ram_mib", component.key(), value.into(), 1),
-            Self::CpuPercent { component, value } if value <= 100 => ("cpu_percent", component.key(), value.into(), 1),
+            Self::Model { model } => ("models", model.key(), 1),
+            Self::Message {} => ("messages", "total", 1),
+            Self::Language { locale } => ("language", locale.key(), 1),
+            Self::Feature { feature } => ("features", feature.key(), 1),
+            Self::Error { error } => ("errors", error.key(), 1),
+            Self::FailedOperation { operation } => ("failed_operations", operation.key(), 1),
+            Self::RamMib { component, value } if value <= 1_048_576 => ("ram_mib", component.key(), value.into()),
+            Self::CpuPercent { component, value } if value <= 100 => ("cpu_percent", component.key(), value.into()),
             _ => return None,
         })
     }
@@ -129,7 +164,7 @@ pub enum Consent { Pending = 0, Disabled = 1, Enabled = 2, Unavailable = 3 }
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Service { Unconfigured, Configured, Unreachable }
-/// Régimen de la build: todo con consentimiento, todo automático o mixto.
+/// Régimen de la build: todo opcional, todo automático o mixto.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Mode { Consent, Automatic, Hybrid }
@@ -150,7 +185,7 @@ impl Snapshot {
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TelemetryStatus {
-    /// Decisión del régimen de consentimiento (no cambia con el aviso informativo).
+    /// Decisión sobre las estadísticas opcionales (no cambia con el aviso informativo).
     decision: Consent,
     available: bool,
     service: Service,
@@ -167,25 +202,26 @@ impl Consent {
             2 => Self::Enabled, _ => Self::Unavailable }
     }
 }
+/// Fila del lote: un agregado diario. Contadores con `value`; medidas solo con `counts` (histograma).
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 struct WireEvent {
     day: String,
-    hour: u8,
     metric: String,
     key: String,
-    value: i64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    samples: Option<i64>,
+    value: Option<i64>,
     #[serde(default, rename = "counts", skip_serializing_if = "Option::is_none")]
     histogram: Option<[i64;9]>,
 }
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct Batch {
+    schema: u8,
+    /// UUID v4 aleatorio de este lote: solo deduplica sus reintentos. No identifica instalaciones.
     batch_id: String,
-    installation_id: String,
     version: String,
+    scope: Scope,
     events: Vec<WireEvent>,
 }
 fn is_uuid(value: &str) -> bool {
@@ -195,10 +231,6 @@ fn is_uuid(value: &str) -> bool {
 fn utc_day(offset: i64) -> String {
     let days = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_secs() / 86400;
     civil_day(days as i64 + offset)
-}
-fn utc_stamp() -> (String,u8) {
-    let seconds = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_secs();
-    (civil_day((seconds/86400) as i64), ((seconds/3600)%24) as u8)
 }
 // Conversión del día UTC desde la época Unix, sin zona horaria ni dependencia adicional.
 fn civil_day(days: i64) -> String {
@@ -221,6 +253,7 @@ fn valid_day(day: &str) -> bool {
 fn allowed(metric: &str, key: &str) -> bool {
     match metric {
         "opens" | "new_installations" | "messages" | "session_seconds" | "startup_ms" => key == "total",
+        "active_installations" => matches!(key, "day" | "month"),
         "unexpected_closes" => key == "unclean",
         "models" => Model::accepts(key),
         "features" => Feature::accepts(key),
@@ -231,11 +264,10 @@ fn allowed(metric: &str, key: &str) -> bool {
         _ => false,
     }
 }
-fn gauge(metric: &str) -> bool {
-    matches!(metric, "session_seconds" | "startup_ms" | "ram_mib" | "cpu_percent")
-}
+/// Intervalos cerrados de las medidas. Ninguna medida se envía como valor exacto ni como suma.
 fn histogram_edges(metric: &str) -> Option<&'static [i64;8]> {
     match metric {
+        "session_seconds" => Some(&[60,300,900,1800,3600,7200,14400,28800]),
         "startup_ms" => Some(&[250,500,1000,2000,4000,8000,16000,32000]),
         "ram_mib" => Some(&[32,64,128,256,512,1024,2048,4096]),
         "cpu_percent" => Some(&[1,5,10,20,35,50,75,90]),
@@ -243,379 +275,337 @@ fn histogram_edges(metric: &str) -> Option<&'static [i64;8]> {
     }
 }
 fn valid_event(event: &WireEvent) -> bool {
-    let (today,current_hour) = utc_stamp();
-    if !valid_day(&event.day) || event.hour > 23 || (event.day == today && event.hour > current_hour)
-        || !allowed(&event.metric, &event.key) || !(0..=MAX_VALUE).contains(&event.value) {
-        return false;
-    }
-    match event.samples {
-        Some(samples) if gauge(&event.metric) && (1..=MAX_SAMPLES).contains(&samples) => {
-            let per_sample = match event.metric.as_str() {
-                "cpu_percent" => 100,
-                "ram_mib" => 1_048_576,
-                "startup_ms" => 600_000,
-                _ => 7_776_000,
-            };
-            if event.value > samples * per_sample { return false; }
-            match (histogram_edges(&event.metric), event.histogram) {
-                (None,None) => true,
-                (Some(edges),Some(counts)) => {
-                    if counts.iter().any(|&n| !(0..=samples).contains(&n)) || counts.iter().sum::<i64>() != samples {
-                        return false;
-                    }
-                    let min: i64 = counts.iter().enumerate().map(|(i,n)| n * if i==0 {0} else {edges[i-1]+1}).sum();
-                    let max: i64 = counts.iter().enumerate().map(|(i,n)| n * if i==8 {per_sample} else {edges[i]}).sum();
-                    (min..=max).contains(&event.value)
-                }
-                _ => false,
-            }
-        }
-        None if !gauge(&event.metric) => event.value > 0 && event.histogram.is_none(),
+    if !valid_day(&event.day) || !allowed(&event.metric, &event.key) { return false; }
+    match (histogram_edges(&event.metric), event.value, event.histogram) {
+        (None, Some(value), None) => (1..=MAX_VALUE).contains(&value),
+        (Some(_), None, Some(counts)) => counts.iter().all(|&n| (0..=MAX_SAMPLES).contains(&n))
+            && (1..=MAX_SAMPLES).contains(&counts.iter().sum::<i64>()),
         _ => false,
     }
 }
 impl Batch {
-    fn valid(&self, installation_id: &str) -> bool {
-        self.version == VERSION && is_uuid(&self.batch_id) && is_uuid(&self.installation_id)
-            && self.installation_id == installation_id && !self.events.is_empty()
+    fn valid(&self) -> bool {
+        self.schema == SCHEMA && self.version == VERSION && is_uuid(&self.batch_id) && !self.events.is_empty()
             && self.events.len() <= MAX_BATCH && self.events.iter().all(valid_event)
+            && (self.scope == Scope::Optional || self.events.iter().all(|e| AUTOMATIC_ELIGIBLE.contains(&e.metric.as_str())))
             && self.events.iter().enumerate().all(|(index,event)| !self.events[..index].iter()
-                .any(|other| (event.day.as_str(),event.hour,event.metric.as_str(),event.key.as_str())
-                    == (other.day.as_str(),other.hour,other.metric.as_str(),other.key.as_str())))
+                .any(|other| (event.day.as_str(),event.metric.as_str(),event.key.as_str())
+                    == (other.day.as_str(),other.metric.as_str(),other.key.as_str())))
     }
 }
 
-/// Base local y métricas que la build declara automáticas (vacío = solo consentimiento).
+/// Base local y métricas que la build declara automáticas (vacío = todo opcional).
 struct Store(Connection, Metrics);
 impl Store {
+    #[cfg(test)]
     fn open(path: &Path) -> Result<Self> { Self::open_with(path, Metrics::default()) }
     fn open_with(path: &Path, automatic: Metrics) -> Result<Self> {
         let db = Connection::open(path)?;
         db.execute_batch("PRAGMA page_size=4096; PRAGMA secure_delete=ON; PRAGMA journal_mode=DELETE; PRAGMA synchronous=FULL;
+            -- Decisión sobre las estadísticas opcionales. `installation_id` y `session_*` son columnas
+            -- heredadas del formato v1: siempre NULL/0 desde el esquema 2.
             CREATE TABLE IF NOT EXISTS consent (singleton INTEGER PRIMARY KEY CHECK(singleton=1),
               enabled INTEGER NOT NULL, installation_id TEXT, session_day TEXT, session_hour INTEGER,
               session_seconds INTEGER NOT NULL DEFAULT 0);
-            CREATE TABLE IF NOT EXISTS events (day TEXT NOT NULL, hour INTEGER NOT NULL CHECK(hour BETWEEN 0 AND 23),
-              metric TEXT NOT NULL, key TEXT NOT NULL, value INTEGER NOT NULL, samples INTEGER NOT NULL,
-              h0 INTEGER NOT NULL,h1 INTEGER NOT NULL,h2 INTEGER NOT NULL,h3 INTEGER NOT NULL,h4 INTEGER NOT NULL,
-              h5 INTEGER NOT NULL,h6 INTEGER NOT NULL,h7 INTEGER NOT NULL,h8 INTEGER NOT NULL,
-              PRIMARY KEY(day,hour,metric,key));
-            CREATE TABLE IF NOT EXISTS pending (singleton INTEGER PRIMARY KEY CHECK(singleton=1), body TEXT NOT NULL);
-            -- Régimen automático: revisión del aviso mostrado (información, no consentimiento),
-            -- oposición e identificador propio con su fecha de creación para rotarlo.
+            -- Régimen automático: revisión del aviso mostrado (información, no consentimiento) y oposición.
             CREATE TABLE IF NOT EXISTS automatic (singleton INTEGER PRIMARY KEY CHECK(singleton=1),
               notice_revision INTEGER NOT NULL, objected INTEGER NOT NULL CHECK(objected IN (0,1)),
               installation_id TEXT, id_day TEXT);
-            -- Sesión en curso, común a ambos regímenes (antes en `consent`).
+            -- Sesión en curso: solo el día UTC de inicio y los segundos transcurridos (sin hora).
             CREATE TABLE IF NOT EXISTS session (singleton INTEGER PRIMARY KEY CHECK(singleton=1),
               day TEXT NOT NULL, hour INTEGER NOT NULL, seconds INTEGER NOT NULL DEFAULT 0);")?;
+        let schema: i64 = db.query_row("PRAGMA user_version", [], |r| r.get(0))?;
+        if schema < STORE_SCHEMA {
+            // Formato v1: la cola y el lote pendiente llevaban el identificador de instalación y horas.
+            // Se eliminan sin enviarse. Un rechazo previo se conserva; una aceptación previa no se reutiliza
+            // porque las condiciones cambian materialmente: se vuelve a preguntar una vez.
+            db.execute_batch("BEGIN;
+                DROP TABLE IF EXISTS events; DROP TABLE IF EXISTS pending;
+                DELETE FROM consent WHERE enabled<>0;
+                UPDATE consent SET installation_id=NULL, session_day=NULL, session_hour=NULL, session_seconds=0;
+                UPDATE automatic SET installation_id=NULL, id_day=NULL;
+                COMMIT;")?;
+        }
+        db.execute_batch("
+            -- Agregados diarios pendientes de enviar. Medidas: solo histograma (h0..h8); `value` vale 0.
+            CREATE TABLE IF NOT EXISTS aggregates (day TEXT NOT NULL, metric TEXT NOT NULL, key TEXT NOT NULL,
+              value INTEGER NOT NULL DEFAULT 0,
+              h0 INTEGER NOT NULL DEFAULT 0,h1 INTEGER NOT NULL DEFAULT 0,h2 INTEGER NOT NULL DEFAULT 0,
+              h3 INTEGER NOT NULL DEFAULT 0,h4 INTEGER NOT NULL DEFAULT 0,h5 INTEGER NOT NULL DEFAULT 0,
+              h6 INTEGER NOT NULL DEFAULT 0,h7 INTEGER NOT NULL DEFAULT 0,h8 INTEGER NOT NULL DEFAULT 0,
+              PRIMARY KEY(day,metric,key));
+            -- Un lote inmutable pendiente por categoría, con su día de creación para caducarlo.
+            CREATE TABLE IF NOT EXISTS outbox (scope TEXT PRIMARY KEY CHECK(scope IN ('automatic','optional')),
+              body TEXT NOT NULL, created_day TEXT NOT NULL);
+            -- Memoria local de lo ya aportado: último día y mes contados como activos y si ya se contó la
+            -- instalación nueva. Nunca sale del equipo.
+            CREATE TABLE IF NOT EXISTS activity (singleton INTEGER PRIMARY KEY CHECK(singleton=1),
+              last_day TEXT, last_month TEXT, installed INTEGER NOT NULL DEFAULT 0 CHECK(installed IN (0,1)));")?;
+        db.execute_batch(&format!("PRAGMA user_version={STORE_SCHEMA}"))?;
         let pages:i64=db.query_row("PRAGMA max_page_count=8192",[],|r|r.get(0))?;
         let page_size:i64=db.query_row("PRAGMA page_size",[],|r|r.get(0))?;
         ensure!(pages.saturating_mul(page_size)<=32*1024*1024,"cola fuera del límite");
         Ok(Self(db, automatic))
     }
-    fn consent_id(db: &Connection) -> Result<Option<String>> {
-        Ok(db.query_row("SELECT installation_id FROM consent WHERE singleton=1 AND enabled=1", [], |r| r.get(0))
-            .optional()?.flatten())
-    }
-    /// (revisión del aviso, oposición, identificador, día de creación).
-    fn automatic_row(db: &Connection) -> Result<Option<(i64, bool, Option<String>, Option<String>)>> {
-        Ok(db.query_row("SELECT notice_revision,objected,installation_id,id_day FROM automatic WHERE singleton=1", [],
-            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))).optional()?)
+    /// (revisión del aviso, oposición).
+    fn automatic_row(db: &Connection) -> Result<Option<(i64, bool)>> {
+        Ok(db.query_row("SELECT notice_revision,objected FROM automatic WHERE singleton=1", [],
+            |r| Ok((r.get(0)?, r.get(1)?))).optional()?)
     }
     fn automatic_active(&self) -> Result<bool> {
         Ok(!self.1.is_empty() && Self::automatic_row(&self.0)?
-            .is_some_and(|(revision, objected, ..)| revision >= NOTICE_REVISION && !objected))
+            .is_some_and(|(revision, objected)| revision >= NOTICE_REVISION && !objected))
     }
-    /// Métricas que se pueden registrar ahora: todas con consentimiento; con el régimen automático
+    fn optional_metrics(&self) -> Metrics { Scope::Optional.metrics(self.1) }
+    /// Métricas que se pueden registrar ahora: las opcionales con consentimiento; con el régimen automático
     /// activo, además, las declaradas automáticas.
     fn active(&self) -> Result<Metrics> {
-        let consent = if self.status()? == Consent::Enabled { Metrics::ALL } else { Metrics::default() };
-        Ok(if self.automatic_active()? { consent.union(self.1) } else { consent })
-    }
-    /// Un único identificador por perfil: el del consentimiento si existe; si no, el del régimen automático.
-    fn installation_id(&self) -> Result<Option<String>> {
-        if let Some(id) = Self::consent_id(&self.0)? { return Ok(Some(id)); }
-        if !self.automatic_active()? { return Ok(None); }
-        Ok(Self::automatic_row(&self.0)?.and_then(|row| row.2).filter(|id| is_uuid(id)))
+        let optional = if self.status()? == Consent::Enabled { self.optional_metrics() } else { Metrics::default() };
+        Ok(if self.automatic_active()? { optional.union(self.1) } else { optional })
     }
     fn notice_state(&self) -> Result<(Notice, Automatic)> {
         if self.1.is_empty() { return Ok((Notice::NotApplicable, Automatic::Inactive)); }
         Ok(match Self::automatic_row(&self.0)? {
             None => (Notice::Pending, Automatic::Inactive),
-            Some((revision, true, ..)) => (if revision >= NOTICE_REVISION { Notice::Shown } else { Notice::NotApplicable }, Automatic::Objected),
-            Some((revision, false, ..)) if revision >= NOTICE_REVISION => (Notice::Shown, Automatic::Active),
+            Some((revision, true)) => (if revision >= NOTICE_REVISION { Notice::Shown } else { Notice::NotApplicable }, Automatic::Objected),
+            Some((revision, false)) if revision >= NOTICE_REVISION => (Notice::Shown, Automatic::Active),
             Some(_) => (Notice::Pending, Automatic::Inactive),
         })
     }
-    /// Registra que el aviso vigente se ha mostrado y cerrado con «Continuar». No es consentimiento:
-    /// no toca la tabla `consent`. Conserva una oposición previa.
-    fn acknowledge_notice(&mut self, available: bool) -> Result<()> {
-        let automatic = self.1;
-        let tx = self.0.transaction()?;
-        let row = Self::automatic_row(&tx)?;
-        let objected = row.as_ref().is_some_and(|r| r.1);
-        let (mut id, mut id_day) = row.map(|r| (r.2, r.3)).unwrap_or_default();
-        let mut fresh = false;
-        if !objected && available && !automatic.is_empty() && id.is_none() {
-            let consent = Self::consent_id(&tx)?;
-            fresh = consent.is_none();
-            id = Some(consent.unwrap_or_else(|| Uuid::new_v4().to_string()));
-            id_day = Some(utc_day(0));
-        }
-        tx.execute("INSERT INTO automatic(singleton,notice_revision,objected,installation_id,id_day) VALUES(1,?1,?2,?3,?4)
-            ON CONFLICT(singleton) DO UPDATE SET notice_revision=excluded.notice_revision,
-            installation_id=excluded.installation_id,id_day=excluded.id_day",
-            params![NOTICE_REVISION, objected, id, id_day])?;
-        if fresh {
-            let (day, hour) = utc_stamp();
-            Self::add_gated(&tx, automatic, &day, hour, "new_installations", "total", 1, 0)?;
-        }
-        tx.commit()?;
+    /// Registra que el aviso vigente se ha mostrado. No es consentimiento: no toca la tabla `consent`.
+    /// Conserva una oposición previa.
+    fn acknowledge_notice(&mut self) -> Result<()> {
+        self.0.execute("INSERT INTO automatic(singleton,notice_revision,objected) VALUES(1,?1,0)
+            ON CONFLICT(singleton) DO UPDATE SET notice_revision=excluded.notice_revision", [NOTICE_REVISION])?;
         Ok(())
     }
-    /// Oposición (RGPD art. 21) al régimen automático, o su retirada. Oponerse borra la cola y el
-    /// identificador automático salvo lo que siga amparado por un consentimiento vigente.
-    fn set_objection(&mut self, objected: bool, available: bool) -> Result<()> {
+    /// Borra los datos locales de una categoría (agregados y lote pendiente) y la sesión si ya no queda
+    /// ningún régimen que la ampare.
+    fn clear_scope(tx: &Connection, scope: Scope, metrics: Metrics, keep_session: bool) -> Result<()> {
+        tx.execute(&format!("DELETE FROM aggregates WHERE metric IN ({})", metrics.sql()), [])?;
+        tx.execute("DELETE FROM outbox WHERE scope=?1", [scope.key()])?;
+        if !keep_session { tx.execute("DELETE FROM session", [])?; }
+        Ok(())
+    }
+    /// Oposición (RGPD art. 21) al régimen automático, o su retirada. Oponerse borra los agregados y el
+    /// lote pendiente automáticos.
+    fn set_objection(&mut self, objected: bool) -> Result<()> {
         let automatic = self.1;
         let consent = self.status()? == Consent::Enabled;
         let tx = self.0.transaction()?;
-        let row = Self::automatic_row(&tx)?;
-        let revision = row.as_ref().map_or(0, |r| r.0);
-        let (mut id, mut id_day) = (None, None);
-        let mut fresh = false;
-        if objected {
-            if !consent {
-                tx.execute("DELETE FROM events", [])?;
-                tx.execute("DELETE FROM pending", [])?;
-                tx.execute("DELETE FROM session", [])?;
-            }
-        } else if available && !automatic.is_empty() && revision >= NOTICE_REVISION {
-            let previous = Self::consent_id(&tx)?;
-            fresh = previous.is_none();
-            id = Some(previous.unwrap_or_else(|| Uuid::new_v4().to_string()));
-            id_day = Some(utc_day(0));
-        }
-        tx.execute("INSERT INTO automatic(singleton,notice_revision,objected,installation_id,id_day) VALUES(1,?1,?2,?3,?4)
-            ON CONFLICT(singleton) DO UPDATE SET objected=excluded.objected,
-            installation_id=excluded.installation_id,id_day=excluded.id_day",
-            params![revision, objected, id, id_day])?;
-        if fresh {
-            let (day, hour) = utc_stamp();
-            Self::add_gated(&tx, automatic, &day, hour, "new_installations", "total", 1, 0)?;
-        }
+        let revision = Self::automatic_row(&tx)?.map_or(0, |r| r.0);
+        if objected { Self::clear_scope(&tx, Scope::Automatic, automatic, consent)?; }
+        tx.execute("INSERT INTO automatic(singleton,notice_revision,objected) VALUES(1,?1,?2)
+            ON CONFLICT(singleton) DO UPDATE SET objected=excluded.objected", params![revision, objected])?;
         tx.commit()?;
-        Ok(())
-    }
-    /// Rota el identificador automático al cumplir su vida máxima (o si el reloj lo sitúa en el futuro).
-    /// No se rota con un lote pendiente, para no invalidar su reenvío, ni si lo comparte un consentimiento.
-    fn rotate_expired_id(&self) -> Result<()> {
-        let Some((_, false, Some(id), day)) = Self::automatic_row(&self.0)? else { return Ok(()) };
-        let today = utc_day(0);
-        let expired = day.as_deref().is_none_or(|d| d < utc_day(-ID_LIFETIME_DAYS).as_str() || d > today.as_str());
-        let pending: bool = self.0.query_row("SELECT EXISTS(SELECT 1 FROM pending)", [], |r| r.get(0))?;
-        if expired && !pending && Self::consent_id(&self.0)?.as_deref() != Some(id.as_str()) {
-            self.0.execute("UPDATE automatic SET installation_id=?1,id_day=?2 WHERE singleton=1",
-                params![Uuid::new_v4().to_string(), today])?;
-        }
         Ok(())
     }
     /// Registra solo si la métrica está activa en el régimen aplicable; en otro caso no deja rastro.
-    #[allow(clippy::too_many_arguments)]
-    fn add_gated(db: &Connection, active: Metrics, day: &str, hour: u8, metric: &str, key: &str, value: i64, samples: i64) -> Result<()> {
-        if active.contains(metric) { Self::add_at(db, day, hour, metric, key, value, samples) } else { Ok(()) }
+    fn add_gated(db: &Connection, active: Metrics, day: &str, metric: &str, key: &str, value: i64) -> Result<()> {
+        if active.contains(metric) { Self::add_at(db, day, metric, key, value) } else { Ok(()) }
     }
     fn status(&self) -> Result<Consent> {
-        let row: Option<(bool, Option<String>)> = self.0.query_row(
-            "SELECT enabled,installation_id FROM consent WHERE singleton=1", [],
-            |r| Ok((r.get(0)?, r.get(1)?))).optional()?;
-        match row {
-            None => Ok(Consent::Pending),
-            Some((false, None)) => Ok(Consent::Disabled),
-            Some((true, None)) => Ok(Consent::Enabled),
-            Some((true, Some(id))) if is_uuid(&id) => Ok(Consent::Enabled),
-            _ => anyhow::bail!("consentimiento inválido"),
-        }
+        let row: Option<bool> = self.0.query_row("SELECT enabled FROM consent WHERE singleton=1", [], |r| r.get(0)).optional()?;
+        Ok(match row { None => Consent::Pending, Some(false) => Consent::Disabled, Some(true) => Consent::Enabled })
     }
-    fn set_consent(&mut self, enabled: bool, available: bool) -> Result<()> {
-        if enabled && self.status()? == Consent::Enabled {
-            let id: Option<String> = self.0.query_row(
-                "SELECT installation_id FROM consent WHERE singleton=1", [], |r| r.get(0))?;
-            if id.is_some() == available { return Ok(()); }
-        }
-        // Con el régimen automático activo se conserva su sesión y se reutiliza su identificador, para
-        // no contar dos veces la misma instalación. Sin él, el comportamiento es el de siempre.
+    /// Decisión sobre las estadísticas opcionales. Retirarla borra sus agregados y su lote pendiente; las
+    /// automáticas, si siguen activas, no se tocan.
+    fn set_consent(&mut self, enabled: bool) -> Result<()> {
+        // Retirar se repite siempre: completa una retirada anterior que no llegó a guardarse.
+        if enabled && self.status()? == Consent::Enabled { return Ok(()); }
         let automatic = self.automatic_active()?;
-        let shared = if automatic { Self::automatic_row(&self.0)?.and_then(|r| r.2) } else { None };
-        let kept = self.1.names().iter().map(|m| format!("'{m}'")).collect::<Vec<_>>().join(",");
+        let optional = self.optional_metrics();
         let tx = self.0.transaction()?;
-        if !automatic {
-            tx.execute("DELETE FROM events", [])?;
-            tx.execute("DELETE FROM pending", [])?;
-            tx.execute("DELETE FROM session", [])?;
-        } else if !enabled {
-            // Se borra lo que solo amparaba el consentimiento; el lote pendiente puede mezclar ambos.
-            tx.execute(&format!("DELETE FROM events WHERE metric NOT IN ({kept})"), [])?;
-            tx.execute("DELETE FROM pending", [])?;
-        }
+        if !enabled { Self::clear_scope(&tx, Scope::Optional, optional, automatic)?; }
         tx.execute("DELETE FROM consent", [])?;
-        let fresh = shared.is_none();
-        let id = (enabled && available).then(|| shared.unwrap_or_else(|| Uuid::new_v4().to_string()));
-        tx.execute("INSERT INTO consent(singleton,enabled,installation_id) VALUES(1,?1,?2)", params![enabled,id])?;
-        if enabled && available && fresh {
-            let (day,hour) = utc_stamp();
-            Self::add_at(&tx,&day,hour,"new_installations","total",1,0)?;
-        }
+        tx.execute("INSERT INTO consent(singleton,enabled) VALUES(1,?1)", params![enabled])?;
         tx.commit()?;
         Ok(())
     }
-    #[cfg(test)]
-    fn add(db: &Connection, day: &str, metric: &str, key: &str, value: i64, samples: i64) -> Result<()> {
-        Self::add_at(db,day,utc_stamp().1,metric,key,value,samples)
-    }
-    fn add_at(db: &Connection, day: &str, hour: u8, metric: &str, key: &str, value: i64, samples: i64) -> Result<()> {
+    fn add_at(db: &Connection, day: &str, metric: &str, key: &str, value: i64) -> Result<()> {
         let histogram = histogram_edges(metric).map(|edges| {
             let mut bins = [0;9];
             bins[edges.iter().position(|&edge| value <= edge).unwrap_or(8)] = 1;
             bins
         });
-        let event = WireEvent { day: day.into(), hour, metric: metric.into(), key: key.into(), value,
-            samples: (samples > 0).then_some(samples), histogram };
+        let event = WireEvent { day: day.into(), metric: metric.into(), key: key.into(),
+            value: histogram.is_none().then_some(value), histogram };
         ensure!(valid_event(&event), "métrica fuera de contrato");
-        let h = histogram.unwrap_or([0;9]);
-        // La clave compuesta limita cardinalidad a 82 días por hora/categoría. Si se llega
-        // al límite de un acumulador se descarta la nueva muestra, no se altera la media.
-        db.execute("INSERT INTO events(day,hour,metric,key,value,samples,h0,h1,h2,h3,h4,h5,h6,h7,h8)
-            VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15)
-            ON CONFLICT(day,hour,metric,key) DO UPDATE SET value=value+excluded.value,samples=samples+excluded.samples,
+        let (value, h) = (if histogram.is_some() { 0 } else { value }, histogram.unwrap_or([0;9]));
+        // La clave compuesta limita la cardinalidad a 82 días por categoría. Si se llega al límite de un
+        // acumulador se descarta la nueva observación.
+        db.execute("INSERT INTO aggregates(day,metric,key,value,h0,h1,h2,h3,h4,h5,h6,h7,h8)
+            VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13)
+            ON CONFLICT(day,metric,key) DO UPDATE SET value=value+excluded.value,
             h0=h0+excluded.h0,h1=h1+excluded.h1,h2=h2+excluded.h2,h3=h3+excluded.h3,h4=h4+excluded.h4,
             h5=h5+excluded.h5,h6=h6+excluded.h6,h7=h7+excluded.h7,h8=h8+excluded.h8
-            WHERE value+excluded.value<=?16 AND samples+excluded.samples<=?17",
-            params![day,hour,metric,key,value,samples,h[0],h[1],h[2],h[3],h[4],h[5],h[6],h[7],h[8],MAX_VALUE,MAX_SAMPLES])?;
+            WHERE value+excluded.value<=?14 AND h0+h1+h2+h3+h4+h5+h6+h7+h8+1<=?15",
+            params![day,metric,key,value,h[0],h[1],h[2],h[3],h[4],h[5],h[6],h[7],h[8],MAX_VALUE,MAX_SAMPLES])?;
         Ok(())
     }
-    fn prune_events(db: &Connection) -> Result<()> {
+    /// Contribución limitada por periodo: como máximo 1 instalación activa por día UTC y 1 por mes natural,
+    /// y 1 instalación nueva por perfil. Solo se recuerda localmente lo ya aportado.
+    fn mark_active(db: &Connection, active: Metrics, today: &str) -> Result<()> {
+        let row: Option<(Option<String>, Option<String>, bool)> = db.query_row(
+            "SELECT last_day,last_month,installed FROM activity WHERE singleton=1", [],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?))).optional()?;
+        let (mut last_day, mut last_month, mut installed) = row.unwrap_or_default();
+        let month = &today[..7];
+        let before = (last_day.clone(), last_month.clone(), installed);
+        if active.contains("active_installations") {
+            if last_day.as_deref() != Some(today) {
+                Self::add_at(db, today, "active_installations", "day", 1)?;
+                last_day = Some(today.into());
+            }
+            if last_month.as_deref() != Some(month) {
+                Self::add_at(db, today, "active_installations", "month", 1)?;
+                last_month = Some(month.into());
+            }
+        }
+        if active.contains("new_installations") && !installed {
+            Self::add_at(db, today, "new_installations", "total", 1)?;
+            installed = true;
+        }
+        if before != (last_day.clone(), last_month.clone(), installed) {
+            db.execute("INSERT INTO activity(singleton,last_day,last_month,installed) VALUES(1,?1,?2,?3)
+                ON CONFLICT(singleton) DO UPDATE SET last_day=excluded.last_day,last_month=excluded.last_month,
+                installed=excluded.installed", params![last_day, last_month, installed])?;
+        }
+        Ok(())
+    }
+    fn prune_aggregates(db: &Connection) -> Result<()> {
         // Incluso con cambios arbitrarios del reloj, la cola mantiene una cota absoluta.
-        let (today,hour) = utc_stamp();
-        db.execute("DELETE FROM events WHERE day<?1 OR day>?2 OR (day=?2 AND hour>?3)",
-            params![utc_day(1-LIVE_DAYS),today,hour])?;
+        db.execute("DELETE FROM aggregates WHERE day<?1 OR day>?2", params![utc_day(1-LIVE_DAYS),utc_day(0)])?;
         Ok(())
     }
     fn record_batch(&mut self, events: &[Event]) -> Result<()> {
         let active = self.active()?;
         let tx = self.0.transaction()?;
-        let (today,hour) = utc_stamp();
+        let today = utc_day(0);
         for event in events {
-            if let Some((metric,key,value,samples)) = event.metric() {
-                Self::add_gated(&tx,active,&today,hour,metric,key,value,samples)?;
+            if let Some((metric,key,value)) = event.metric() {
+                Self::add_gated(&tx,active,&today,metric,key,value)?;
             }
         }
-        Self::prune_events(&tx)?;
+        Self::prune_aggregates(&tx)?;
         tx.commit()?;
         Ok(())
     }
+    /// Descarta lotes caducados, inválidos o de una categoría que ya no está activa.
     fn prune(&self) -> Result<()> {
-        Self::prune_events(&self.0)?;
-        let id = self.installation_id()?;
-        let pending: Option<String> = self.0.query_row("SELECT body FROM pending WHERE singleton=1",
-            [], |r| r.get(0)).optional()?;
-        if let Some(body) = pending {
-            let valid = id.as_deref().is_some_and(|id| {
-                serde_json::from_str::<Batch>(&body).is_ok_and(|batch| batch.valid(id))
-            });
-            if !valid { self.0.execute("DELETE FROM pending", [])?; }
+        Self::prune_aggregates(&self.0)?;
+        let active = self.active()?;
+        let rows: Vec<(String, String, String)> = {
+            let mut stmt = self.0.prepare("SELECT scope,body,created_day FROM outbox")?;
+            let rows = stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?.collect::<rusqlite::Result<Vec<_>>>()?;
+            rows
+        };
+        for (scope, body, created) in rows {
+            let keep = serde_json::from_str::<Batch>(&body).is_ok_and(|b| b.valid() && b.scope.key() == scope
+                && b.events.iter().all(|e| active.contains(&e.metric)))
+                && created.as_str() >= utc_day(-PENDING_DAYS).as_str() && created.as_str() <= utc_day(0).as_str();
+            if !keep { self.0.execute("DELETE FROM outbox WHERE scope=?1", [scope])?; }
         }
         Ok(())
     }
     fn start_session(&mut self, locale: Language, startup_ms: Option<u32>) -> Result<()> {
         let active = self.active()?;
         ensure!(!active.is_empty(), "sin régimen activo");
-        let (today,hour) = utc_stamp();
+        let today = utc_day(0);
         let tx = self.0.transaction()?;
-        let prior: Option<(String, i64, i64)> = tx.query_row("SELECT day,hour,seconds FROM session WHERE singleton=1", [],
-            |r| Ok((r.get(0)?,r.get(1)?,r.get(2)?))).optional()?;
-        if let Some((day, prior_hour, seconds)) = prior.filter(|(d, ..)| valid_day(d)) {
-            Self::add_gated(&tx,active,&today,hour,"unexpected_closes","unclean",1,0)?;
-            if let Ok(prior_hour) = u8::try_from(prior_hour) {
-                if prior_hour <= 23 && (day != today || prior_hour <= hour) && (0..=7_776_000).contains(&seconds) {
-                    Self::add_gated(&tx,active,&day,prior_hour,"session_seconds","total",seconds,1)?;
-                }
+        let prior: Option<(String, i64)> = tx.query_row("SELECT day,seconds FROM session WHERE singleton=1", [],
+            |r| Ok((r.get(0)?,r.get(1)?))).optional()?;
+        if let Some((day, seconds)) = prior.filter(|(d, _)| valid_day(d)) {
+            Self::add_gated(&tx,active,&today,"unexpected_closes","unclean",1)?;
+            if (0..=7_776_000).contains(&seconds) {
+                Self::add_gated(&tx,active,&day,"session_seconds","total",seconds)?;
             }
         }
-        Self::add_gated(&tx,active,&today,hour,"opens","total",1,0)?;
-        Self::add_gated(&tx,active,&today,hour,"language",locale.key(),1,0)?;
+        Self::mark_active(&tx, active, &today)?;
+        Self::add_gated(&tx,active,&today,"opens","total",1)?;
+        Self::add_gated(&tx,active,&today,"language",locale.key(),1)?;
         if let Some(ms) = startup_ms.filter(|ms| *ms <= 600_000) {
-            Self::add_gated(&tx,active,&today,hour,"startup_ms","total",ms.into(),1)?;
+            Self::add_gated(&tx,active,&today,"startup_ms","total",ms.into())?;
         }
-        tx.execute("INSERT INTO session(singleton,day,hour,seconds) VALUES(1,?1,?2,0)
-            ON CONFLICT(singleton) DO UPDATE SET day=excluded.day,hour=excluded.hour,seconds=0", params![today,hour])?;
-        Self::prune_events(&tx)?;
+        tx.execute("INSERT INTO session(singleton,day,hour,seconds) VALUES(1,?1,0,0)
+            ON CONFLICT(singleton) DO UPDATE SET day=excluded.day,hour=0,seconds=0", params![today])?;
+        Self::prune_aggregates(&tx)?;
         tx.commit()?;
         Ok(())
     }
+    /// Punto de control periódico: segundos de la sesión y, si la sesión cruza la medianoche UTC, la
+    /// contribución de actividad del nuevo día.
     fn heartbeat(&self, seconds: i64) -> Result<()> {
         self.0.execute("UPDATE session SET seconds=?1 WHERE singleton=1", [seconds.clamp(0, 7_776_000)])?;
+        Self::mark_active(&self.0, self.active()?, &utc_day(0))?;
         Ok(())
     }
     fn close_session(&mut self, seconds: i64) -> Result<()> {
         let active = self.active()?;
         let tx = self.0.transaction()?;
-        let prior: Option<(String, i64)> = tx.query_row("SELECT day,hour FROM session WHERE singleton=1", [],
-            |r| Ok((r.get(0)?,r.get(1)?))).optional()?;
-        if let Some((day, Ok(hour))) = prior.filter(|(d, _)| valid_day(d)).map(|(d, h)| (d, u8::try_from(h))) {
-            let (today,current_hour) = utc_stamp();
-            if hour <= 23 && (day != today || hour <= current_hour) {
-                Self::add_gated(&tx,active,&day,hour,"session_seconds","total",seconds.clamp(0,7_776_000),1)?;
-            }
+        let prior: Option<String> = tx.query_row("SELECT day FROM session WHERE singleton=1", [], |r| r.get(0)).optional()?;
+        if let Some(day) = prior.filter(|d| valid_day(d)) {
+            Self::add_gated(&tx,active,&day,"session_seconds","total",seconds.clamp(0,7_776_000))?;
         }
         tx.execute("DELETE FROM session", [])?;
-        Self::prune_events(&tx)?;
+        Self::prune_aggregates(&tx)?;
         tx.commit()?;
         Ok(())
     }
-    fn batch(&mut self) -> Result<Option<Batch>> {
-        self.rotate_expired_id()?;
+    /// Siguiente lote que enviar: primero un lote pendiente (mismo UUID y mismo contenido en cada
+    /// reintento) y, si no hay, uno nuevo con los días ya cerrados de una categoría activa.
+    fn batch(&mut self) -> Result<Option<Batch>> { self.batch_until(&utc_day(-SEND_LAG_DAYS)) }
+    fn batch_until(&mut self, cutoff: &str) -> Result<Option<Batch>> {
         self.prune()?;
-        let Some(id) = self.installation_id()? else { return Ok(None) };
+        let active = self.active()?;
         let tx = self.0.transaction()?;
-        let pending: Option<String> = tx.query_row("SELECT body FROM pending WHERE singleton=1", [], |r| r.get(0)).optional()?;
-        if let Some(body) = pending {
-            if let Ok(batch) = serde_json::from_str::<Batch>(&body) {
-                if batch.valid(&id) { return Ok(Some(batch)); }
-            }
-            // Nunca se reescribe un batch ID: se descarta el lote caducado o inválido.
-            tx.execute("DELETE FROM pending", [])?;
+        for scope in [Scope::Automatic, Scope::Optional] {
+            let pending: Option<String> = tx.query_row("SELECT body FROM outbox WHERE scope=?1", [scope.key()], |r| r.get(0)).optional()?;
+            if let Some(batch) = pending.and_then(|b| serde_json::from_str::<Batch>(&b).ok()) { return Ok(Some(batch)); }
         }
-        let rows = {
-            let mut stmt = tx.prepare("SELECT day,hour,metric,key,value,samples,h0,h1,h2,h3,h4,h5,h6,h7,h8
-                FROM events ORDER BY day,hour,metric,key LIMIT ?1")?;
-            let rows = stmt.query_map([MAX_BATCH as i64], |r| {
-                let metric: String = r.get(2)?;
-                let samples: i64 = r.get(5)?;
-                let histogram = if histogram_edges(&metric).is_some() {
-                    Some([r.get(6)?,r.get(7)?,r.get(8)?,r.get(9)?,r.get(10)?,r.get(11)?,r.get(12)?,r.get(13)?,r.get(14)?])
-                } else { None };
-                Ok(WireEvent { day:r.get(0)?,hour:r.get(1)?,metric,key:r.get(3)?,value:r.get(4)?,
-                    samples:(samples != 0).then_some(samples),histogram })
-            })?.collect::<rusqlite::Result<Vec<_>>>()?;
+        for scope in [Scope::Automatic, Scope::Optional] {
+            let metrics = Metrics(scope.metrics(self.1).0 & active.0);
+            if metrics.is_empty() { continue; }
+            let rows = {
+                let mut stmt = tx.prepare(&format!("SELECT day,metric,key,value,h0,h1,h2,h3,h4,h5,h6,h7,h8
+                    FROM aggregates WHERE day<=?1 AND metric IN ({}) ORDER BY day,metric,key LIMIT ?2", metrics.sql()))?;
+                let rows = stmt.query_map(params![cutoff, MAX_BATCH as i64], |r| {
+                    let metric: String = r.get(1)?;
+                    let measure = histogram_edges(&metric).is_some();
+                    let value: i64 = r.get(3)?;
+                    let histogram = if measure {
+                        Some([r.get(4)?,r.get(5)?,r.get(6)?,r.get(7)?,r.get(8)?,r.get(9)?,r.get(10)?,r.get(11)?,r.get(12)?])
+                    } else { None };
+                    Ok(WireEvent { day:r.get(0)?, metric, key:r.get(2)?, value:(!measure).then_some(value), histogram })
+                })?.collect::<rusqlite::Result<Vec<_>>>()?;
+                rows
+            };
+            for row in &rows {
+                tx.execute("DELETE FROM aggregates WHERE day=?1 AND metric=?2 AND key=?3", params![row.day,row.metric,row.key])?;
+            }
+            let events: Vec<_> = rows.into_iter().filter(valid_event).collect();
+            if events.is_empty() { continue; }
+            let batch = Batch { schema: SCHEMA, batch_id: Uuid::new_v4().to_string(), version: VERSION.into(), scope, events };
+            ensure!(batch.valid(), "lote inválido");
+            tx.execute("INSERT INTO outbox(scope,body,created_day) VALUES(?1,?2,?3)",
+                params![scope.key(), serde_json::to_string(&batch)?, utc_day(0)])?;
+            tx.commit()?;
+            return Ok(Some(batch));
+        }
+        tx.commit()?;
+        Ok(None)
+    }
+    /// Acuse del servidor (HTTP 202): elimina el lote y, con él, su UUID. No queda registro local.
+    fn acknowledge(&self, id: &str) -> Result<()> {
+        let rows: Vec<(String, String)> = {
+            let mut stmt = self.0.prepare("SELECT scope,body FROM outbox")?;
+            let rows = stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?.collect::<rusqlite::Result<Vec<_>>>()?;
             rows
         };
-        for row in &rows {
-            tx.execute("DELETE FROM events WHERE day=?1 AND hour=?2 AND metric=?3 AND key=?4", params![row.day,row.hour,row.metric,row.key])?;
-        }
-        let events: Vec<_> = rows.into_iter().filter(valid_event).collect();
-        if events.is_empty() { tx.commit()?; return Ok(None); }
-        let batch = Batch { batch_id: Uuid::new_v4().to_string(), installation_id: id,
-            version: VERSION.into(), events };
-        ensure!(batch.valid(&batch.installation_id), "lote inválido");
-        tx.execute("INSERT INTO pending(singleton,body) VALUES(1,?1)", [serde_json::to_string(&batch)?])?;
-        tx.commit()?;
-        Ok(Some(batch))
-    }
-    fn acknowledge(&self, id: &str) -> Result<()> {
-        let body: Option<String> = self.0.query_row("SELECT body FROM pending WHERE singleton=1", [], |r| r.get(0)).optional()?;
-        if body.and_then(|b| serde_json::from_str::<Batch>(&b).ok()).is_some_and(|b| b.batch_id == id) {
-            self.0.execute("DELETE FROM pending", [])?;
+        for (scope, body) in rows {
+            if serde_json::from_str::<Batch>(&body).is_ok_and(|b| b.batch_id == id) {
+                self.0.execute("DELETE FROM outbox WHERE scope=?1", [scope])?;
+            }
         }
         Ok(())
     }
@@ -705,12 +695,12 @@ impl BackendSampler {
         let (mut created,mut exited,mut kernel,mut user) =
             (FILETIME::default(),FILETIME::default(),FILETIME::default(),FILETIME::default());
         let process = unsafe { GetCurrentProcess() };
-        let (day,hour) = utc_stamp();
+        let day = utc_day(0);
         let active = store.active().unwrap_or_default();
         if unsafe { K32GetProcessMemoryInfo(process,(&mut memory as *mut ProcessMemoryCounters).cast(),cb) } != 0 {
             let mib = memory.working_set_size / (1024 * 1024);
             if mib <= 1_048_576 {
-                let _ = Store::add_gated(&store.0,active,&day,hour,"ram_mib","backend",mib as i64,1);
+                let _ = Store::add_gated(&store.0,active,&day,"ram_mib","backend",mib as i64);
             }
         }
         if unsafe { GetProcessTimes(process,&mut created,&mut exited,&mut kernel,&mut user) }.is_ok() {
@@ -722,7 +712,7 @@ impl BackendSampler {
                     let cores = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(1) as f64;
                     let percent = ((total-old) as f64 / 10_000_000.0 / elapsed / cores * 100.0)
                         .round().clamp(0.0,100.0) as i64;
-                    let _ = Store::add_gated(&store.0,active,&day,hour,"cpu_percent","backend",percent,1);
+                    let _ = Store::add_gated(&store.0,active,&day,"cpu_percent","backend",percent);
                 }
             }
         }
@@ -928,12 +918,8 @@ fn run_worker_with(path: PathBuf, transport: Option<(Url,Client)>, mut rx: mpsc:
     if revoked.try_exists().unwrap_or(true) {
         initial = Consent::Disabled;
         if let Some(s) = store.as_mut() {
-            if s.set_consent(false,false).is_err() { initial = Consent::Unavailable; }
+            if s.set_consent(false).is_err() { initial = Consent::Unavailable; }
         } else if path.exists() {
-            initial = Consent::Unavailable;
-        }
-    } else if initial == Consent::Enabled {
-        if store.as_mut().is_none_or(|s| s.set_consent(true,transport.is_some()).is_err()) {
             initial = Consent::Unavailable;
         }
     }
@@ -944,7 +930,7 @@ fn run_worker_with(path: PathBuf, transport: Option<(Url,Client)>, mut rx: mpsc:
         if marker && store.is_none() { store = Store::open_with(&path, automatic).ok(); }
         if let Some(s) = store.as_mut() {
             let first = Store::automatic_row(&s.0).map(|row| row.is_none()).unwrap_or(false);
-            if marker || (first && initial == Consent::Disabled) { let _ = s.set_objection(true, true); }
+            if marker || (first && initial == Consent::Disabled) { let _ = s.set_objection(true); }
         }
     }
     if initial == Consent::Enabled {
@@ -1000,7 +986,7 @@ fn run_worker_with(path: PathBuf, transport: Option<(Url,Client)>, mut rx: mpsc:
                     if store.is_none() {
                         store = Some(Store::open_with(&path, automatic)?);
                     }
-                    store.as_mut().unwrap().set_consent(enabled,transport.is_some())?;
+                    store.as_mut().unwrap().set_consent(enabled)?;
                     if enabled { remove_revocation_marker(&revoked)?; }
                     Ok(if enabled { Consent::Enabled } else { Consent::Disabled })
                 })();
@@ -1016,7 +1002,7 @@ fn run_worker_with(path: PathBuf, transport: Option<(Url,Client)>, mut rx: mpsc:
                 let result = (|| -> Result<()> {
                     if let Some(parent) = path.parent() { std::fs::create_dir_all(parent)?; }
                     if store.is_none() { store = Some(Store::open_with(&path, automatic)?); }
-                    store.as_mut().unwrap().acknowledge_notice(transport.is_some())
+                    store.as_mut().unwrap().acknowledge_notice()
                 })();
                 refresh_live(&live, &store);
                 let _ = reply.send(result.map_err(|_| "No se pudo registrar el aviso.".into()));
@@ -1033,7 +1019,7 @@ fn run_worker_with(path: PathBuf, transport: Option<(Url,Client)>, mut rx: mpsc:
                     if let Some(parent) = path.parent() { std::fs::create_dir_all(parent)?; }
                     if objected { let _ = write_revocation_marker(&objected_marker); }
                     if store.is_none() { store = Some(Store::open_with(&path, automatic)?); }
-                    store.as_mut().unwrap().set_objection(objected, transport.is_some())?;
+                    store.as_mut().unwrap().set_objection(objected)?;
                     if !objected { remove_revocation_marker(&objected_marker)?; }
                     Ok(())
                 })();
@@ -1270,7 +1256,8 @@ mod tests {
             let bodies=fixture.bodies.lock().clone();
             assert_eq!(bodies[0],bodies[1],"el reintento debe preservar el lote");
             let batch:Batch=serde_json::from_slice(&bodies[0]).unwrap();
-            assert!(batch.valid(&batch.installation_id));
+            assert!(batch.valid());
+            assert_eq!(batch.scope,Scope::Optional);
             t.set_consent(false).await.unwrap();
             let received=fixture.bodies.lock().len();
             t.record(Event::Message{});
@@ -1279,7 +1266,7 @@ mod tests {
             t.shutdown().await;worker.join().unwrap();
             let s=Store::open(&temp.path()).unwrap();
             assert_eq!(s.status().unwrap(),Consent::Disabled);
-            for table in ["events","pending"] {
+            for table in ["aggregates","outbox"] {
                 let count:i64=s.0.query_row(&format!("SELECT count(*) FROM {table}"),[],|r|r.get(0)).unwrap();
                 assert_eq!(count,0);
             }
@@ -1291,7 +1278,7 @@ mod tests {
             let fixture=Fixture::new(0);let temp=TempDb::new();
             let expected={
                 let mut s=Store::open(&temp.path()).unwrap();
-                s.set_consent(true,true).unwrap();
+                s.set_consent(true).unwrap();
                 s.start_session(Language::En,None).unwrap();
                 s.batch().unwrap().unwrap()
             };
@@ -1335,6 +1322,7 @@ mod tests {
             let accepted=TempDb::new();
             let (t,worker)=test_worker(accepted.path(),&fixture);
             t.set_consent(true).await.unwrap();
+            assert_eq!(t.ready(Language::Es,None).await,Some(true));
             fixture.wait_for(2).await;
             assert_eq!(t.status().await.decision,Consent::Enabled);
             t.shutdown().await;worker.join().unwrap();
@@ -1355,6 +1343,14 @@ mod tests {
         });
     }
     fn store() -> Store { Store::open(Path::new(":memory:")).unwrap() }
+    fn count(s:&Store, sql:&str) -> i64 { s.0.query_row(sql,[],|r|r.get(0)).unwrap() }
+    fn queued(s:&Store) -> Vec<String> {
+        let mut stmt=s.0.prepare("SELECT DISTINCT metric FROM aggregates ORDER BY metric").unwrap();
+        stmt.query_map([],|r|r.get(0)).unwrap().collect::<rusqlite::Result<Vec<String>>>().unwrap()
+    }
+    fn value(b:&Batch, metric:&str, key:&str) -> Option<i64> {
+        b.events.iter().find(|e| e.metric==metric && e.key==key).and_then(|e| e.value)
+    }
     #[test]
     fn local_storage_has_hard_page_budget() {
         let s=store();
@@ -1363,42 +1359,69 @@ mod tests {
         assert!(cap*size<=32*1024*1024);
     }
     #[test]
-    fn explicit_consent_and_revocation() {
+    fn explicit_consent_revocation_and_limited_contributions() {
         let mut s = store();
         assert_eq!(s.status().unwrap(),Consent::Pending);
-        s.set_consent(true,true).unwrap();
+        assert!(s.batch().unwrap().is_none(),"sin consentimiento no hay nada que enviar");
+        s.set_consent(true).unwrap();
+        s.start_session(Language::Es,Some(120)).unwrap();
+        s.start_session(Language::Es,None).unwrap();
         let first = s.batch().unwrap().unwrap();
-        assert_eq!(first.events[0].metric,"new_installations");
-        s.set_consent(false,true).unwrap();
+        assert_eq!(value(&first,"new_installations","total"),Some(1));
+        assert_eq!(value(&first,"active_installations","day"),Some(1),"una sola contribución diaria por perfil");
+        assert_eq!(value(&first,"active_installations","month"),Some(1),"una sola contribución mensual por perfil");
+        assert_eq!(value(&first,"opens","total"),Some(2));
+        s.set_consent(false).unwrap();
         assert_eq!(s.status().unwrap(),Consent::Disabled);
-        for table in ["events","pending"] {
-            let count: i64 = s.0.query_row(&format!("SELECT count(*) FROM {table}"), [], |r| r.get(0)).unwrap();
-            assert_eq!(count,0);
-        }
-        s.set_consent(true,true).unwrap();
-        assert_ne!(first.installation_id,s.batch().unwrap().unwrap().installation_id);
+        for table in ["aggregates","outbox","session"] { assert_eq!(count(&s,&format!("SELECT count(*) FROM {table}")),0,"{table}"); }
+        s.set_consent(true).unwrap();
+        s.start_session(Language::Es,None).unwrap();
+        let again = s.batch().unwrap().unwrap();
+        assert_ne!(first.batch_id,again.batch_id);
+        assert_eq!(value(&again,"new_installations","total"),None,"volver a aceptar no cuenta otra instalación");
+        assert_eq!(value(&again,"active_installations","day"),None,"ni otra instalación activa el mismo día");
     }
     #[test]
-    fn unavailable_endpoint_keeps_only_decision() {
+    fn batches_carry_no_persistent_identifier_and_cannot_be_linked() {
         let mut s = store();
-        s.set_consent(true,false).unwrap();
-        assert_eq!(s.status().unwrap(),Consent::Enabled);
-        let id: Option<String> = s.0.query_row("SELECT installation_id FROM consent", [], |r| r.get(0)).unwrap();
-        assert!(id.is_none());
-        let count: i64 = s.0.query_row("SELECT count(*) FROM events", [], |r| r.get(0)).unwrap();
-        assert_eq!(count,0);
-        s.set_consent(true,true).unwrap();
-        assert_eq!(s.batch().unwrap().unwrap().events[0].metric,"new_installations");
-        s.set_consent(true,false).unwrap();
-        let count: i64 = s.0.query_row("SELECT count(*) FROM pending", [], |r| r.get(0)).unwrap();
-        assert_eq!(count,0);
+        s.set_consent(true).unwrap();
+        let mut bodies = Vec::new();
+        for _ in 0..3 {
+            s.start_session(Language::En,Some(900)).unwrap();
+            s.record_batch(&[Event::Message{},Event::Feature{feature:Feature::Chat}]).unwrap();
+            let batch = s.batch().unwrap().unwrap();
+            bodies.push(serde_json::to_value(&batch).unwrap());
+            s.acknowledge(&batch.batch_id).unwrap();
+        }
+        let ids: std::collections::HashSet<_> = bodies.iter().map(|b| b["batchId"].as_str().unwrap().to_owned()).collect();
+        assert_eq!(ids.len(),3,"cada lote lleva un UUID propio");
+        for body in &bodies {
+            let mut keys: Vec<_> = body.as_object().unwrap().keys().cloned().collect();
+            keys.sort();
+            assert_eq!(keys,["batchId","events","schema","scope","version"],"ningún campo de instalación, usuario, sesión ni equipo");
+            for event in body["events"].as_array().unwrap() {
+                for key in event.as_object().unwrap().keys() {
+                    assert!(["day","metric","key","value","counts"].contains(&key.as_str()),"campo inesperado {key}");
+                }
+                assert_eq!(event["day"].as_str().unwrap().len(),10,"solo el día UTC, sin hora");
+            }
+        }
+        // Lo único común a dos lotes es lo que comparten todas las instalaciones de la misma versión.
+        let shared: Vec<_> = ["schema","version","scope"].iter().filter(|k| bodies[0][**k]==bodies[1][**k]).collect();
+        assert_eq!(shared.len(),3);
+        assert_eq!(count(&s,"SELECT count(*) FROM outbox"),0,"el acuse elimina el UUID del lote");
+        let text = bodies.iter().map(|b| b.to_string()).collect::<String>();
+        for forbidden in ["installation","Installation","session_id","hour","user","device","host"] {
+            assert!(!text.contains(forbidden),"{forbidden}");
+        }
     }
     #[test]
     fn retry_batch_immutable_and_ack_exact() {
         let mut s = store();
-        s.set_consent(true,true).unwrap();
+        s.set_consent(true).unwrap();
+        s.start_session(Language::Es,None).unwrap();
         let batch = s.batch().unwrap().unwrap();
-        Store::add(&s.0,&utc_day(0),"messages","total",1,0).unwrap();
+        Store::add_at(&s.0,&utc_day(0),"messages","total",1).unwrap();
         let retry = s.batch().unwrap().unwrap();
         assert_eq!(batch.batch_id,retry.batch_id);
         assert_eq!(batch.events,retry.events);
@@ -1407,48 +1430,117 @@ mod tests {
         s.acknowledge(&batch.batch_id).unwrap();
         let next = s.batch().unwrap().unwrap();
         assert_ne!(next.batch_id,batch.batch_id);
+        assert_eq!(next.events.len(),1);
         assert_eq!(next.events[0].metric,"messages");
     }
     #[test]
-    fn strict_wire_and_aggregation() {
+    fn strict_wire_histograms_and_daily_aggregation() {
         assert!(serde_json::from_str::<Event>(r#"{"kind":"feature","feature":"private path"}"#).is_err());
         assert!(serde_json::from_str::<Event>(r#"{"kind":"message","content":"secret"}"#).is_err());
         assert!(Event::CpuPercent{component:Component::Backend,value:101}.metric().is_none());
         let mut s = store();
-        s.set_consent(true,true).unwrap();
-        let (day,hour) = utc_stamp();
-        for n in [10,20] { Store::add_at(&s.0,&day,hour,"cpu_percent","backend",n,1).unwrap(); }
+        s.set_consent(true).unwrap();
+        let day = utc_day(0);
+        for n in [10,20] { Store::add_at(&s.0,&day,"cpu_percent","backend",n).unwrap(); }
+        for n in [0,250,251,32_000,32_001] { Store::add_at(&s.0,&day,"startup_ms","total",n).unwrap(); }
+        for n in [30,4000] { Store::add_at(&s.0,&day,"session_seconds","total",n).unwrap(); }
         let b = s.batch().unwrap().unwrap();
-        let sample = b.events.iter().find(|e| e.metric=="cpu_percent").unwrap();
-        assert_eq!((sample.value,sample.samples),(30,Some(2)));
-        assert_eq!(sample.histogram,Some([0,0,1,1,0,0,0,0,0]));
-        let json = serde_json::to_value(sample).unwrap();
-        assert!(json.get("counts").is_some());
-        assert!(json.get("histogram").is_none());
-        assert!(Store::add(&s.0,&utc_day(0),"errors","secret",1,0).is_err());
+        let cpu = b.events.iter().find(|e| e.metric=="cpu_percent").unwrap();
+        assert_eq!((cpu.value,cpu.histogram),(None,Some([0,0,1,1,0,0,0,0,0])),"las medidas viajan solo como histograma");
+        let startup: Vec<_> = b.events.iter().filter(|e| e.metric=="startup_ms").collect();
+        assert_eq!(startup.len(),1,"una fila por día, sin horas");
+        assert_eq!(startup[0].histogram,Some([2,1,0,0,0,0,0,1,1]));
+        let session = b.events.iter().find(|e| e.metric=="session_seconds").unwrap();
+        assert_eq!(session.histogram,Some([1,0,0,0,0,1,0,0,0]));
+        let json = serde_json::to_value(cpu).unwrap();
+        assert!(json.get("counts").is_some() && json.get("value").is_none() && json.get("histogram").is_none());
+        assert!(Store::add_at(&s.0,&day,"errors","secret",1).is_err());
+        // Formas inválidas: valor en una medida, histograma en un contador, totales vacíos.
+        let mut invalid = cpu.clone(); invalid.value = Some(15); assert!(!valid_event(&invalid));
+        invalid = cpu.clone(); invalid.histogram = Some([0;9]); assert!(!valid_event(&invalid));
+        let counter = WireEvent{day:day.clone(),metric:"messages".into(),key:"total".into(),value:Some(1),histogram:Some([1,0,0,0,0,0,0,0,0])};
+        assert!(!valid_event(&counter));
+        // El formato v1 (identificador de instalación y horas) ya no se acepta ni se genera.
+        let v1 = format!(r#"{{"batchId":"{}","installationId":"{}","version":"{VERSION}","events":[]}}"#, Uuid::new_v4(), Uuid::new_v4());
+        assert!(serde_json::from_str::<Batch>(&v1).is_err());
+        let hourly = format!(r#"{{"day":"{day}","hour":3,"metric":"messages","key":"total","value":1}}"#);
+        assert!(serde_json::from_str::<WireEvent>(&hourly).is_err());
     }
     #[test]
-    fn hourly_counts_include_zero_and_overflow() {
+    fn only_closed_days_are_sent() {
         let mut s = store();
-        s.set_consent(true,true).unwrap();
-        let day = utc_day(-1);
-        for n in [0,250,251,32_000,32_001] {
-            Store::add_at(&s.0,&day,1,"startup_ms","total",n,1).unwrap();
-        }
-        Store::add_at(&s.0,&day,2,"startup_ms","total",500,1).unwrap();
+        s.set_consent(true).unwrap();
+        Store::add_at(&s.0,&utc_day(0),"messages","total",3).unwrap();
+        assert!(s.batch_until(&utc_day(-1)).unwrap().is_none(),"el día en curso no sale del equipo");
+        Store::add_at(&s.0,&utc_day(-1),"messages","total",2).unwrap();
+        let b = s.batch_until(&utc_day(-1)).unwrap().unwrap();
+        assert_eq!(b.events.len(),1);
+        assert_eq!((b.events[0].day.as_str(),b.events[0].value),(utc_day(-1).as_str(),Some(2)));
+        assert_eq!(count(&s,"SELECT value FROM aggregates WHERE metric='messages'"),3);
+    }
+    #[test]
+    fn active_installations_contribute_once_per_day_and_once_per_month() {
+        let mut s = store();
+        s.set_consent(true).unwrap();
+        s.start_session(Language::Es,None).unwrap();
+        s.heartbeat(60).unwrap();
+        s.heartbeat(120).unwrap();
         let b = s.batch().unwrap().unwrap();
-        let hourly: Vec<_> = b.events.iter().filter(|e| e.metric=="startup_ms").collect();
-        assert_eq!(hourly.len(),2);
-        assert_eq!(hourly[0].hour,1);
-        assert_eq!(hourly[0].samples,Some(5));
-        assert_eq!(hourly[0].histogram,Some([2,1,0,0,0,0,0,1,1]));
-        assert_eq!(hourly[1].histogram,Some([0,1,0,0,0,0,0,0,0]));
-        let mut invalid = hourly[0].clone();
-        invalid.histogram = Some([5,0,0,0,0,0,0,0,0]);
-        assert!(!valid_event(&invalid));
-        invalid = hourly[0].clone();
-        invalid.hour = 24;
-        assert!(!valid_event(&invalid));
+        assert_eq!((value(&b,"active_installations","day"),value(&b,"active_installations","month")),(Some(1),Some(1)));
+        s.acknowledge(&b.batch_id).unwrap();
+        // Nuevo día del mismo mes (la sesión cruza la medianoche): cuenta el día, no el mes.
+        let month = utc_day(0)[..7].to_owned();
+        s.0.execute("UPDATE activity SET last_day=?1, last_month=?2",params![utc_day(-1),month]).unwrap();
+        s.heartbeat(180).unwrap();
+        s.heartbeat(240).unwrap();
+        let b = s.batch().unwrap().unwrap();
+        assert_eq!((value(&b,"active_installations","day"),value(&b,"active_installations","month")),(Some(1),None));
+        assert_eq!(value(&b,"new_installations","total"),None);
+    }
+    #[test]
+    fn pending_batch_is_discarded_after_its_retry_window() {
+        let mut s = store();
+        s.set_consent(true).unwrap();
+        s.start_session(Language::Es,None).unwrap();
+        let batch = s.batch().unwrap().unwrap();
+        s.0.execute("UPDATE outbox SET created_day=?1",[utc_day(-PENDING_DAYS)]).unwrap();
+        assert_eq!(s.batch().unwrap().unwrap().batch_id,batch.batch_id,"dentro de la ventana se reintenta igual");
+        s.0.execute("UPDATE outbox SET created_day=?1",[utc_day(-PENDING_DAYS-1)]).unwrap();
+        s.prune().unwrap();
+        assert_eq!(count(&s,"SELECT count(*) FROM outbox"),0,"fuera de la ventana se descarta sin reenviar");
+        let mut stale = batch.clone();
+        stale.events[0].day = utc_day(-LIVE_DAYS);
+        s.0.execute("INSERT INTO outbox(scope,body,created_day) VALUES('optional',?1,?2)",params![serde_json::to_string(&stale).unwrap(),utc_day(0)]).unwrap();
+        s.prune().unwrap();
+        assert_eq!(count(&s,"SELECT count(*) FROM outbox"),0,"un lote con días caducados se descarta");
+    }
+    #[test]
+    fn v1_profile_is_migrated_without_identifiers_and_refusals_are_kept() {
+        let temp=TempDb::new();
+        let make=|enabled:i64| {
+            let path=temp.0.join(format!("v1-{enabled}.sqlite3"));
+            let db=Connection::open(&path).unwrap();
+            db.execute_batch("CREATE TABLE consent (singleton INTEGER PRIMARY KEY, enabled INTEGER NOT NULL, installation_id TEXT, session_day TEXT, session_hour INTEGER, session_seconds INTEGER NOT NULL DEFAULT 0);
+                CREATE TABLE events (day TEXT, hour INTEGER, metric TEXT, key TEXT, value INTEGER, samples INTEGER);
+                CREATE TABLE pending (singleton INTEGER PRIMARY KEY, body TEXT NOT NULL);
+                CREATE TABLE automatic (singleton INTEGER PRIMARY KEY, notice_revision INTEGER NOT NULL, objected INTEGER NOT NULL, installation_id TEXT, id_day TEXT);").unwrap();
+            let id=Uuid::new_v4().to_string();
+            db.execute("INSERT INTO consent(singleton,enabled,installation_id) VALUES(1,?1,?2)",params![enabled,enabled.eq(&1).then_some(&id)]).unwrap();
+            db.execute("INSERT INTO pending VALUES(1,?1)",[format!(r#"{{"installationId":"{id}"}}"#)]).unwrap();
+            db.execute("INSERT INTO automatic VALUES(1,1,0,?1,'2026-11-01')",[&id]).unwrap();
+            path
+        };
+        let accepted=Store::open_with(&make(1),Metrics::parse_automatic(Some("opens"))).unwrap();
+        assert_eq!(accepted.status().unwrap(),Consent::Pending,"una aceptación v1 no se reutiliza: se vuelve a preguntar");
+        assert_eq!(accepted.notice_state().unwrap(),(Notice::Pending,Automatic::Inactive),"el cambio material vuelve a informar");
+        let refused=Store::open(&make(0)).unwrap();
+        assert_eq!(refused.status().unwrap(),Consent::Disabled,"el rechazo se conserva");
+        for s in [&accepted,&refused] {
+            assert_eq!(count(s,"SELECT count(*) FROM sqlite_master WHERE name IN ('events','pending')"),0);
+            assert_eq!(count(s,"SELECT count(*) FROM consent WHERE installation_id IS NOT NULL"),0);
+            assert_eq!(count(s,"SELECT count(*) FROM automatic WHERE installation_id IS NOT NULL OR id_day IS NOT NULL"),0);
+            assert_eq!(count(s,"PRAGMA user_version"),STORE_SCHEMA);
+        }
     }
     #[test]
     fn utc_retention_and_clean_close() {
@@ -1456,32 +1548,26 @@ mod tests {
         assert_eq!(civil_day(11016),"2000-02-29");
         assert!(!valid_day(&utc_day(-90)));
         let mut s = store();
-        s.set_consent(true,true).unwrap();
+        s.set_consent(true).unwrap();
         s.start_session(Language::Es,Some(100)).unwrap();
         s.close_session(42).unwrap();
         s.start_session(Language::En,None).unwrap();
         let b = s.batch().unwrap().unwrap();
         assert!(!b.events.iter().any(|e| e.metric=="unexpected_closes"));
-        assert!(b.events.iter().any(|e| e.metric=="session_seconds" && e.value==42));
+        assert!(b.events.iter().any(|e| e.metric=="session_seconds" && e.histogram==Some([1,0,0,0,0,0,0,0,0])));
     }
     #[test]
-    fn stale_queue_and_unclean_close() {
+    fn unclean_close_is_counted_at_next_launch() {
         let mut s = store();
-        s.set_consent(true,true).unwrap();
+        s.set_consent(true).unwrap();
         assert!(!valid_day(&utc_day(-LIVE_DAYS)));
         assert!(valid_day(&utc_day(1-LIVE_DAYS)));
-        let batch = s.batch().unwrap().unwrap();
-        let mut stale = batch.clone();
-        stale.events[0].day = utc_day(-LIVE_DAYS);
-        s.0.execute("UPDATE pending SET body=?1", [serde_json::to_string(&stale).unwrap()]).unwrap();
-        s.prune().unwrap();
-        assert!(s.batch().unwrap().is_none());
         s.start_session(Language::Es,None).unwrap();
         s.heartbeat(123).unwrap();
         s.start_session(Language::En,None).unwrap();
         let b = s.batch().unwrap().unwrap();
-        assert!(b.events.iter().any(|e| e.metric=="unexpected_closes" && e.value==1));
-        assert!(b.events.iter().any(|e| e.metric=="session_seconds" && e.value==123 && e.samples==Some(1)));
+        assert_eq!(value(&b,"unexpected_closes","unclean"),Some(1));
+        assert!(b.events.iter().any(|e| e.metric=="session_seconds" && e.histogram==Some([0,1,0,0,0,0,0,0,0])));
     }
     #[test]
     fn https_only_and_debug_excluded() {
@@ -1491,26 +1577,21 @@ mod tests {
         assert!(endpoint("dev.duovra.studio.qa.isolated").is_none());
         if cfg!(debug_assertions) { assert!(endpoint("dev.duovra.studio.beta").is_none()); }
     }
-    // ---- Régimen automático e informativo (1.0.12, cambio de requisitos) ----
-    fn automatic_set() -> Metrics { Metrics::parse_automatic(Some("opens,new_installations,messages,features")) }
+    // ---- Régimen automático e informativo ----
+    fn automatic_set() -> Metrics { Metrics::parse_automatic(Some("opens,new_installations,active_installations,messages,features")) }
     fn automatic_store() -> Store { Store::open_with(Path::new(":memory:"), automatic_set()).unwrap() }
-    fn count(s:&Store, sql:&str) -> i64 { s.0.query_row(sql,[],|r|r.get(0)).unwrap() }
-    fn queued(s:&Store) -> Vec<String> {
-        let mut stmt=s.0.prepare("SELECT metric FROM events ORDER BY metric").unwrap();
-        stmt.query_map([],|r|r.get(0)).unwrap().collect::<rusqlite::Result<Vec<String>>>().unwrap()
-    }
     #[test]
     fn automatic_set_fails_closed_and_keeps_the_fifteen_metrics() {
-        // 13 métricas del cliente + instalaciones activas (servidor) + descargas de GitHub (API pública).
-        assert_eq!(METRICS.len(), 13);
+        // 14 métricas del cliente + descargas de GitHub (fuente externa).
+        assert_eq!(METRICS.len(), 14);
         assert_eq!(Metrics::ALL.names(), METRICS.to_vec());
         for m in METRICS { assert!(allowed(m, if m=="unexpected_closes" {"unclean"} else if m=="models" {"other"}
             else if m=="features" {"chat"} else if m=="language" {"es"} else if m=="errors" {"internal"}
+            else if m=="active_installations" {"day"}
             else if m=="failed_operations" {"other"} else if matches!(m,"ram_mib"|"cpu_percent") {"backend"} else {"total"}), "{m}"); }
         assert!(Metrics::parse_automatic(None).is_empty());
         assert!(Metrics::parse_automatic(Some("  ")).is_empty());
         assert_eq!(Metrics::parse_automatic(Some("opens, features")).names(), vec!["opens","features"]);
-        // Una sola métrica no elegible (o desconocida) devuelve todo al régimen de consentimiento.
         for bad in ["opens,language","opens,ram_mib","cpu_percent","errors","opens,bogus","opens;features"] {
             assert!(Metrics::parse_automatic(Some(bad)).is_empty(), "{bad}");
         }
@@ -1525,84 +1606,74 @@ mod tests {
         assert!(s.active().unwrap().is_empty(), "antes del aviso no se registra nada");
         s.record_batch(&[Event::Message{}]).unwrap();
         assert!(queued(&s).is_empty());
-        s.acknowledge_notice(true).unwrap();
-        assert_eq!(s.status().unwrap(),Consent::Pending,"«Continuar» no es consentimiento");
+        s.acknowledge_notice().unwrap();
+        assert_eq!(s.status().unwrap(),Consent::Pending,"el aviso no es consentimiento");
         assert_eq!(count(&s,"SELECT count(*) FROM consent"),0);
         assert_eq!(s.notice_state().unwrap(),(Notice::Shown,Automatic::Active));
-        // Solo las métricas automáticas: idioma y errores siguen sujetos a consentimiento.
         s.start_session(Language::Es,Some(300)).unwrap();
         s.record_batch(&[Event::Message{},Event::Language{locale:Language::En},Event::Error{error:ErrorKind::Internal},
             Event::Feature{feature:Feature::Chat}]).unwrap();
-        assert_eq!(queued(&s),vec!["features","messages","new_installations","opens"]);
+        assert_eq!(queued(&s),vec!["active_installations","features","messages","new_installations","opens"]);
         let batch=s.batch().unwrap().unwrap();
-        assert!(batch.valid(&batch.installation_id));
-        // Repetir el aviso no crea otra instalación ni otro identificador.
-        s.acknowledge_notice(true).unwrap();
-        assert_eq!(s.installation_id().unwrap().as_deref(),Some(batch.installation_id.as_str()));
-        assert_eq!(count(&s,"SELECT count(*) FROM events WHERE metric='new_installations'"),0);
+        assert!(batch.valid());
+        assert_eq!(batch.scope,Scope::Automatic);
+        s.acknowledge_notice().unwrap();
+        s.start_session(Language::Es,None).unwrap();
+        assert_eq!(count(&s,"SELECT count(*) FROM aggregates WHERE metric IN ('new_installations','active_installations')"),0,
+            "repetir el aviso no cuenta otra instalación");
     }
     #[test]
     fn objection_stops_collection_and_clears_local_data() {
         let mut s=automatic_store();
-        s.acknowledge_notice(true).unwrap();
-        let first=s.installation_id().unwrap().unwrap();
+        s.acknowledge_notice().unwrap();
+        s.start_session(Language::Es,None).unwrap();
         s.batch().unwrap().unwrap();
-        s.set_objection(true,true).unwrap();
+        s.set_objection(true).unwrap();
         assert_eq!(s.notice_state().unwrap(),(Notice::Shown,Automatic::Objected));
         assert!(s.active().unwrap().is_empty());
-        assert!(s.installation_id().unwrap().is_none());
-        for table in ["events","pending","session"] { assert_eq!(count(&s,&format!("SELECT count(*) FROM {table}")),0,"{table}"); }
+        for table in ["aggregates","outbox","session"] { assert_eq!(count(&s,&format!("SELECT count(*) FROM {table}")),0,"{table}"); }
         s.record_batch(&[Event::Message{}]).unwrap();
         assert!(queued(&s).is_empty(),"tras oponerse no se registra nada");
-        // Repetir el aviso conserva la oposición.
-        s.acknowledge_notice(true).unwrap();
-        assert_eq!(s.notice_state().unwrap().1,Automatic::Objected);
-        s.set_objection(false,true).unwrap();
+        s.acknowledge_notice().unwrap();
+        assert_eq!(s.notice_state().unwrap().1,Automatic::Objected,"repetir el aviso conserva la oposición");
+        s.set_objection(false).unwrap();
         assert_eq!(s.notice_state().unwrap(),(Notice::Shown,Automatic::Active));
-        assert_ne!(s.installation_id().unwrap().unwrap(),first,"retirar la oposición no reutiliza el identificador");
     }
     #[test]
     fn material_change_reinforms_once_and_pauses_automatic_collection() {
         let mut s=automatic_store();
-        s.acknowledge_notice(true).unwrap();
+        s.acknowledge_notice().unwrap();
         s.0.execute("UPDATE automatic SET notice_revision=?1",[NOTICE_REVISION-1]).unwrap();
         assert_eq!(s.notice_state().unwrap(),(Notice::Pending,Automatic::Inactive));
         assert!(s.active().unwrap().is_empty());
-        let id=Store::automatic_row(&s.0).unwrap().unwrap().2;
-        s.acknowledge_notice(true).unwrap();
+        s.acknowledge_notice().unwrap();
         assert_eq!(s.notice_state().unwrap(),(Notice::Shown,Automatic::Active));
-        assert_eq!(Store::automatic_row(&s.0).unwrap().unwrap().2,id,"informar de nuevo no cambia el identificador");
     }
     #[test]
-    fn hybrid_regimes_share_one_identifier() {
+    fn automatic_and_optional_statistics_travel_and_are_erased_separately() {
         let mut s=automatic_store();
-        s.acknowledge_notice(true).unwrap();
-        let id=s.installation_id().unwrap().unwrap();
-        s.set_consent(true,true).unwrap();
-        assert_eq!(s.installation_id().unwrap().unwrap(),id);
+        s.acknowledge_notice().unwrap();
+        s.set_consent(true).unwrap();
         assert_eq!(s.active().unwrap(),Metrics::ALL);
-        assert_eq!(count(&s,"SELECT count(*) FROM events WHERE metric='new_installations'"),1,"no se cuenta dos veces");
-        s.start_session(Language::Es,None).unwrap();
-        s.set_consent(false,true).unwrap();
-        assert_eq!(s.status().unwrap(),Consent::Disabled);
-        assert_eq!(s.notice_state().unwrap(),(Notice::Shown,Automatic::Active),"retirar el consentimiento no es oponerse");
+        s.start_session(Language::Es,Some(700)).unwrap();
+        s.record_batch(&[Event::Message{},Event::Error{error:ErrorKind::Internal}]).unwrap();
+        let first=s.batch().unwrap().unwrap();
+        assert_eq!(first.scope,Scope::Automatic);
+        assert!(first.events.iter().all(|e| automatic_set().contains(&e.metric)));
+        s.acknowledge(&first.batch_id).unwrap();
+        let second=s.batch().unwrap().unwrap();
+        assert_eq!(second.scope,Scope::Optional);
+        assert!(second.events.iter().all(|e| !automatic_set().contains(&e.metric)));
+        assert!(second.events.iter().any(|e| e.metric=="errors") && second.events.iter().any(|e| e.metric=="language"));
+        s.acknowledge(&second.batch_id).unwrap();
+        // Retirar el consentimiento no es oponerse: lo automático sigue y lo opcional se borra.
+        s.record_batch(&[Event::Message{},Event::Error{error:ErrorKind::Network}]).unwrap();
+        s.set_consent(false).unwrap();
+        assert_eq!(s.notice_state().unwrap(),(Notice::Shown,Automatic::Active));
         assert_eq!(count(&s,"SELECT count(*) FROM session"),1,"el régimen automático conserva su sesión");
-        s.record_batch(&[Event::Language{locale:Language::En},Event::Message{}]).unwrap();
-        // Se ha borrado el idioma (solo con consentimiento); se conserva lo automático.
-        assert_eq!(queued(&s),vec!["messages","new_installations","opens"]);
-    }
-    #[test]
-    fn automatic_identifier_rotates_after_its_lifetime_without_counting_an_installation() {
-        let mut s=automatic_store();
-        s.acknowledge_notice(true).unwrap();
-        let old=s.installation_id().unwrap().unwrap();
-        s.0.execute("UPDATE automatic SET id_day=?1",[utc_day(-ID_LIFETIME_DAYS-1)]).unwrap();
-        let batch=s.batch().unwrap().unwrap();
-        assert_ne!(batch.installation_id,old);
-        assert_eq!(batch.events.iter().filter(|e| e.metric=="new_installations").count(),1);
-        // Con un lote pendiente no se rota: su reenvío conserva el mismo identificador.
-        s.0.execute("UPDATE automatic SET id_day=?1",[utc_day(-ID_LIFETIME_DAYS-1)]).unwrap();
-        assert_eq!(s.batch().unwrap().unwrap().installation_id,batch.installation_id);
+        assert_eq!(queued(&s),vec!["messages"]);
+        s.record_batch(&[Event::Language{locale:Language::En}]).unwrap();
+        assert_eq!(queued(&s),vec!["messages"]);
     }
     fn automatic_worker(path:PathBuf, fixture:Option<&Fixture>)->(Telemetry,std::thread::JoinHandle<()>) {
         let _=rustls::crypto::ring::default_provider().install_default();
@@ -1627,19 +1698,18 @@ mod tests {
             let status=t.status().await;
             assert_eq!((status.mode,status.notice,status.automatic,status.decision),(Mode::Hybrid,Notice::Pending,Automatic::Inactive,Consent::Pending));
             assert_eq!(status.service,Service::Configured);
-            assert_eq!(status.automatic_metrics,vec!["opens","new_installations","messages","features"]);
+            assert_eq!(status.automatic_metrics,vec!["opens","new_installations","active_installations","messages","features"]);
             assert_eq!(status.consent_metrics.len(),9);
             t.record(Event::Message{});
             assert_eq!(t.ready(Language::Es,Some(100)).await,None,"sin aviso no hay sesión");
             tokio::time::sleep(Duration::from_millis(240)).await;
             assert!(fixture.bodies.lock().is_empty());
-            assert!(!temp.path().exists(),"sin aviso no se crea base ni identificador");
+            assert!(!temp.path().exists(),"sin aviso no se crea base");
             let shown=t.acknowledge_notice().await.unwrap();
             assert_eq!((shown.notice,shown.automatic,shown.decision),(Notice::Shown,Automatic::Active,Consent::Pending));
             assert_eq!(t.ready(Language::Es,Some(100)).await,Some(true));
             t.record(Event::Message{});
             t.record(Event::Error{error:ErrorKind::Internal});
-            // Primer envío con 503: el reintento lleva el mismo lote (deduplicación) y el estado lo refleja.
             fixture.wait_for(1).await;
             let start=Instant::now();
             while t.status().await.service!=Service::Unreachable {
@@ -1648,16 +1718,16 @@ mod tests {
             }
             fixture.wait_for(2).await;
             let bodies=fixture.bodies.lock().clone();
-            assert_eq!(bodies[0],bodies[1]);
+            assert_eq!(bodies[0],bodies[1],"el reintento conserva el lote");
             let text=String::from_utf8(bodies.concat()).unwrap();
-            assert!(!text.contains("\"errors\""),"las métricas con consentimiento no salen sin él");
+            assert!(!text.contains("\"errors\""),"las métricas opcionales no salen sin consentimiento");
             let batch:Batch=serde_json::from_slice(&bodies[0]).unwrap();
+            assert!(batch.valid() && batch.scope==Scope::Automatic);
             assert!(batch.events.iter().all(|e| automatic_set().contains(&e.metric)));
             t.shutdown().await;worker.join().unwrap();
-            // Reinicio: el aviso no reaparece y la decisión de consentimiento sigue pendiente.
             let (t,worker)=automatic_worker(temp.path(),Some(&fixture));
             let again=t.status().await;
-            assert_eq!((again.notice,again.automatic,again.decision),(Notice::Shown,Automatic::Active,Consent::Pending));
+            assert_eq!((again.notice,again.automatic,again.decision),(Notice::Shown,Automatic::Active,Consent::Pending),"el aviso no reaparece");
             let objected=t.set_objection(true).await.unwrap();
             assert_eq!(objected.automatic,Automatic::Objected);
             let sent=fixture.bodies.lock().len();
@@ -1675,7 +1745,7 @@ mod tests {
     fn previous_refusal_is_kept_as_objection_not_as_new_authorization() {
         tauri::async_runtime::block_on(async {
             let fixture=Fixture::new(0);let temp=TempDb::new();
-            { let mut s=Store::open(&temp.path()).unwrap(); s.set_consent(false,true).unwrap(); }
+            { let mut s=Store::open(&temp.path()).unwrap(); s.set_consent(false).unwrap(); }
             let (t,worker)=automatic_worker(temp.path(),Some(&fixture));
             let status=t.status().await;
             assert_eq!((status.decision,status.automatic,status.notice),(Consent::Disabled,Automatic::Objected,Notice::NotApplicable));
@@ -1712,4 +1782,3 @@ mod tests {
         });
     }
 }
-

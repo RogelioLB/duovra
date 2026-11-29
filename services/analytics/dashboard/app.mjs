@@ -1,4 +1,4 @@
-import {METRICS,HISTOGRAM_EDGES,utcDay,offsetDay,rangeFor,hourlyRange,previousRange,validateRange,statsUrl,normalizeStats,metricDisplayValue,categoryValues,countTotal,dailyPoints,chartState,isMean,percentileRange,growth,uncleanRate} from './model.mjs';
+import {METRICS,HISTOGRAM_EDGES,utcDay,offsetDay,rangeFor,previousRange,validateRange,statsUrl,normalizeStats,metricDisplayValue,categoryValues,countTotal,dailyPoints,chartState,isMean,percentileRange,growth,uncleanRate} from './model.mjs';
 import {translate} from './i18n.mjs';
 
 const $=id=>document.getElementById(id);
@@ -43,7 +43,7 @@ function setDates(){
   const today=utcDay();const earliest=offsetDay(today,-89);
   for(const input of [$('from'),$('to')]){input.min=earliest;input.max=today;}
   if($('period').value!=='custom'){
-    const range=$('period').value==='24h'?hourlyRange():rangeFor(Number($('period').value),today);
+    const range=rangeFor(Number($('period').value),today);
     $('from').value=range.from;$('to').value=range.to;
   }
 }
@@ -77,8 +77,7 @@ async function requestStats(requested,signal){
 async function load(){
   if(signedOut)return;
   const selectedComparison=$('compare').value;
-  const requested={...($('period').value==='24h'?hourlyRange():{from:$('from').value,to:$('to').value}),version:$('version').value};
-  if(requested.hours===24){$('from').value=requested.from;$('to').value=requested.to;}
+  const requested={from:$('from').value,to:$('to').value,version:$('version').value};
   if(!validateRange(requested.from,requested.to)){setStatus('invalidRange');return;}
   controller?.abort();const current=new AbortController();controller=current;
   clearPrivate();setVersions([],requested.version);$('auth').hidden=true;setStatus('loading');
@@ -113,14 +112,18 @@ function githubNote(){
 }
 function renderCards(){
   $('cards').replaceChildren(...labels[tab].map(metric=>{
-    if(metric==='activeInstallations')return card(metric,data.activeInstallations,t('activeNote'),comparison?.activeInstallations??null);
+    if(metric==='activeInstallations'){
+      // Mes natural: solo si el periodo lo cubre desde su primer día (si no, sería una cifra parcial).
+      const month=[...(data.activeMonths??[])].reverse().find(m=>m.complete&&m.value!==null);
+      return card(metric,data.activeInstallations,t('activeNote')+(month?' · '+t('activeMonth')+' '+month.month+': '+format(month.value,'opens'):''),comparison?.activeInstallations??null);
+    }
     if(metric==='githubDownloads')return card(metric,data.githubDownloads,githubNote());
     const category=METRICS[metric].length>1;
     const value=category?countTotal(data,metric):metricDisplayValue(data,metric,METRICS[metric][0]);
     const ref=comparison?(category?countTotal(comparison,metric):metricDisplayValue(comparison,metric,METRICS[metric][0])):null;
     const total=metric==='session_seconds'?data.metrics.find(r=>r.metric===metric&&r.key==='total'):null;
     const note=t(metric==='session_seconds'?'sessionMeanNote':metric==='startup_ms'?'meanNote':metric==='new_installations'?'participationNote':metric==='unexpected_closes'?'uncleanNote':category?'categoryNote':'countNote');
-    return card(metric,value,note+(total?.samples?' · '+t('sessionTotal')+': '+format(total.value,metric):''),ref);
+    return card(metric,value,note+(total?.samples?' · '+t('sessionCount')+': '+format(total.samples,'opens'):''),ref);
   }));
   if(tab==='stability')$('cards').append(card('uncleanRate',uncleanRate(data),t('uncleanRateNote'),comparison?uncleanRate(comparison):null));
 }

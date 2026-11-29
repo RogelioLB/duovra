@@ -1,6 +1,6 @@
 import { accessConfig, boundedJson, verifyAccess } from "./access.mjs";
 import { dayAt, earliestDay, LIVE_DAYS, MAX_BODY_BYTES, parseRange, validateBatch } from "./contract.mjs";
-import { ingest, purge, readStats, IngestCapacityError, budgetLimits } from "./database.mjs";
+import { ingest, purge, readStats, IngestCapacityError, budgetLimits, minReports } from "./database.mjs";
 import { githubDownloads } from "./github.mjs";
 import { clearCookie, finishLogin, FLOW_COOKIE, googleConfig, SESSION_COOKIE, startLogin, verifySession } from "./google-auth.mjs";
 
@@ -43,7 +43,9 @@ const SIGNED_OUT = '<h1>Sesión cerrada · Signed out</h1><a href="/auth/login">
 const DENIED = '<h1>Acceso denegado · Access denied</h1><p>Esta cuenta no está autorizada. · This account is not authorized.</p><a href="/auth/login">Reintentar · Retry</a>';
 function originIp(request) {
   const ip = request.headers.get("CF-Connecting-IP");
-  // Se usa solo como clave efímera del limitador nativo, nunca en D1.
+  // Tratamiento de seguridad separado de Analytics: la IP solo se usa como clave efímera del limitador
+  // nativo de Cloudflare (ventana de 60 s, local a cada ubicación). Nunca se escribe en D1, no se
+  // registra, no se combina con el contenido del lote y no interviene en ninguna estadística.
   return typeof ip === "string" && ip.length <= 45 && /^[\da-f:.]+$/i.test(ip) ? ip : null;
 }
 // Rol del despliegue. Sin rol: un único Worker en dominio propio (ingestión pública por ruta y
@@ -152,13 +154,11 @@ export function createWorker({ fetcher = fetch, clock = Date.now } = {}) {
           if (!await authorized(request, config, fetcher, now)) return failure(403, "forbidden");
           const range = parseRange(url, now);
           if (!range) return failure(400, "invalid_range");
-          const stats = await readStats(env.ANALYTICS, range, now);
+          const stats = await readStats(env.ANALYTICS, range, now, { threshold: minReports(env) });
           const github = await githubDownloads({ fetcher, now, token: env.GITHUB_TOKEN });
           return json(200, {
-            range: { from: range.from, to: range.to, ...(range.hours === 24 ? {
-              hours: 24, fromHour: range.fromHour, toHour: range.toHour
-            } : {}) },
-            ...stats, ...github,
+            range: { from: range.from, to: range.to },
+            ...stats, ...github, threshold: minReports(env),
             retention: { liveDays: LIVE_DAYS, earliestDay: earliestDay(now), today: dayAt(now) }
           });
         }

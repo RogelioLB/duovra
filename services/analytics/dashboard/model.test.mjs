@@ -1,23 +1,23 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {rangeFor,hourlyRange,previousRange,validateRange,normalizeStats,metricDisplayValue,categoryValues,countTotal,dailyPoints,chartState,statsUrl,utcDay,percentileRange,growth} from './model.mjs';
+import {rangeFor,estimatedSum,previousRange,validateRange,normalizeStats,metricDisplayValue,categoryValues,countTotal,dailyPoints,chartState,statsUrl,utcDay,percentileRange,growth} from './model.mjs';
 import {dictionaries} from './i18n.mjs';
 import {parseRange,METRICS as serverMetrics} from '../contract.mjs';
 import {METRICS as clientMetrics} from './model.mjs';
 const range={from:'2026-11-26',to:'2026-11-28'};
 const raw={range,versions:['1.0.12','1.0.12','<private>'],metrics:[
   {metric:'opens',key:'total',value:0},
-  {metric:'startup_ms',key:'total',value:420,samples:3},
-  {metric:'ram_mib',key:'backend',value:150,samples:2},
-  {metric:'ram_mib',key:'webview',value:100,samples:0},
+  {metric:'startup_ms',key:'total',value:null,samples:3,counts:[0,1,2,0,0,0,0,0,0]},
+  {metric:'ram_mib',key:'backend',value:null,samples:2,counts:[0,0,2,0,0,0,0,0,0]},
+  {metric:'ram_mib',key:'webview',value:null,suppressed:true},
   {metric:'models',key:'claude_haiku',value:4},
   {metric:'models',key:'codex_gpt6',value:2},
   {metric:'models',key:'arbitrary private name',value:5}
 ],series:[
   {day:'2026-11-26',metric:'opens',key:'total',value:0},
   {day:'2026-11-28',metric:'opens',key:'total',value:0},
-  {day:'2026-11-26',metric:'startup_ms',key:'total',value:300,samples:2},
-  {day:'2026-11-28',metric:'startup_ms',key:'total',value:120,samples:1},
+  {day:'2026-11-26',metric:'startup_ms',key:'total',value:null,samples:2,counts:[0,0,2,0,0,0,0,0,0]},
+  {day:'2026-11-28',metric:'startup_ms',key:'total',value:null,samples:1,counts:[0,1,0,0,0,0,0,0,0]},
   {day:'2026-11-25',metric:'opens',key:'total',value:999}
 ],activeInstallations:0,githubDownloads:null,retention:{liveDays:82,earliestDay:'2026-09-08'}};
 const data=normalizeStats(raw,range);
@@ -46,11 +46,18 @@ test('zero is distinct from absent data and missing days remain gaps',()=>{
   assert.equal(data.activeInstallations,0);
   assert.equal(data.githubDownloads,null);
 });
-test('sample-weighted means use the denominator, including daily values',()=>{
-  assert.equal(metricDisplayValue(data,'startup_ms'),140);
-  assert.deepEqual(dailyPoints(data,'startup_ms').map(p=>p.value),[150,null,120]);
-  assert.equal(metricDisplayValue(data,'ram_mib','backend'),75);
-  assert.equal(metricDisplayValue(data,'ram_mib','webview'),null);
+test('measures are estimated from ranges, never presented as exact values',()=>{
+  // Puntos medios: 251-500 → 375,5; 501-1000 → 750,5.
+  assert.equal(metricDisplayValue(data,'startup_ms'),(375.5+2*750.5)/3);
+  assert.deepEqual(dailyPoints(data,'startup_ms').map(p=>p.value),[750.5,null,375.5]);
+  assert.equal(data.metrics.find(r=>r.metric==='startup_ms').estimated,true);
+  assert.equal(metricDisplayValue(data,'ram_mib','backend'),96.5);
+  assert.equal(metricDisplayValue(data,'ram_mib','webview'),null,'cifra suprimida por el umbral');
+  assert.equal(data.metrics.find(r=>r.metric==='ram_mib'&&r.key==='webview').suppressed,true);
+  // El intervalo abierto final usa su límite inferior: la media nunca se exagera.
+  assert.equal(estimatedSum('cpu_percent',[0,0,0,0,0,0,0,0,2]),182);
+  const inconsistent=normalizeStats({...raw,metrics:[{metric:'cpu_percent',key:'backend',value:null,samples:3,counts:[0,1,0,0,0,0,0,0,0]}]},range);
+  assert.equal(metricDisplayValue(inconsistent,'cpu_percent','backend'),null,'un histograma incoherente no se muestra');
 });
 test('only closed metric keys and semantic versions are accepted',()=>{
   assert.deepEqual(clientMetrics,serverMetrics);
@@ -67,20 +74,12 @@ test('wrong-range response rejected and duplicates not double counted',()=>{
 test('ES and EN contain matching keys',()=>{
   assert.deepEqual(Object.keys(dictionaries.es).sort(),Object.keys(dictionaries.en).sort());
 });
-test('hourly range has 24 distinct UTC buckets across midnight',()=>{
-  const req=hourlyRange(Date.parse('2026-11-28T03:14:00Z'));
-  const bounds={...req,fromHour:4,toHour:3};
-  const hourly=normalizeStats({...raw,range:bounds,series:[
-    {day:'2026-11-27',hour:4,metric:'opens',key:'total',value:2},
-    {day:'2026-11-28',hour:3,metric:'opens',key:'total',value:3},
-    {day:'2026-11-27',hour:3,metric:'opens',key:'total',value:999}
-  ]},req);
-  const points=dailyPoints(hourly,'opens');
-  assert.equal(points.length,24);
-  assert.deepEqual(points[0],{day:'2026-11-27',hour:4,value:2});
-  assert.deepEqual(points.at(-1),{day:'2026-11-28',hour:3,value:3});
-  assert.equal(points[1].value,null);
-  assert.throws(()=>normalizeStats({...raw,range:{...bounds,fromHour:3}},req),TypeError);
+test('no hourly granularity: hourly ranges and hourly rows are rejected',()=>{
+  assert.throws(()=>normalizeStats({...raw,range:{...range,hours:24,fromHour:4,toHour:3}},range),TypeError);
+  assert.throws(()=>normalizeStats(raw,{...range,hours:24}),TypeError);
+  const hourly=normalizeStats({...raw,series:[{day:'2026-11-26',hour:4,metric:'opens',key:'total',value:2}]},range);
+  assert.deepEqual(dailyPoints(hourly,'opens').map(p=>p.value),[null,null,null]);
+  assert.equal(new URL(statsUrl({...range,version:'all',hours:24,offset:24}),'https://example.invalid').searchParams.has('hours'),false);
 });
 test('histogram quantiles are ranges only with sufficient valid samples',()=>{
   const normalized=normalizeStats({...raw,metrics:[{metric:'cpu_percent',key:'backend',value:300,samples:20,counts:[0,10,0,5,3,0,0,0,2]}]},range);
@@ -95,25 +94,26 @@ test('comparison never divides by zero or uses an uncovered period',()=>{
   assert.deepEqual(previousRange(range,'2026-09-08'),{from:'2026-11-23',to:'2026-11-25'});
   assert.equal(previousRange(range,'2026-11-24'),null);
   assert.equal(previousRange({...range,hours:24},'2026-09-08'),null);
-  assert.deepEqual(previousRange({from:'2026-11-27',to:'2026-11-28',hours:24,fromHour:4,toHour:3},'2026-09-08'),{from:'2026-11-26',to:'2026-11-27',hours:24,offset:24,fromHour:4,toHour:3});
   assert.equal(growth(20,0),null);
   assert.equal(growth(null,20),null);
   assert.equal(growth(30,20),50);
 });
-test('active installations are distinct totals and bucket counts, not summed',()=>{
-  const observed=normalizeStats({...raw,activeInstallations:3,activeSeries:[
+test('active installations: daily mean and calendar month, never summed across days',()=>{
+  const observed=normalizeStats({...raw,activeInstallations:2.5,activeSeries:[
     {day:'2026-11-26',value:2},{day:'2026-11-28',value:3}
-  ]},range);
-  assert.equal(observed.activeInstallations,3);
+  ],activeMonths:[{month:'2026-11',value:4,complete:false},{month:'2026-10',value:9,complete:true},{month:'2026-13',value:1}]},range);
+  assert.equal(observed.activeInstallations,2.5);
+  assert.deepEqual(observed.activeMonths,[{month:'2026-10',value:9,complete:true},{month:'2026-11',value:4,complete:false}]);
   assert.deepEqual(dailyPoints(observed,'activeInstallations').map(p=>p.value),[2,null,3]);
   const duplicate=normalizeStats({...raw,activeSeries:[
     {day:'2026-11-26',value:2},{day:'2026-11-26',value:3}
   ]},range);
   assert.equal(dailyPoints(duplicate,'activeInstallations')[0].value,null);
 });
-test('session duration is sample weighted while raw sum remains available',()=>{
-  const observed=normalizeStats({...raw,metrics:[{metric:'session_seconds',key:'total',value:300,samples:2}]},range);
-  assert.equal(metricDisplayValue(observed,'session_seconds'),150);
-  assert.equal(observed.metrics[0].value,300);
+test('session duration comes from a histogram of sessions',()=>{
+  const observed=normalizeStats({...raw,metrics:[{metric:'session_seconds',key:'total',value:null,samples:2,counts:[0,2,0,0,0,0,0,0,0]}]},range);
+  assert.equal(metricDisplayValue(observed,'session_seconds'),180.5);
+  assert.equal(observed.metrics[0].samples,2);
+  assert.equal(normalizeStats({...raw,metrics:[{metric:'session_seconds',key:'total',value:300,samples:2}]},range).metrics[0].value,null,'una suma exacta sin histograma no se admite');
 });
 

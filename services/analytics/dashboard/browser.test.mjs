@@ -16,10 +16,10 @@ const server=createServer(async(req,res)=>{
     if(!authorized){res.writeHead(403);res.end();return;}
     const range=parseRange(url);
     if(!range){res.writeHead(400);res.end();return;}
-    const metrics=[{metric:'opens',key:'total',value:17},{metric:'messages',key:'total',value:23},{metric:'startup_ms',key:'total',value:10000,samples:20,counts:[0,20,0,0,0,0,0,0,0]},{metric:'cpu_percent',key:'backend',value:0,samples:20,counts:[20,0,0,0,0,0,0,0,0]}];
-    const series=metrics.flatMap(row=>[range.from,range.to].filter((d,i,a)=>a.indexOf(d)===i).map(day=>({day,...(range.hours?{hour:day===range.from?range.fromHour:range.toHour}:{}),...row})));
+    const metrics=[{metric:'opens',key:'total',value:17},{metric:'messages',key:'total',value:23},{metric:'startup_ms',key:'total',value:null,samples:20,counts:[0,20,0,0,0,0,0,0,0]},{metric:'cpu_percent',key:'backend',value:null,samples:20,counts:[20,0,0,0,0,0,0,0,0]},{metric:'active_installations',key:'day',value:3}];
+    const series=metrics.flatMap(row=>[range.from,range.to].filter((d,i,a)=>a.indexOf(d)===i).map(day=>({day,...row})));
     res.setHeader('Content-Type','application/json');
-    res.end(JSON.stringify({range,metrics,series,activeInstallations:3,versions:['1.0.12'],githubDownloads:null,retention:{liveDays:82,earliestDay:earliestDay()}}));return;
+    res.end(JSON.stringify({range,metrics,series,activeInstallations:3,activeSeries:[{day:range.to,value:3}],activeMonths:[],threshold:3,versions:['1.0.12'],githubDownloads:null,retention:{liveDays:82,earliestDay:earliestDay()}}));return;
   }
   const name=url.pathname==='/'?'index.html':url.pathname.slice(1);
   if(!allowed.has(name)){res.writeHead(404);res.end();return;}
@@ -42,9 +42,10 @@ try{
   assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
   await page.locator('#tab-performance').click();
   assert.match(await page.locator('#breakdowns').textContent(),/P95/);
-  await page.locator('#period').selectOption('24h');
+  assert.equal(await page.locator('#period option[value="24h"]').count(),0,'sin filtro horario');
+  await page.locator('#period').selectOption('7');
   await page.locator('#filters button').click();await page.locator('#dashboard').waitFor({state:'visible'});
-  assert.equal(await page.locator('#chart-rows tr').count(),24);
+  assert.equal(await page.locator('#chart-rows tr').count(),7);
   await page.locator('#compare').selectOption('previous');
   await page.locator('#filters button').click();await page.locator('#dashboard').waitFor({state:'visible'});
   assert.match(await page.locator('#cards').textContent(),/0\s*%/);
@@ -60,7 +61,7 @@ try{
   assert.equal(await page.evaluate(async()=>('caches' in self?(await caches.keys()).length:0)),0);
   assert.deepEqual(errors,[]);
   await context.close();
-  console.log('Dashboard smoke: mobile, filters, comparison, percentiles, ES/EN, no cache and logout passed (synthetic).');
+  console.log('Dashboard smoke: mobile, daily filters, comparison, percentiles, ES/EN, no cache and logout passed (synthetic).');
 }finally{
   if(browser)await browser.close();
   await new Promise(resolve=>server.close(resolve));

@@ -3,7 +3,7 @@ import { getLocale } from '../i18n';
 import { invoke } from './tauriTransport';
 
 export type TelemetryDecision = 'pending' | 'disabled' | 'enabled' | 'unavailable';
-export type TelemetryMetric = 'opens' | 'new_installations' | 'messages' | 'session_seconds' | 'startup_ms' | 'unexpected_closes'
+export type TelemetryMetric = 'opens' | 'new_installations' | 'active_installations' | 'messages' | 'session_seconds' | 'startup_ms' | 'unexpected_closes'
   | 'models' | 'features' | 'language' | 'errors' | 'failed_operations' | 'ram_mib' | 'cpu_percent';
 /**
  * Estado que publica el backend. Distingue el servicio (no configurado, configurado, inaccesible), el
@@ -23,8 +23,8 @@ export type TelemetryStatus = {
   noticeRevision: number;
 };
 export type TelemetryFeature = 'chat' | 'projects' | 'context' | 'activity' | 'workbench' | 'live_preview' | 'settings' | 'plans' | 'questions' | 'worktrees' | 'backup' | 'restore' | 'export';
-/** Las 13 métricas que se originan en el equipo (las otras dos del catálogo se calculan en el servidor). */
-export const TELEMETRY_METRICS: TelemetryMetric[] = ['opens', 'new_installations', 'messages', 'session_seconds', 'startup_ms',
+/** Las 14 métricas que se agregan en el equipo (la 15.ª del catálogo, descargas de GitHub, es externa). */
+export const TELEMETRY_METRICS: TelemetryMetric[] = ['opens', 'new_installations', 'active_installations', 'messages', 'session_seconds', 'startup_ms',
   'unexpected_closes', 'models', 'features', 'language', 'errors', 'failed_operations', 'ram_mib', 'cpu_percent'];
 const unavailable: TelemetryStatus = { decision: 'unavailable', available: false, service: 'unconfigured', mode: 'consent',
   notice: 'not_applicable', automatic: 'inactive', automaticMetrics: [], consentMetrics: TELEMETRY_METRICS, noticeRevision: 0 };
@@ -45,16 +45,21 @@ export function useTelemetryStatus() {
 
 /**
  * El aviso aparece una sola vez por perfil local y solo con Analytics configurado:
- * - Régimen de consentimiento: hasta que haya una decisión explícita (aceptar o rechazar).
- * - Régimen automático o mixto: hasta cerrar con «Continuar» el aviso informativo vigente; queda
- *   registrado en el backend (`telemetry-v1.sqlite3`, tabla `automatic`) como información recibida,
- *   nunca como consentimiento, y solo reaparece si cambia su revisión por un cambio material.
- * Escape o un fallo al guardar solo lo ocultan en esta sesión, sin recopilar nada.
+ * - Solo opcionales: hasta que haya una decisión explícita (aceptar o rechazar).
+ * - Con estadísticas automáticas: hasta registrar que el aviso vigente se ha mostrado (tabla `automatic`,
+ *   información recibida, nunca consentimiento) y hasta que haya una decisión sobre las opcionales.
+ *   Solo reaparece si cambia su revisión por un cambio material.
+ * Un rechazo se guarda y no vuelve a preguntarse. Escape o un fallo al guardar solo lo ocultan en esta
+ * sesión, sin decidir ni recopilar nada.
  */
 export function shouldShowTelemetryNotice(current: (Pick<TelemetryStatus, 'decision' | 'available'> & Partial<TelemetryStatus>) | null, dismissed: boolean): boolean {
   if (!current || !current.available || dismissed) return false;
   // Sin campos de régimen (backend anterior): régimen de consentimiento, pendiente solo sin decisión.
-  return (current.notice ?? (current.decision === 'pending' ? 'pending' : 'shown')) === 'pending';
+  const notice = current.notice ?? (current.decision === 'pending' ? 'pending' : 'shown');
+  if (notice === 'pending') return true;
+  // Aviso ya mostrado pero sin decisión sobre las opcionales (p. ej. falló al guardarla): se pregunta solo eso.
+  return current.mode !== undefined && current.mode !== 'consent' && notice === 'shown'
+    && current.decision === 'pending' && (current.consentMetrics?.length ?? 0) > 0;
 }
 /** Informativo cuando la build tiene métricas automáticas; en otro caso es una solicitud de consentimiento. */
 export function telemetryNoticeKind(current: TelemetryStatus | null): 'informative' | 'consent' {
@@ -156,9 +161,19 @@ async function change(command: string, args: Record<string, boolean>, retires: b
 export function setTelemetryConsent(enabled: boolean): Promise<void> {
   return change('telemetry_set_consent', { enabled }, !enabled);
 }
-/** «Continuar» del aviso informativo: registra que la información se ha mostrado. No es consentimiento. */
+/** Registra que el aviso informativo se ha mostrado. No es consentimiento. */
 export function acknowledgeTelemetryNotice(): Promise<void> {
   return change('telemetry_acknowledge_notice', {}, false);
+}
+/**
+ * Elección del aviso inicial. Con estadísticas automáticas, primero registra que el aviso se ha mostrado
+ * (información, no consentimiento) y después la decisión explícita sobre las opcionales; las dos opciones
+ * del aviso pasan por aquí con el mismo número de pasos. Sin automáticas, solo guarda la decisión.
+ */
+export async function completeTelemetryNotice(optional: boolean): Promise<void> {
+  if (status && status.mode !== 'consent' && status.notice === 'pending') await acknowledgeTelemetryNotice();
+  if (status && status.consentMetrics.length === 0) return;
+  await setTelemetryConsent(optional);
 }
 /** Oposición al régimen automático (RGPD art. 21) o su retirada. */
 export function setTelemetryObjection(objected: boolean): Promise<void> {

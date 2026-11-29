@@ -80,7 +80,7 @@ fn el_cliente_real_y_el_worker_real_comparten_contrato_reintento_y_revocacion() 
         std::fs::create_dir(&dir).unwrap();
         let path = dir.join("telemetry.sqlite3");
         let (t, worker) = client_for(path.clone(), reception.url());
-        // Antes del consentimiento: ningún envío, ninguna base local, ningún identificador.
+        // Antes del consentimiento: ningún envío y ninguna base local.
         t.record(Event::Message {});
         tokio::time::sleep(Duration::from_millis(300)).await;
         assert!(reception.stats().await["log"].as_array().unwrap().is_empty());
@@ -108,18 +108,24 @@ fn el_cliente_real_y_el_worker_real_comparten_contrato_reintento_y_revocacion() 
         assert_eq!(metric(&stats, "language", "es").unwrap()["value"], 1);
         let startup = metric(&stats, "startup_ms", "total").expect("arranque con histograma");
         assert_eq!(startup["samples"], 1);
+        assert!(startup["value"].is_null(), "las medidas solo llegan como histograma, sin valor exacto");
         assert_eq!(startup["counts"].as_array().unwrap().iter().map(|c| c.as_i64().unwrap()).sum::<i64>(), 1);
         // El cliente añade además su propio muestreo periódico de RAM del backend.
         assert!(metric(&stats, "ram_mib", "backend").unwrap()["samples"].as_i64().unwrap() >= 1);
-        assert_eq!(stats["stats"]["activeInstallations"], 1);
+        // Instalaciones activas por contribución local limitada: 1 por día y 1 por mes, sin identificador.
+        assert_eq!(metric(&stats, "active_installations", "day").unwrap()["value"], 1);
+        assert_eq!(metric(&stats, "active_installations", "month").unwrap()["value"], 1);
+        assert_eq!(metric(&stats, "new_installations", "total").unwrap()["value"], 1);
+        assert_eq!(stats["receipts"], stats["accepted"], "un recibo de deduplicación por lote aceptado, sin filas por lote");
+        assert_eq!(stats["stats"]["activeMonths"][0]["value"], 1);
         // Solo las claves del contrato: ningún texto, ruta, modelo exacto ni identificador personal.
         for entry in log {
             let batch: serde_json::Value = serde_json::from_str(entry["body"].as_str().unwrap()).unwrap();
             let keys: Vec<_> = batch.as_object().unwrap().keys().cloned().collect();
-            assert_eq!(keys, ["batchId", "events", "installationId", "version"]);
+            assert_eq!(keys, ["batchId", "events", "schema", "scope", "version"], "sin identificador de instalación");
             for event in batch["events"].as_array().unwrap() {
                 for key in event.as_object().unwrap().keys() {
-                    assert!(["day", "hour", "metric", "key", "value", "samples", "counts"].contains(&key.as_str()), "{key}");
+                    assert!(["day", "metric", "key", "value", "counts"].contains(&key.as_str()), "{key}");
                 }
             }
         }
@@ -133,7 +139,7 @@ fn el_cliente_real_y_el_worker_real_comparten_contrato_reintento_y_revocacion() 
         worker.join().unwrap();
         let store = Store::open(&path).unwrap();
         assert_eq!(store.status().unwrap(), Consent::Disabled);
-        for table in ["events", "pending"] {
+        for table in ["aggregates", "outbox"] {
             let count: i64 = store.0.query_row(&format!("SELECT count(*) FROM {table}"), [], |r| r.get(0)).unwrap();
             assert_eq!(count, 0, "{table}");
         }
