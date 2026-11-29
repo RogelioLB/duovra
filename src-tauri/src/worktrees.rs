@@ -150,11 +150,27 @@ pub fn same_path(a: &str, b: &str) -> bool {
     if eq(&na, &nb) {
         return true;
     }
-    // Rutas que existen escritas de otra forma: nombres cortos 8.3 de Windows (`RUNNER~1`),
-    // enlaces o `..`. Git siempre informa la ruta larga.
-    match (std::fs::canonicalize(&na), std::fs::canonicalize(&nb)) {
-        (Ok(ca), Ok(cb)) => eq(&normalize(&ca.to_string_lossy()), &normalize(&cb.to_string_lossy())),
+    // Rutas escritas de otra forma: nombres cortos 8.3 de Windows (`RUNNER~1`), enlaces o `..`.
+    // Git siempre informa la ruta larga. Una ruta que ya no existe (worktree movido) se resuelve
+    // desde su antecesor existente más cercano.
+    match (canonical_lenient(Path::new(&na)), canonical_lenient(Path::new(&nb))) {
+        (Some(ca), Some(cb)) => eq(&normalize(&ca.to_string_lossy()), &normalize(&cb.to_string_lossy())),
         _ => false,
+    }
+}
+
+/// `canonicalize` del antecesor existente más cercano seguido de los componentes que faltan.
+/// No acepta `..` en la parte inexistente, que no se puede resolver sin el sistema de archivos.
+fn canonical_lenient(path: &Path) -> Option<PathBuf> {
+    let mut tail = Vec::new();
+    let mut current = path;
+    loop {
+        if let Ok(base) = std::fs::canonicalize(current) {
+            return Some(tail.iter().rev().fold(base, |acc: PathBuf, part| acc.join(part)));
+        }
+        let name = current.file_name()?;
+        tail.push(name.to_owned());
+        current = current.parent()?;
     }
 }
 
@@ -719,6 +735,22 @@ mod tests {
         assert!(list[1].locked);
         assert!(list[2].detached && list[2].prunable && list[2].branch.is_none());
         assert!(same_path("C:/repo.worktrees/feat/", &list[1].path));
+    }
+
+    #[test]
+    fn reconoce_una_ruta_que_ya_no_existe_escrita_de_otra_forma() {
+        // Reproduce el caso del runner de CI (`RUNNER~1` frente a la ruta larga que guarda Git) sin
+        // depender de nombres 8.3: la carpeta ya se ha movido y solo existe su antecesor.
+        let base = std::env::temp_dir().join(format!("duovra-ruta-{}", crate::util::new_id()));
+        std::fs::create_dir_all(base.join("sub")).unwrap();
+        let gone = base.join("movido").join(".git");
+        let other = base.join("sub").join("..").join("movido").join(".git");
+        assert!(!gone.exists());
+        assert!(same_path(&gone.to_string_lossy(), &other.to_string_lossy()));
+        assert!(!same_path(&gone.to_string_lossy(), &base.join("otro").join(".git").to_string_lossy()));
+        // `..` en la parte inexistente no se resuelve: nunca se da por igual.
+        assert!(!same_path(&base.join("x").join("..").join("movido").to_string_lossy(), &base.join("movido").to_string_lossy()));
+        std::fs::remove_dir_all(&base).unwrap();
     }
 
     #[test]
