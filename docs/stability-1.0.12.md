@@ -911,3 +911,7 @@ Decisión del responsable que sustituye la aceptación obligatoria. Detalle téc
 | Contratos y suites | Node 46/46 (incluida la apertura explícita), TypeScript 0, Vitest 346/346 | local |
 
 No verificado aquí: descargas de GitHub en el panel de QA («No disponible» por el cupo anónimo de la API, conocido). Sin `GITHUB_TOKEN` no hay cifra.
+
+## Publicación (29/11/2026)
+
+Release v1.0.12 publicada como *latest* (205361b). Validación de los artefactos firmados en Windows Sandbox y actualización real desde 1.0.11 por el canal público: correctas. Dos escenarios no concluyentes, no contabilizados. Detalle: [release-1.0.12-publication.md](release-1.0.12-publication.md).

@@ -138,6 +138,8 @@ Siguen el plan ([release-1.0.12-plan.md](release-1.0.12-plan.md), fases D y E): 
 
 ## Activación de Analytics v2 (29/11/2026, autorizada)
 
+**1.0.12 publicada el 29/11/2026.** Estado, comprobaciones y recuperación: [release-1.0.12-publication.md](release-1.0.12-publication.md).
+
 Requisitos cumplidos (ver `services/analytics/legal-basis.json`):
 
 1. **Responsable identificado:** Javier Yagües (España), duovra.dev@gmail.com.
