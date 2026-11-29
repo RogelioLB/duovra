@@ -1,6 +1,8 @@
 # Política de privacidad / Privacy policy — Duovra
 
-**Versión 2.0 para Duovra 1.0.12.** Cubre la aplicación de escritorio Duovra (estadísticas de uso, reportes de errores y actualizaciones) y la web oficial `duovra.vercel.app`. Este documento describe el tratamiento implementado; no constituye una certificación de cumplimiento jurídico.
+**Versión 2.1 para Duovra 1.0.12.** Cubre la aplicación de escritorio Duovra (estadísticas de uso, reportes de errores y actualizaciones) y la web oficial `duovra.pages.dev`. Este documento describe el tratamiento implementado; no constituye una certificación de cumplimiento jurídico.
+
+Publicada en la web oficial: [español](https://duovra.pages.dev/privacidad) · [English](https://duovra.pages.dev/en/privacy). / *Published on the official website in Spanish and English.*
 
 *Fecha de entrada en vigor: 29 de noviembre de 2026.*
 
@@ -56,13 +58,18 @@ Si la búsqueda automática de actualizaciones está activada, Duovra consulta a
 
 ### 6. Web oficial
 
-La web `duovra.vercel.app` está alojada en Vercel Inc. Para servir las páginas, Vercel trata tu dirección IP y datos técnicos de la petición según su propia política de privacidad. La web **no usa cookies, analítica ni herramientas de medición**, no tiene formularios y no recoge datos personales. Los enlaces de descarga llevan a GitHub, y los enlaces de apoyo (Ko-fi y Giveth) abren esas plataformas, que tratan tus datos según sus propias condiciones; Duovra no recibe información de tus visitas ni de tus aportaciones salvo lo que esas plataformas muestren públicamente.
+La web oficial `duovra.pages.dev` es un sitio estático alojado en **Cloudflare, Inc.**, que actúa como **encargado del tratamiento** (apartado 7). Para entregar las páginas y proteger el servicio, Cloudflare trata tu dirección IP y los datos técnicos de la petición (navegador, página solicitada, fecha). Duovra no activa registros de acceso, analítica de Cloudflare ni ninguna otra medición, y no recibe esos datos. Base jurídica: interés legítimo en ofrecer la web de forma segura (art. 6.1.f RGPD).
+
+La web **no usa cookies, analítica ni herramientas de medición**, no carga recursos de terceros, no tiene formularios y no recoge datos personales. Los enlaces de descarga llevan a GitHub, y los enlaces de apoyo (Ko-fi y Giveth) abren esas plataformas, que tratan tus datos según sus propias condiciones; Duovra no recibe información de tus visitas ni de tus aportaciones salvo lo que esas plataformas muestren públicamente. Las aportaciones son donaciones voluntarias: no dan acceso a funciones, ventajas ni contenidos.
+
+La dirección anterior, `duovra.vercel.app`, **solo redirige** a la web actual durante un periodo de transición, para que funcionen los enlaces de versiones anteriores de Duovra. Ya no sirve contenido, analítica ni medición; para responder con la redirección, Vercel Inc. trata la dirección IP y los datos técnicos de la petición según su propia declaración de privacidad.
 
 ### 7. Proveedores y transferencias internacionales
 
-- **Cloudflare, Inc.** (Workers y D1) recibe las estadísticas y los reportes como **encargado del tratamiento**, en virtud de su acuerdo de tratamiento de datos (Cloudflare Customer DPA), incorporado a las condiciones del servicio. Cloudflare también trata metadatos de red para operar y proteger su red bajo su propia política de privacidad.
+- **Cloudflare, Inc.** (Pages, Workers y D1) aloja la web y recibe las estadísticas y los reportes como **encargado del tratamiento**, en virtud de su acuerdo de tratamiento de datos (Cloudflare Customer DPA), incorporado a las condiciones del servicio. Cloudflare también trata metadatos de red para operar y proteger su red bajo su propia política de privacidad.
 - **GitHub, Inc.** aloja el repositorio privado de reportes y distribuye las versiones y actualizaciones.
 - **Google** se usa solo para que el responsable acceda al panel privado de estadísticas; no recibe tus datos.
+- **Vercel Inc.** solo sirve la redirección de la dirección anterior de la web (apartado 6).
 - Cloudflare y GitHub pueden tratar datos fuera del Espacio Económico Europeo (incluido EE. UU.). En el caso de Cloudflare, las transferencias se amparan en su certificación del **Marco de Privacidad de Datos UE-EE. UU.** y, de forma subsidiaria, en las **cláusulas contractuales tipo** de la Comisión Europea incluidas en su DPA.
 
 ### 8. Tus derechos
@@ -132,13 +139,18 @@ If automatic update checks are enabled, Duovra checks the public latest-version 
 
 ### 6. Official website
 
-The website `duovra.vercel.app` is hosted by Vercel Inc. To serve the pages, Vercel processes your IP address and technical request data under its own privacy policy. The website **uses no cookies, analytics or measurement tools**, has no forms and collects no personal data. Download links lead to GitHub, and support links (Ko-fi and Giveth) open those platforms, which process your data under their own terms; Duovra receives no information about your visits or contributions beyond what those platforms show publicly.
+The official website `duovra.pages.dev` is a static site hosted by **Cloudflare, Inc.**, acting as **processor** (section 7). To deliver the pages and protect the service, Cloudflare processes your IP address and technical request data (browser, requested page, date). Duovra does not enable access logs, Cloudflare analytics or any other measurement, and does not receive that data. Legal basis: legitimate interest in offering the website securely (GDPR Art. 6(1)(f)).
+
+The website **uses no cookies, analytics or measurement tools**, loads no third-party resources, has no forms and collects no personal data. Download links lead to GitHub, and support links (Ko-fi and Giveth) open those platforms, which process your data under their own terms; Duovra receives no information about your visits or contributions beyond what those platforms show publicly. Contributions are voluntary donations: they give no access to features, perks or content.
+
+The previous address, `duovra.vercel.app`, **only redirects** to the current website during a transition period, so links from earlier Duovra versions keep working. It no longer serves content, analytics or measurement; to answer with the redirect, Vercel Inc. processes the IP address and technical request data under its own privacy statement.
 
 ### 7. Providers and international transfers
 
-- **Cloudflare, Inc.** (Workers and D1) receives statistics and bug reports as **processor**, under its data processing addendum (Cloudflare Customer DPA), incorporated into its terms of service. Cloudflare also processes network metadata to operate and protect its network under its own privacy policy.
+- **Cloudflare, Inc.** (Pages, Workers and D1) hosts the website and receives statistics and bug reports as **processor**, under its data processing addendum (Cloudflare Customer DPA), incorporated into its terms of service. Cloudflare also processes network metadata to operate and protect its network under its own privacy policy.
 - **GitHub, Inc.** hosts the private bug-report repository and distributes releases and updates.
 - **Google** is used only for the controller to sign in to the private statistics dashboard; it does not receive your data.
+- **Vercel Inc.** only serves the redirect from the website's previous address (section 6).
 - Cloudflare and GitHub may process data outside the European Economic Area (including the US). For Cloudflare, transfers rely on its **EU-US Data Privacy Framework** certification and, as a fallback, on the European Commission's **standard contractual clauses** included in its DPA.
 
 ### 8. Your rights

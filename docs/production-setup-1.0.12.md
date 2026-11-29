@@ -136,16 +136,23 @@ Siguen el plan ([release-1.0.12-plan.md](release-1.0.12-plan.md), fases D y E): 
 - Cerrar todas las sesiones del panel: `npx wrangler@4 secret put SESSION_SECRET --config services/analytics/wrangler.jsonc` con un valor aleatorio nuevo.
 - Recomendado: `npx wrangler@4 secret put GITHUB_TOKEN --config services/analytics/wrangler.jsonc` con un token de GitHub de **solo lectura de repositorios públicos**. Las IP de salida de Cloudflare comparten el cupo anónimo de GitHub y a veces lo agotan; la métrica aparece entonces como «No disponible».
 
-## Activación de Analytics v2 (pendiente de decisiones del responsable)
+## Activación de Analytics v2 (29/11/2026, autorizada)
 
-Ejecutado el 29/11/2026 con autorización: comprobación de la D1 vacía (0/0/0), `wrangler d1 migrations apply ANALYTICS --remote` (0002), `wrangler deploy` de `duovra-analytics-ingest` (`INGEST_ENABLED=false`) y `duovra-analytics`. Comprobado: ingestión 503, panel 302/403 sin sesión, ingestión en el panel 404, tablas v1 eliminadas.
+Requisitos cumplidos (ver `services/analytics/legal-basis.json`):
 
-Para activar la recopilación, en este orden y con autorización expresa:
+1. **Responsable identificado:** Javier Yagües (España), duovra.dev@gmail.com.
+2. **DPA de Cloudflare:** Customer DPA incorporado al acuerdo de autoservicio. Cubre Workers, D1 y la web (Pages).
+3. **Política publicada:** `docs/privacy.md` v2.1 en `https://duovra.pages.dev/privacidad` y `https://duovra.pages.dev/en/privacy`. `privacyPolicyPublished` se marcó tras comprobar ambas URL.
+4. **Recopilación autorizada:** sin métricas automáticas. Las 14 métricas del cliente se recogen solo con consentimiento.
 
-1. **Identidad del responsable** (decisión pendiente, ver telemetry-analytics.md §3.5): persona física con correo específico, o entidad. Completar `docs/privacy.md` (sin `[PENDIENTE]`) y publicarla en `main` y, en su caso, en la web.
-2. **DPA de Cloudflare**: aceptarlo en el panel de la cuenta si no consta aceptado y anotar la base de las transferencias.
-3. **Acreditación** (opcional): para cada métrica candidata que deba ser automática, cambiar `category` a `automatic`, `accredited: true` y `evidence` con la referencia del análisis jurídico; si no, quedan como opcionales.
-4. Marcar en `legal-basis.json` → `requirements` los cuatro valores a `true` solo cuando sean ciertos. `node --test scripts/release/telemetry-regime.test.mjs` y la comprobación de `release.yml` muestran el estado.
-5. `INGEST_ENABLED=true` en `services/analytics/wrangler.ingest.jsonc` y `wrangler deploy --config services/analytics/wrangler.ingest.jsonc`.
-6. Build firmada (incrusta el endpoint y la lista automática) y validación en Windows Sandbox: sin decisión, 0 peticiones; tras elegir, lotes `schema 2` sin identificadores; tras rechazar u oponerse, 0 peticiones y cola local vacía.
+Orden ejecutado:
 
+1. Web: retirada de Vercel Analytics y Speed Insights y traslado a Cloudflare Pages (proyecto `duovra`). `duovra.vercel.app` queda como redirección 308. Detalle: `telemetry-analytics.md`, «Cierre de 1.0.12».
+2. QA sintética en un entorno aislado: D1 `duovra-analytics-qa` y Workers `duovra-analytics-qa-ingest` / `duovra-analytics-qa` (secretos sintéticos, correo `qa@example.invalid`). Script: `scripts/qa/analytics-synthetic.mjs` (fases `ingest`, `verify`, `purge-seed`, `purge-check`). Resultados en `output/qa/analytics-synthetic/`. El entorno se borra al terminar.
+3. Apertura: `INGEST_ENABLED: "true"` en `services/analytics/wrangler.ingest.jsonc` (privado), `node scripts/release/analytics-config.mjs --check-split --open` y `npx wrangler deploy --config services/analytics/wrangler.ingest.jsonc`.
+4. Build firmada desde `main` con el workflow *Preparar release firmada de Windows*. El paso «Verificar el régimen jurídico» debe imprimir «Recopilación: autorizada» y «Automáticas: ninguna».
+5. Windows Sandbox con los artefactos firmados: antes de decidir, 0 peticiones. Tras aceptar, lotes `schema 2` sin identificadores y solo de días cerrados. Tras rechazar o retirar el consentimiento, 0 peticiones y cola local vacía.
+
+**Corte de emergencia:** `INGEST_ENABLED: "false"` y `wrangler deploy` de la ingestión (503). Los clientes reintentan con backoff y descartan los lotes no confirmados a los 8 días. La app no depende del servicio.
+
+**Web:** `npm run deploy` en `duovra-web-prototype/` (Cloudflare Pages). Si cambia la política, copia `docs/privacy.md` en `src/content/privacy.md` antes de desplegar.

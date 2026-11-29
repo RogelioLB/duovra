@@ -15,18 +15,19 @@ Cada release estable de Desktop incluye la actualización de la web oficial. La 
 1. Abre el proyecto existente `duovra-web-prototype/`. Actualiza la versión en `src/lib/site.ts` y comprueba los nombres de los adjuntos. El enlace general puede usar `/releases/latest`. El instalador y el ZIP actuales incluyen la versión en el nombre, por lo que los enlaces se construyen con la etiqueta y la versión del archivo. Así, ambas páginas anuncian el mismo paquete que ofrecen para descargar. [Enlaces de GitHub Releases](https://docs.github.com/en/repositories/releasing-projects-on-github/linking-to-releases)
 2. Si la release incorpora o cambia Analytics, enlaza la [política de privacidad](privacy.md) publicada y describe el consentimiento sin afirmar anonimato. Revisa los textos ES/EN, las novedades, las funcionalidades nuevas o retiradas y los requisitos de instalación. Si cambia Desktop, compara el hero, las demostraciones de agentes y Workbench y las capturas con una build de distribución. Actualiza los ejemplos afectados y sustituye las capturas correspondientes en ambos idiomas. Conserva la estructura, el movimiento reducido y la navegación.
 3. Construye la web con `npm run build` y sírvela localmente con `node node_modules/next/dist/bin/next start -p 3218`. Ejecuta `npm run qa:release -- http://localhost:3218`. Abre ambas páginas y usa los controles de las demostraciones en escritorio y móvil.
-4. Guarda los cambios en Git y despliega desde la vinculación existente `duovra-web-preview` del equipo `Yagues`. Usa el despliegue de producción preparado y promuévelo después de comprobar ambas rutas. [Vercel CLI](https://vercel.com/docs/cli/deploy)
+4. Si cambia `docs/privacy.md`, cópialo sin cambios en `src/content/privacy.md`: la web genera `/privacidad` y `/en/privacy` a partir de él al compilar. Guarda los cambios en Git y despliega en Cloudflare Pages (proyecto `duovra`, `https://duovra.pages.dev`; desde el 29/11/2026 la web ya no se aloja en Vercel). `npm run deploy` compila la exportación estática y publica `out/` en la rama de producción `main`. Comprueba en la URL del despliegue que imprime el comando y en `https://duovra.pages.dev` las rutas `/`, `/en`, `/privacidad` y `/en/privacy`. Para volver atrás, usa el despliegue anterior en el panel de Pages. [Wrangler Pages](https://developers.cloudflare.com/pages/configuration/)
 
    ```powershell
-   vercel deploy --prod --skip-domain --scope yagues
-   vercel promote "URL_DEL_DESPLIEGUE_VERIFICADO" --scope yagues
+   npm run deploy
    ```
+
+   La web no usa analítica, cookies ni recursos de terceros. No añadas Cloudflare Web Analytics ni otro medidor sin actualizar antes la política de privacidad.
 
 ## 3. Comprobar la consistencia pública
 
 - Ejecuta `npm run qa:release` en el proyecto web. Consulta la última release estable de GitHub y comprueba el idioma, la versión y los dos enlaces presentes en `/` y `/en`. Se puede ejecutar también contra una URL local, sin credenciales ni servicios nuevos. [API de la última release estable](https://docs.github.com/en/rest/releases/releases#get-the-latest-release)
 - Verifica que las descargas sirven esa versión, el instalador supera la verificación de Tauri y el canal conserva los paquetes de versiones anteriores.
-- Recorre el hero, las demostraciones y la sección de Apariencia en ambos idiomas. Comprueba que la imagen y los textos muestran las mismas capacidades y que funcionan los controles. Confirma el 404 público de `/lab` y el 308 del alias anterior hacia el dominio principal conservando la ruta.
-- Registra la etiqueta estable, el resultado de la actualización desde la versión anterior, el commit web y el despliegue de Vercel.
+- Recorre el hero, las demostraciones y la sección de Apariencia en ambos idiomas. Comprueba que la imagen y los textos muestran las mismas capacidades y que funcionan los controles. Confirma el 404 público de `/lab` y que `https://duovra.vercel.app` (dirección anterior, solo redirección en Vercel) responde 308 hacia `https://duovra.pages.dev` conservando la ruta.
+- Registra la etiqueta estable, el resultado de la actualización desde la versión anterior, el commit web y el despliegue de Cloudflare Pages.
 
 La comprobación automática detecta versiones y enlaces desfasados. La revisión visual sigue siendo parte de cada release. Conviene mantener la versión anunciada como dato local de la web, de modo que el cambio de GitHub active una comprobación de sincronización y el anuncio pase a producción junto con sus textos e imágenes.

@@ -11,8 +11,8 @@
   },
   "requirementsEvidence": {
     "controllerIdentified": "Responsable Javier Yagües (España), correo duovra.dev@gmail.com; datos facilitados y autorizados por el responsable el 29/11/2026 (docs/privacy.md, apartado 1).",
-    "processorAgreement": "Cloudflare Customer DPA v6.4 (efectivo 03/04/2026), incorporado por referencia en el Self-Serve Subscription Agreement (sección 6.1), aceptado con el uso de la cuenta; transferencias por DPF con SCC subsidiarias (secciones 6.2 y 6.4).",
-    "privacyPolicyPublished": "docs/privacy.md v2.0 sin marcadores pendientes, publicada en main (PRIVACY_POLICY_URL) al integrar 1.0.12 y antes de la build firmada.",
+    "processorAgreement": "Cloudflare Customer DPA v6.4 (efectivo 03/04/2026), incorporado por referencia en el Self-Serve Subscription Agreement (sección 6.1), aceptado con el uso de la cuenta; transferencias por DPF con SCC subsidiarias (secciones 6.2 y 6.4). El mismo acuerdo cubre la web oficial, alojada en Cloudflare desde el 29/11/2026.",
+    "privacyPolicyPublished": "docs/privacy.md v2.1 sin marcadores pendientes, publicada en la web oficial (Cloudflare): https://duovra.pages.dev/privacidad y https://duovra.pages.dev/en/privacy, comprobadas con HTTP 200 y contenido completo el 29/11/2026; la app las enlaza desde el aviso inicial y Ajustes (PRIVACY_POLICY_URL).",
     "collectionAuthorized": "Autorización expresa del responsable el 29/11/2026 para habilitar la recepción una vez satisfechos los requisitos; las 14 métricas del cliente solo se recogen con consentimiento."
   },
   "metrics": [

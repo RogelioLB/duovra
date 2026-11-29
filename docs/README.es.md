@@ -7,7 +7,7 @@
 
 <p align="center">
   <a href="https://github.com/yagues1/duovra/releases/latest"><strong>Descargar para Windows</strong></a> ·
-  <a href="https://duovra.vercel.app/">Web oficial</a> ·
+  <a href="https://duovra.pages.dev/">Web oficial</a> ·
   <a href="../README.md" lang="en">English</a>
 </p>
 
@@ -92,13 +92,13 @@ Windows SmartScreen puede aparecer porque el ejecutable y el instalador carecen 
 
 ## Privacidad y permisos
 
-La versión 1.0.12 prepara estadísticas opcionales basadas en el consentimiento. Las compilaciones sin servicio configurado no recogen ni transmiten estadísticas. Consulta la [política de privacidad](privacy.md) y la [especificación técnica](telemetry-analytics.md).
+Desde la versión 1.0.12, Duovra puede compartir estadísticas de uso voluntarias, solo si las aceptas en el aviso inicial: totales diarios calculados en tu equipo y enviados sin identificadores de instalación, usuario, sesión ni equipo. Rechazar no limita nada y puedes retirar el consentimiento cuando quieras en Ajustes → Datos y diagnóstico. Consulta la [política de privacidad](https://duovra.pages.dev/privacidad) y la [especificación técnica](telemetry-analytics.md).
 
 Duovra guarda los datos del espacio de trabajo en SQLite, en tu equipo. Las CLI se encargan de la autenticación y pueden enviar al proveedor el mensaje, contexto de la conversación, adjuntos o información del proyecto durante un turno. Revisa los comandos y cambios de archivos antes de aprobarlos. [Datos locales y privacidad](distribution.md#reportes-y-privacidad) · [Reportar un problema de seguridad](../SECURITY.md)
 
 ## Apoyar Duovra
 
-Duovra es gratuito y de código abierto. Todas las funciones están disponibles para todo el mundo. Puedes ayudar abriendo un issue, dando una estrella al repositorio o aportando en una de estas plataformas, donde se gestionan los pagos. [Apartado oficial de apoyo](https://duovra.vercel.app/#support)
+Duovra es gratuito y de código abierto. Todas las funciones están disponibles para todo el mundo. Puedes ayudar abriendo un issue, dando una estrella al repositorio o aportando en una de estas plataformas, donde se gestionan los pagos. [Apartado oficial de apoyo](https://duovra.pages.dev/#support)
 
 <p>
   <a href="https://ko-fi.com/duovra"><img src="https://img.shields.io/badge/Ko--fi-Apoyar%20Duovra-526829?logo=ko-fi&amp;logoColor=white" alt="Apoyar Duovra en Ko-fi"></a>

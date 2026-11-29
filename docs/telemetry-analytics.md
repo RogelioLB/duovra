@@ -533,3 +533,25 @@ Validación: Vitest 346/346, TypeScript 0 errores, contratos Node 50/50 y QA vis
 `wrangler tail` no pudo conectar desde el equipo de desarrollo (ETIMEDOUT hacia Cloudflare). Comprobación alternativa: una fila de `telemetry_budget` con `day='2000-01-01'` (no es una estadística ni aparece en el panel) se insertó en la D1 de producción a las 13:57:43 UTC y a las 14:01:37 UTC ya no existía: la ejecución `*/15` de las 14:00 aplicó `purge()`. La base volvió a quedar vacía.
 
 Sin verificar: CPU por petición frente al límite de 10 ms del plan Free (sin acceso a `tail`). Las peticiones del panel esperan sobre todo a D1, que no cuenta como CPU.
+
+## Cierre de 1.0.12: web, alojamiento, LSSI y apertura de la recepción (29/11/2026)
+
+Revisión técnica documental, no asesoramiento jurídico.
+
+### Web oficial
+
+- **Vercel Analytics y Speed Insights retirados.** Se eliminan `@vercel/analytics` y `@vercel/speed-insights` del proyecto web y de su `layout.tsx`. Web Analytics queda desactivado en el proyecto de Vercel (`disabledAt` registrado); Speed Insights no estaba activo (`changed: false`). En la web publicada no hay peticiones a dominios externos (Playwright, `/` y `/privacidad`: 0 peticiones fuera del origen).
+- **Alojamiento.** El acuerdo de encargado de Vercel (DPA, versión en vigor desde el 31/03/2026) solo cubre los planes Pro y Enterprise, y el proyecto estaba en Hobby, limitado además a uso personal no comercial. Por decisión del responsable, la web se traslada a **Cloudflare Pages** (proyecto `duovra`, `https://duovra.pages.dev`), cubierta por el mismo Cloudflare Customer DPA que los Workers y D1. Exportación estática (`output: "export"`), sin funciones, sin cookies, sin Web Analytics de Cloudflare y con cabeceras de seguridad (`public/_headers`).
+- **Dirección anterior.** `duovra.vercel.app` queda como redirección 308 que conserva la ruta, sin contenido ni scripts, para no romper los enlaces de 1.0.11 y anteriores. Vercel trata la IP para responder la redirección; la política lo declara. Se recomienda retirarla cuando 1.0.12 sea la versión mayoritaria.
+- **Política publicada.** `/privacidad` y `/en/privacy` se generan al compilar desde `docs/privacy.md` (copiada en `src/content/privacy.md`). La app abre la URL según el idioma de la interfaz (`PRIVACY_POLICY_URL`). Comprobado: ambas rutas responden 200 con el contenido completo, el responsable identificado y la versión 2.1.
+
+### LSSI y donaciones
+
+- La LSSI se aplica a los «servicios de la sociedad de la información», es decir, a los prestados normalmente a título oneroso. Los no remunerados también entran si constituyen una actividad económica para el prestador (anexo, letra a). El art. 10 exige entonces publicar el nombre, el domicilio y el correo electrónico.
+- Duovra es gratuito, de código abierto y sin publicidad. La web no vende nada, y las aportaciones de Ko-fi y Giveth son **donaciones voluntarias sin contraprestación**: no dan acceso a funciones, ventajas ni contenidos. El responsable lo confirmó el 29/11/2026 para Ko-fi. Una liberalidad sin contraprestación no convierte por sí sola el servicio en oneroso. Con este alcance, la interpretación razonable es que la web y la app no constituyen una actividad económica a efectos de la LSSI. Por tanto, no es obligatorio publicar un domicilio. Se publican igualmente el nombre y el correo, que exige el art. 13 RGPD.
+- **Cuándo cambiaría:** membresías con ventajas, venta, publicidad, patrocinios con contraprestación o ingresos habituales y relevantes. En ese caso habría que publicar un domicilio. Alternativas legítimas: la dirección de un domicilio profesional real, como una oficina o un coworking con contrato de domiciliación, o una entidad, como una asociación, con domicilio social. Un apartado de correos no se considera domicilio. La sección de donaciones se conserva sin cambios.
+- **Consentimiento para Analytics (art. 22.2 LSSI).** Es independiente de lo anterior y se aplica siempre: las 14 métricas del dispositivo solo se recogen tras aceptar el aviso.
+
+### Apertura de la recepción
+
+`legal-basis.json` marca `privacyPolicyPublished` solo después de comprobar las dos URL públicas. Con los cuatro requisitos cumplidos y ninguna métrica automática, la build firmada incrusta el endpoint, y todas las métricas del cliente requieren consentimiento. La validación en modo separado admite la recepción abierta solo de forma explícita: `analytics-config.mjs --check-split --open`.

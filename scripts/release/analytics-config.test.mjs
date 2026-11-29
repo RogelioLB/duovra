@@ -75,3 +75,14 @@ test('modo separado con Google: sin Access ni secretos en vars, cliente OAuth vÃ
   leaky.panel.vars.GOOGLE_CLIENT_SECRET = 'x';
   assert.ok(splitProblems(leaky.panel, leaky.ingest).some((p) => /secreto/.test(p)));
 });
+
+test('modo separado: la apertura autorizada exige INGEST_ENABLED="true" y conserva el resto de reglas', () => {
+  const { panel, ingest } = buildSplitConfigs(goodSplit);
+  assert.ok(splitProblems(panel, ingest, { open: true }).some((p) => /INGEST_ENABLED/.test(p)));
+  ingest.vars.INGEST_ENABLED = 'true';
+  assert.deepEqual(splitProblems(panel, ingest, { open: true }), []);
+  ingest.vars.INGEST_ENABLED = 'yes';
+  assert.ok(splitProblems(panel, ingest, { open: true }).some((p) => /INGEST_ENABLED/.test(p)));
+  ingest.vars.INGEST_ENABLED = 'true'; panel.observability = { enabled: true };
+  assert.ok(splitProblems(panel, ingest, { open: true }).some((p) => /observabilidad/.test(p)));
+});

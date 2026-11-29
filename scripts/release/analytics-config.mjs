@@ -114,8 +114,12 @@ export function buildSplitConfigs({ subdomain, team, aud, email, databaseId, goo
   return { panel, ingest };
 }
 
-/** Problemas del modo separado (lista vacía si ambos Workers son seguros y coherentes). */
-export function splitProblems(panel, ingest) {
+/**
+ * Problemas del modo separado (lista vacía si ambos Workers son seguros y coherentes). La recepción debe
+ * estar cerrada salvo con `open: true`, que solo se usa tras la apertura autorizada por el responsable
+ * (requisitos de services/analytics/legal-basis.json cumplidos); entonces debe valer exactamente "true".
+ */
+export function splitProblems(panel, ingest, { open = false } = {}) {
   const p = [];
   const pv = panel?.vars ?? {}, iv = ingest?.vars ?? {};
   const host = (raw) => { try { const u = new URL(raw); return raw === u.origin && u.protocol === 'https:' && !u.port ? u.hostname : null; } catch { return null; } };
@@ -148,7 +152,8 @@ export function splitProblems(panel, ingest) {
   if (emails.length !== 1 || !/^[^\s@,]+@[^\s@,]+\.[^\s@,]+$/.test(emails[0])) p.push('panel: ACCESS_EMAIL_ALLOWLIST debe contener exactamente un correo');
   if (Object.keys(iv).some((k) => k.startsWith('ACCESS_'))) p.push('ingestión: sin configuración de Access (no sirve datos privados)');
   if ('INGEST_ENABLED' in pv) p.push('panel: no recibe ingestión');
-  if (iv.INGEST_ENABLED !== 'false') p.push('ingestión: INGEST_ENABLED debe empezar en "false"');
+  if (iv.INGEST_ENABLED !== (open ? 'true' : 'false'))
+    p.push(open ? 'ingestión: INGEST_ENABLED debe ser "true" tras la apertura autorizada' : 'ingestión: INGEST_ENABLED debe empezar en "false"');
   if (!(Number(iv.MAX_DAILY_EVENTS) > 0 && Number(iv.MAX_DAILY_EVENTS) <= 5000) || !(Number(iv.MAX_DAILY_BATCHES) > 0 && Number(iv.MAX_DAILY_BATCHES) <= 1000)) p.push('ingestión: presupuestos ≤ 5000 eventos y 1000 lotes');
   if (JSON.stringify(panel?.triggers?.crons) !== '["*/15 * * * *"]') p.push('panel: cron de purga */15 obligatorio');
   if (ingest?.triggers) p.push('ingestión: sin cron (la purga es del panel)');
@@ -173,9 +178,10 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
     console.log(`TELEMETRY_ENDPOINT: ${ingest.vars.ANALYTICS_ORIGIN}/api/v1/ingest`);
   } else if (process.argv.includes('--check-split')) {
     if (!existsSync(privatePath) || !existsSync(ingestPrivatePath)) { console.error('Faltan los archivos privados: genéralos con --write-split.'); process.exit(1); }
-    const problems = splitProblems(JSON.parse(readFileSync(privatePath, 'utf8')), JSON.parse(readFileSync(ingestPrivatePath, 'utf8')));
+    const open = process.argv.includes('--open');
+    const problems = splitProblems(JSON.parse(readFileSync(privatePath, 'utf8')), JSON.parse(readFileSync(ingestPrivatePath, 'utf8')), { open });
     if (problems.length) { console.error(problems.join('\n')); process.exit(1); }
-    console.log('Configuración privada de Analytics (modo separado) válida: recepción cerrada.');
+    console.log(`Configuración privada de Analytics (modo separado) válida: recepción ${open ? 'abierta (autorizada)' : 'cerrada'}.`);
   } else if (process.argv.includes('--write')) {
     const config = buildConfig({ origin: arg('origin'), team: arg('team'), aud: arg('aud'), email: arg('email'), databaseId: arg('database-id') });
     const problems = configProblems(config);
@@ -189,7 +195,7 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
     if (problems.length) { console.error(problems.join('\n')); process.exit(1); }
     console.log('Configuración privada de Analytics válida (recepción cerrada).');
   } else {
-    console.error('Uso: --check | --write --origin=… --team=… --aud=… --email=… --database-id=…\n     --check-split | --write-split --subdomain=… (--team=… --aud=… | --google-client-id=…) --email=… --database-id=…');
+    console.error('Uso: --check | --write --origin=… --team=… --aud=… --email=… --database-id=…\n     --check-split [--open] | --write-split --subdomain=… (--team=… --aud=… | --google-client-id=…) --email=… --database-id=…');
     process.exit(2);
   }
 }

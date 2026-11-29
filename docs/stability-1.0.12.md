@@ -895,3 +895,19 @@ Decisión del responsable que sustituye la aceptación obligatoria. Detalle téc
 - Validación: Node 45/45, smoke del panel en Edge, Vitest 346/346, tsc 0, QA visual 258/258 (`output/qa/telemetry-notice/2026-11-29T15-21-02/`), Rust en GitHub Actions (ver PR #24).
 - Seguridad: corregidas 6 alertas de CodeQL (expresión de hostnames sin escapar en `analytics-config.mjs` y comparaciones de URL por subcadena en pruebas y QA).
 
+
+## Cierre de 1.0.12: privacidad, web y apertura de Analytics (29/11/2026)
+
+| Comprobación | Resultado | Evidencia |
+| --- | --- | --- |
+| Web sin Vercel Analytics ni Speed Insights | Dependencias y componentes eliminados. Web Analytics desactivado en el proyecto de Vercel. 0 peticiones a otros orígenes en `/` y `/privacidad` (Playwright) | `duovra-web-prototype` 67fcc31 |
+| Web en Cloudflare Pages | `duovra.pages.dev`: `/`, `/en`, `/privacidad` y `/en/privacy` 200; `/nope` 404; cabeceras de seguridad. `qa:release` correcta en ES/EN | 70f1731, 99796bf, dbc3c85 |
+| Dirección anterior | `duovra.vercel.app` → 308 a `duovra.pages.dev` con la ruta conservada | curl |
+| Política publicada | v2.1 completa en ES/EN; la app abre la URL según el idioma | `legal-basis.json` (`privacyPolicyPublished`) |
+| QA sintética: recepción | 17/17. 202; reintento idéntico y reordenado sin duplicar; 409; 400 (campo identificativo, día futuro, métrica optativa en lote automático, histograma con valor); 415; 413; 405; 404 de estadísticas en la ingestión; ráfaga de 30 → 7 × 202 y 23 × 429 | `output/qa/analytics-synthetic/ingest-phase.log` |
+| QA sintética: agregación, deduplicación, umbral y API | 15/15. Recibos 12/12 sin contenido ni emisor; sumas, ámbitos y activas día/mes; histogramas; 403 sin sesión o con firma alterada; umbral 3; sin UUID, correos ni hashes | `verify.json` |
+| Visualización del panel | Sesión sintética en el panel de QA. Activas 3, aperturas 10, arranque ≈ 875,5 ms, RAM ≈ 384,5 MiB, CPU ≈ 3,5 %, coherentes con las cubetas enviadas. Corregido un texto heredado de v1 («filtro de 24 horas») | `qa-dashboard*.png` |
+| Apertura en producción | `--check-split --open` válido; `INGEST_ENABLED=true`; ingestión 400 ante un lote inválido (antes 503), 405 a GET; panel 403 sin sesión; D1 de producción 0/0/0 (sin datos sintéticos) | curl, wrangler |
+| Contratos y suites | Node 46/46 (incluida la apertura explícita), TypeScript 0, Vitest 346/346 | local |
+
+No verificado aquí: descargas de GitHub en el panel de QA («No disponible» por el cupo anónimo de la API, conocido). Sin `GITHUB_TOKEN` no hay cifra.

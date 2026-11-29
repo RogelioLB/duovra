@@ -1,16 +1,22 @@
 import { useEffect, useId, useRef, useState } from 'react';
 import { openUrl } from '@tauri-apps/plugin-opener';
 import { ChartColumn, ChevronLeft, ExternalLink, EyeOff, ShieldCheck } from 'lucide-react';
-import { tr } from '../../i18n';
+import { getLocale, tr, type Locale } from '../../i18n';
 import {
   completeTelemetryNotice, dismissTelemetryNoticeForSession, setTelemetryConsent, setTelemetryObjection,
   telemetryNoticeKind, useTelemetryNoticeVisible, useTelemetryStatus, type TelemetryMetric, type TelemetryStatus,
 } from '../../lib/telemetry';
 import { Card } from '../ui/Controls';
 
-/** Copia pública de la política completa. La versión resumida va dentro de la aplicación. */
-export const PRIVACY_POLICY_URL = 'https://github.com/yagues1/duovra/blob/main/docs/privacy.md';
-const openPolicy = () => void openUrl(PRIVACY_POLICY_URL).catch(() => {});
+/**
+ * Política completa publicada en la web oficial, en el idioma de la interfaz (fuente: docs/privacy.md).
+ * La versión resumida va dentro de la aplicación.
+ */
+export const PRIVACY_POLICY_URL: Record<Locale, string> = {
+  es: 'https://duovra.pages.dev/privacidad',
+  en: 'https://duovra.pages.dev/en/privacy',
+};
+const openPolicy = () => void openUrl(PRIVACY_POLICY_URL[getLocale()]).catch(() => {});
 
 export type TelemetryNoticeKind = 'consent' | 'informative';
 

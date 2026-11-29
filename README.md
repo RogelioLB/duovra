@@ -7,7 +7,7 @@
 
 <p align="center">
   <a href="https://github.com/yagues1/duovra/releases/latest"><strong>Download for Windows</strong></a> ·
-  <a href="https://duovra.vercel.app/en">Official website</a> ·
+  <a href="https://duovra.pages.dev/en">Official website</a> ·
   <a href="docs/README.es.md" lang="es">Español</a>
 </p>
 
@@ -92,13 +92,13 @@ Windows SmartScreen may appear because the installer and executable lack an Auth
 
 ## Privacy and permissions
 
-Version 1.0.12 prepares analytics anonymized at the source: daily totals computed on your computer, sent without installation, user, session or device identifiers. Collection stays disabled until its legal requirements are complete; builds without a configured service collect and transmit nothing. See the [privacy policy](docs/privacy.md) and [technical specification](docs/telemetry-analytics.md).
+Since 1.0.12, Duovra can share voluntary usage statistics, only if you accept them in the first-run notice: daily totals computed on your computer, sent without installation, user, session or device identifiers. Declining limits nothing, and you can withdraw consent at any time in Settings → Data and diagnostics. See the [privacy policy](https://duovra.pages.dev/en/privacy) and the [technical specification](docs/telemetry-analytics.md).
 
 Duovra keeps its workspace data locally in SQLite. The CLIs handle authentication and may send prompts, conversation context, attachments or project information to their providers during a turn. Review commands and file changes before approving them. [Local data and privacy](docs/distribution.md#reportes-y-privacidad) · [Report a security issue](SECURITY.md)
 
 ## Support Duovra
 
-Duovra is free and open source. Everyone gets the same features. You can help by reporting an issue, starring the repository or contributing through the links below. Payments are handled by those platforms. [Official support page](https://duovra.vercel.app/en#support)
+Duovra is free and open source. Everyone gets the same features. You can help by reporting an issue, starring the repository or contributing through the links below. Payments are handled by those platforms. [Official support page](https://duovra.pages.dev/en#support)
 
 <p>
   <a href="https://ko-fi.com/duovra"><img src="https://img.shields.io/badge/Ko--fi-Support%20Duovra-526829?logo=ko-fi&amp;logoColor=white" alt="Support Duovra on Ko-fi"></a>
