@@ -167,7 +167,7 @@ button.lp-chip:hover { color: var(--accent); box-shadow: inset 0 0 0 1px var(--a
 .lp-shot img { width: 100%; height: 100%; object-fit: cover; object-position: top; transition: transform var(--motion-slow) var(--motion-ease); }
 .lp-shot > button:hover img { transform: scale(1.03); }
 .lp-shot figcaption { color: var(--text-tertiary); font-size: 10.5px; }
-.lp-capture-dialog { width: min(1100px, 92vw); max-height: 88vh; padding: 0; border: 0; border-radius: 14px; color: var(--text-primary); }
+.lp-capture-dialog { width: min(1100px, 92vw); max-height: 88vh; margin: auto; padding: 0; border: 0; border-radius: 14px; color: var(--text-primary); }
 .lp-capture-dialog::backdrop { background: rgb(0 0 0 / .55); }
 .lp-capture-dialog[open] { display: flex; flex-direction: column; }
 .lp-capture-view { display: flex; justify-content: center; min-height: 0; padding: 10px; overflow: auto; }

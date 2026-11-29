@@ -1,6 +1,7 @@
 import { BACKGROUND_KEY, backgroundImageId, backgroundPreferences, type BackgroundPreferences } from '../lib/background';
 import { releaseBackgroundImages } from '../lib/backgroundImages';
 import { api, errorText } from '../lib/ipc';
+import { tr } from '../i18n';
 import { useStore } from './store';
 
 function imageIds({ active, presets }: BackgroundPreferences) {
@@ -15,7 +16,7 @@ export async function releaseBackgroundDrafts(ids: readonly string[]) {
   try {
     await releaseBackgroundImages([...new Set(ids)]);
   } catch (error) {
-    useStore.getState().toast(`No se pudo liberar una copia de fondo. ${errorText(error)}`, 'error');
+    useStore.getState().toast(tr('No se pudo liberar una copia de fondo. {error}', { error: errorText(error) }), 'error');
   }
 }
 

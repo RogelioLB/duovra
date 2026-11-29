@@ -66,7 +66,7 @@ export function PatternControls({ pattern, onChange }: { pattern: PatternSetting
       {pattern.colour === 'custom' && (
         <>
           <Row label={tr('Matiz')} value={`${pattern.hue}°`}>
-            <Slider label={tr('Matiz')} value={pattern.hue} max={360} track={HUE_TRACK} valueText={`${pattern.hue} grados`} onChange={(hue) => set({ hue })} />
+            <Slider label={tr('Matiz')} value={pattern.hue} max={360} track={HUE_TRACK} valueText={tr('{n} grados', { n: pattern.hue })} onChange={(hue) => set({ hue })} />
           </Row>
           <Level label={tr('Saturación')} value={pattern.saturation} onChange={(saturation) => set({ saturation })} />
         </>
@@ -127,12 +127,12 @@ export function ImageControls({ image, busy, inputError, onFile, onChange, onRem
     <>
       <div className="bg-row">
         <div className="bg-row-text">
-          <span className="bg-row-label">Imagen</span>
+          <span className="bg-row-label">{tr('Imagen')}</span>
           <span id={hint} className="bg-row-hint">{tr('PNG, JPEG o WebP. Hasta 8 MB, 4096 px por lado y 12 MP.')}</span>
         </div>
         <div className="bg-row-control bg-image-actions">
           <label className="btn background-file" data-disabled={busy || undefined}>
-            <ImagePlus size={14} aria-hidden /> {image.id ? 'Sustituir' : 'Elegir imagen'}
+            <ImagePlus size={14} aria-hidden /> {image.id ? tr('Sustituir') : tr('Elegir imagen')}
             <input type="file" name="background-image" className="sr-only" accept={BACKGROUND_IMAGE_ACCEPT}
               aria-invalid={inputError ? true : undefined} aria-describedby={`${hint}${inputError ? ` ${hint}-error` : ''}`}
               disabled={busy} onChange={selectFile} />

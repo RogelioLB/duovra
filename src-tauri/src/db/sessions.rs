@@ -289,6 +289,7 @@ impl Db {
                     .collect::<rusqlite::Result<_>>()?;
                 rows
             };
+            let mut memory_ids = HashMap::new();
             for (memory, author, origin, agent, model, sources, created) in memories {
                 let last: Option<(i64, String, String, i64, bool, i64, i64)> = tx.query_row(
                     "SELECT revision,category,content,priority,archived,anchor_seq,created_at FROM memory_revisions
@@ -313,7 +314,15 @@ impl Db {
                      WHERE memory_id=?1 AND revision<=?3",
                     params![memory, new, revision],
                 )?;
+                memory_ids.insert(memory, new);
             }
+            let mut prefs = source.context_prefs;
+            for (key, mapping) in [("messages", &ids), ("memories", &memory_ids)] {
+                if let Some(values) = prefs.get_mut(key).and_then(Value::as_array_mut) {
+                    *values = values.iter().filter_map(|v| v.as_str().and_then(|old| mapping.get(old)).map(|id| json!(id))).collect();
+                }
+            }
+            tx.execute("UPDATE conversations SET context_prefs=?2 WHERE id=?1", params![id, prefs.to_string()])?;
             tx.commit()?;
         }
         self.get_conversation(&id)
@@ -537,6 +546,24 @@ mod tests {
     }
 
     #[test]
+    fn remapea_seleccion_personalizada_al_corte() {
+        let db = setup();
+        msg(&db, "u1", "c", "user", None, "primero");
+        let first = memory(&db, "c", "primero");
+        msg(&db, "a1", "c", "assistant", Some("codex"), "después");
+        let later = memory(&db, "c", "después");
+        let prefs = json!({"mode":"custom","messages":["u1","a1"],"memories":[first.id,later.id]});
+        db.set_context_prefs("c", &prefs).unwrap();
+        let fork = db.fork_conversation(&spec(1, "u1")).unwrap();
+        let messages = db.list_messages(&fork.id).unwrap();
+        let memories = db.list_memories(&fork.id, true).unwrap();
+        assert_eq!(fork.context_prefs["mode"], "custom");
+        assert_eq!(fork.context_prefs["messages"], json!([messages[0].id]));
+        assert_eq!(fork.context_prefs["memories"], json!([memories[0].id]));
+        assert_eq!(db.get_conversation("c").unwrap().context_prefs, prefs);
+    }
+
+    #[test]
     fn planes_nativos_segun_turno_directorio_y_compactacion() {
         let db = setup();
         msg(&db, "u1", "c", "user", None, "hola");
@@ -659,7 +686,7 @@ mod tests {
         ).unwrap();
         crate::db::init_schema(&mut conn).unwrap();
         crate::db::init_schema(&mut conn).unwrap();
-        let db = Db { dir: None, _owner: None, conn: parking_lot::Mutex::new(conn) };
+        let db = Db { dir: None, _owner: None, conn: parking_lot::Mutex::new(conn), pending_result_owner: "test".into() };
         let c = db.get_conversation("c").unwrap();
         assert_eq!((c.pinned_at, c.archived_at, c.origin.clone()), (None, None, json!({})));
         assert_eq!(db.list_messages("c").unwrap().len(), 1);

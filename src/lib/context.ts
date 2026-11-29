@@ -100,7 +100,7 @@ export interface ContextStatus {
     compaction: Compaction | null;
     uncertain: boolean;
   };
-  activeCompaction: { agent: AgentId; state: Compaction['state'] } | null;
+  activeCompaction: { agent: AgentId; state: Compaction['state']; generation?: string } | null;
   shared: {
     prefs: ContextPrefs;
     /** La conversación eligió su propio modo (si no, sigue el ajuste global). */

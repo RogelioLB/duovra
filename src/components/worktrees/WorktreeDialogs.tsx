@@ -349,9 +349,17 @@ function RemoveDialog({ worktree, close }: { worktree: Worktree; close: () => vo
   const submit = async () => {
     setWorking(true);
     try {
-      await api.worktreeRemove(worktree.id, deleteDir, deleteBranch && branchAllowed);
-      retire(worktree.id, (check?.conversations ?? 0) > 0);
-      toast(deleteDir ? tr('Worktree eliminado') : tr('Worktree retirado de Duovra'));
+      const result = await api.worktreeRemove(worktree.id, deleteDir, deleteBranch && branchAllowed);
+      if (!result.retired) {
+        setError(tr('La operación quedó incompleta. Comprueba de nuevo el estado del worktree.') + (result.warning ? ' ' + trBackend(result.warning) : ''));
+        setDeleteDir(false);
+        setDeleteBranch(false);
+        setCheck(await api.worktreeRemovalCheck(worktree.id));
+        return;
+      }
+      retire(worktree.id, result.conversations > 0);
+      if (result.warning) toast(tr('La operación quedó incompleta. Comprueba de nuevo el estado del worktree.') + ' ' + trBackend(result.warning), 'error');
+      else toast(result.directoryRemoved ? tr('Worktree eliminado') : tr('Worktree retirado de Duovra'));
       close();
     } catch (err) {
       setError(errorText(err));

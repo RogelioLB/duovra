@@ -172,14 +172,23 @@ impl Workspace {
             bail!("La ruta no corresponde a un archivo regular");
         }
         let size = meta.len();
+        let mut bytes = Vec::new();
+        Read::by_ref(&mut file).take(MAX_FILE as u64).read_to_end(&mut bytes)?;
+        // DUO-AUD-0048: la revisión incluye un resumen del contenido leído (como mucho 1 MiB), así
+        // que un cambio que conserva tamaño y fecha también invalida la vista.
+        let digest = {
+            use std::hash::{Hash, Hasher};
+            let mut hasher = std::collections::hash_map::DefaultHasher::new();
+            bytes.hash(&mut hasher);
+            hasher.finish()
+        };
         let revision = meta.modified().ok()
             .and_then(|time| time.duration_since(std::time::UNIX_EPOCH).ok())
-            .map(|time| format!("{size}:{}", time.as_nanos()));
+            .map(|time| format!("{size}:{}:{digest:016x}", time.as_nanos()))
+            .or_else(|| Some(format!("{size}::{digest:016x}")));
         if previous.is_some() && revision.as_deref() == previous {
             return Ok(None);
         }
-        let mut bytes = Vec::new();
-        Read::by_ref(&mut file).take(MAX_FILE as u64).read_to_end(&mut bytes)?;
         let binary = bytes.iter().take(8192).any(|&b| b == 0);
         let content = if binary { String::new() } else { String::from_utf8_lossy(&bytes).into_owned() };
         Ok(Some(Document { path, relative: slash(&relative), revision, size, truncated: size > MAX_FILE as u64, binary, content }))
@@ -504,6 +513,12 @@ mod tests {
         let absolute = fixture.0.join("src/lib/sample.ts");
         assert!(ws.read_if_changed(absolute.to_str().unwrap(), None).unwrap().is_some());
         assert!(ws.read_if_changed("src/lib/sample.ts", doc.revision.as_deref()).unwrap().is_none());
+        // DUO-AUD-0048: mismo tamaño y misma fecha, contenido distinto.
+        let modified = fs::metadata(&absolute).unwrap().modified().unwrap();
+        fs::write(&absolute, "const sample = fals;").unwrap();
+        fs::File::options().write(true).open(&absolute).unwrap().set_modified(modified).unwrap();
+        let changed = ws.read_if_changed("src/lib/sample.ts", doc.revision.as_deref()).unwrap().unwrap();
+        assert!(changed.content.contains("fals;"));
         assert!(ws.read_if_changed("large.txt", None).unwrap().unwrap().truncated);
         assert!(ws.read_if_changed("missing.ts", None).is_err());
         assert!(ws.read_if_changed("../outside.txt", None).is_err());

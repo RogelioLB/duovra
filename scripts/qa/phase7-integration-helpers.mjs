@@ -74,3 +74,14 @@ export function assertPlanHandoff(records, { from, handoffId, planVersion, planT
   assert(!current.some(r => r.api === 'responses'), 'Unexpected Codex request during Claude handoff');
   return { requests: matches.length, version: planVersion, textVerified: true };
 }
+
+export function assertSteerDelivery(messages, records, { conversationId, parentMessageId, requestText, from }) {
+  assert(parentMessageId && requestText && conversationId, 'Steer identity missing');
+  const current=messages.filter(m=>m.conversationId===conversationId&&m.role==='user'&&m.content===requestText);
+  assert.equal(current.length,1,'Missing or ambiguous current steer message');
+  assert.equal(current[0].contextNote?.steer,'accepted','Steer acknowledgement not confirmed');
+  assert.equal(current[0].contextNote?.parentMessageId,parentMessageId,'Steer belongs to another turn');
+  const wire=records.slice(from).filter(r=>r.api==='responses'&&r.last?.includes(requestText));
+  assert(wire.length,'Current steer not observed in loopback traffic');
+  return {acknowledged:true,parentMessageId,loopbackRequests:wire.length};
+}

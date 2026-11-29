@@ -42,6 +42,9 @@ fn candidates(agent: &str) -> Vec<PathBuf> {
 }
 
 pub fn resolve_executable(agent: &str, override_path: Option<String>) -> Option<PathBuf> {
+    if let Some(session) = crate::qa_isolation::current() {
+        return session.executable(agent, override_path.as_deref());
+    }
     if let Some(p) = override_path.filter(|p| !p.trim().is_empty()) {
         let p = PathBuf::from(p);
         if p.is_file() {

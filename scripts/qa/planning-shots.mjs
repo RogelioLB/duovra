@@ -1,3 +1,4 @@
+import './native-qa-blocked.mjs';
 // QA 1.0.11 · fase 4: capturas de la app QA (CDP 9333) sobre los datos de prueba de planning-webview.
 // Uso: node scripts/qa/planning-shots.mjs <carpeta-salida> [locale]
 import { mkdirSync } from 'node:fs';

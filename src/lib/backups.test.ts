@@ -18,7 +18,8 @@ describe('restoreConfirmBody', () => {
     const body = restoreConfirmBody(summary);
     expect(body).toContain('Duovra 1.0.1');
     expect(body).toContain('carpeta de datos (backups)');
-    expect(body).toContain('no se modifican');
+    expect(body).toContain('Las credenciales externas de Claude Code y Codex no se modifican');
+    expect(body).toContain('se restauran los registros de cuentas, sus rutas y la cuenta seleccionada');
   });
 
   it('indica una fecha desconocida sin inventarla', () => {

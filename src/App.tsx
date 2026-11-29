@@ -21,6 +21,11 @@ import { CommandPalette } from './components/ui/CommandPalette';
 import { actions, actionAvailable, paletteShortcut, runAction, usesShortcut } from './lib/actions';
 import { SPRING } from './lib/motion';
 import { tr, useLocale } from './i18n';
+import { getCurrentWindow } from '@tauri-apps/api/window';
+import { handleWindowClose, reportCloseError } from './state/windowClose';
+import { initTelemetry, recordTelemetryFeature, recordTelemetryLanguage, telemetryCollecting, useTelemetryStatus } from './lib/telemetry';
+import { TelemetryNotice } from './components/settings/TelemetryPrivacy';
+import { useActivityCenter } from './state/activityCenter';
 
 const viewName = (view: 'chat' | 'projects') => (view === 'chat' ? tr('la conversación') : tr('Proyectos y conversaciones'));
 const SettingsDialog = lazy(() => import('./components/settings/SettingsView').then((m) => ({ default: m.SettingsDialog })));
@@ -31,10 +36,22 @@ export default function App() {
   const [palette, setPalette] = useState(false);
   const bootError = useStore((s) => s.bootError);
   const view = useStore((s) => s.view);
+  const qaMode = useStore((s) => s.qaMode);
+  const analytics = useTelemetryStatus();
+  const settingsOpen = useStore((s) => s.settingsOpen);
+  const workbenchOpen = useStore((s) => s.panel.open);
+  const activityOpen = useActivityCenter((s) => s.open);
   const { effective } = useAppearance();
   // Al cambiar de idioma se vuelve a pintar el árbol (los componentes memorizados se suscriben con useTr).
-  useLocale();
+  const locale = useLocale();
   const layout = useLayout();
+  useEffect(() => { if (ready && !bootError) void initTelemetry(qaMode); }, [ready, bootError, qaMode]);
+  const collecting = telemetryCollecting(analytics);
+  useEffect(() => { if (collecting) recordTelemetryFeature(view); }, [view, collecting]);
+  useEffect(() => { recordTelemetryLanguage(locale); }, [locale, collecting]);
+  useEffect(() => { if (settingsOpen) recordTelemetryFeature('settings'); }, [settingsOpen]);
+  useEffect(() => { if (workbenchOpen) recordTelemetryFeature('workbench'); }, [workbenchOpen]);
+  useEffect(() => { if (activityOpen) recordTelemetryFeature('activity'); }, [activityOpen]);
   useEffect(() => {
     let un: (() => void) | undefined;
     let cancelled = false;
@@ -53,6 +70,15 @@ export default function App() {
       un?.();
       unOpen?.();
     };
+  }, []);
+
+  useEffect(() => {
+    let cancelled=false;
+    let unlisten: (()=>void)|undefined;
+    void getCurrentWindow().onCloseRequested(handleWindowClose).then(fn=>{
+      if(cancelled)fn();else unlisten=fn;
+    }).catch(reportCloseError);
+    return ()=>{cancelled=true;unlisten?.();};
   }, []);
 
   // Al pasar a una ventana amplia, el cajón de navegación deja de tener sentido.
@@ -154,6 +180,7 @@ export default function App() {
         {ready && palette && <CommandPalette close={() => setPalette(false)} />}
         <TooltipHost />
         <Intro reduced={effective === 'reduced'} />
+        {ready && !bootError && <TelemetryNotice />}
       </div>
       </DistributionProvider>
     </MotionConfig>

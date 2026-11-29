@@ -85,20 +85,19 @@ fn binary_fingerprint(exe: &Path) -> String {
     format!("{}\u{1f}{}\u{1f}{}", exe.display(), meta.map(|m| m.len()).unwrap_or_default(), modified)
 }
 
-fn fingerprint(studio: &Studio, agent: &str) -> Result<Fingerprint> {
+fn fingerprint(studio: &Studio, agent: &str, target: super::queue::ProviderTarget) -> Result<Fingerprint> {
     if !matches!(agent, "claude" | "codex") {
         return Err(anyhow!("Agente desconocido"));
     }
     let exe = studio.executable(agent)?;
-    let account = studio.active_account(agent);
-    let config_dir = account.as_ref().and_then(|a| a.config_dir.clone());
+    let config_dir = target.config_dir;
     let binary = format!("{agent}\u{1f}{}", binary_fingerprint(&exe));
     Ok(Fingerprint {
         key: format!("{binary}\u{1f}{}", config_dir.clone().unwrap_or_default()),
         binary,
         exe,
-        account: match account {
-            Some(a) => json!({ "id": a.id, "label": a.label, "source": "profile" }),
+        account: match target.account_id {
+            Some(id) => json!({ "id": id, "label": target.label, "source": "profile" }),
             None => json!({ "id": null, "label": null, "source": "cli" }),
         },
         config_dir,
@@ -127,9 +126,9 @@ fn public_catalog(entry: &Entry, stale: bool, error: Option<String>) -> Value {
 }
 
 /// Entrada vigente o recién consultada. `Err` solo si no hay ningún dato válido previo.
-async fn entry_for(studio: &Arc<Studio>, agent: &str, refresh: bool) -> Result<(Entry, bool, Option<String>, Fingerprint)> {
+async fn entry_for(studio: &Arc<Studio>, agent: &str, refresh: bool, target: super::queue::ProviderTarget) -> Result<(Entry, bool, Option<String>, Fingerprint)> {
     let started = now_ms();
-    let fp = fingerprint(studio, agent)?;
+    let fp = fingerprint(studio, agent, target)?;
     let _gate = studio.registry.gate(agent).lock().await;
     if let Some(entry) = studio.registry.entries.lock().get(&fp.key).cloned() {
         // Otra petición simultánea ya la confirmó después de que empezara esta: se reutiliza.
@@ -147,14 +146,14 @@ async fn entry_for(studio: &Arc<Studio>, agent: &str, refresh: bool) -> Result<(
             Ok((entry, false, None, fp))
         }
         Err(error) => match studio.registry.fallback(agent, &fp.config_dir) {
-            Some(entry) => Ok((entry, true, Some(error.to_string()), fp)),
+            Some(entry) => Ok((entry, true, Some(super::redact_secrets(&error.to_string())), fp)),
             None => Err(error),
         },
     }
 }
 
-pub async fn catalog(studio: &Arc<Studio>, agent: &str, refresh: bool) -> Result<Value> {
-    let (entry, stale, error, _) = entry_for(studio, agent, refresh).await?;
+pub async fn catalog(studio: &Arc<Studio>, agent: &str, refresh: bool, target: super::queue::ProviderTarget) -> Result<Value> {
+    let (entry, stale, error, _) = entry_for(studio, agent, refresh, target).await?;
     Ok(public_catalog(&entry, stale, error))
 }
 
@@ -171,21 +170,23 @@ pub fn catalog_resolution(studio: &Studio, agent: &str, config_dir: Option<&str>
 
 // ---------- Informe completo (Ajustes) ----------
 
-pub async fn report(studio: &Arc<Studio>, agent: &str, refresh: bool) -> Value {
+pub async fn report(studio: &Arc<Studio>, agent: &str, refresh: bool, target: super::queue::ProviderTarget) -> Value {
     let checked = now_ms();
-    let (entry, stale, error, fp) = match entry_for(studio, agent, refresh).await {
+    let (entry, stale, error, fp) = match entry_for(studio, agent, refresh, target).await {
         Ok(found) => found,
         Err(error) => {
             let path = studio.executable(agent).ok();
             return json!({
-                "agent": agent, "checkedAt": checked, "stale": false, "error": error.to_string(),
+                "agent": agent, "checkedAt": checked, "stale": false, "error": super::redact_secrets(&error.to_string()),
                 "installation": { "agent": agent, "path": path, "available": false, "auth": { "state": "unknown" } },
                 "models": [], "capabilities": unknown_all(agent, "No se pudo consultar el proveedor."), "commands": [],
             });
         }
     };
     if !stale && !refresh {
-        if let Some(report) = entry.report.clone() {
+        if let Some(mut report) = entry.report.clone() {
+            // Dos etiquetas pueden referirse al mismo directorio: la caché nunca cambia la identidad mostrada.
+            report["installation"]["account"] = fp.account.clone();
             return report;
         }
     }
@@ -210,8 +211,10 @@ pub async fn report(studio: &Arc<Studio>, agent: &str, refresh: bool) -> Value {
     for capability in report["capabilities"].as_array_mut().into_iter().flatten() {
         capability["checkedAt"] = json!(entry.checked_at);
     }
+    // DUO-AUD-0067: el informe solo se guarda en la entrada de la que procede; si otra consulta la
+    // sustituyó mientras se construía, no la contamina.
     if !stale {
-        if let Some(saved) = studio.registry.entries.lock().get_mut(&fp.key) {
+        if let Some(saved) = studio.registry.entries.lock().get_mut(&fp.key).filter(|saved| saved.checked_at == entry.checked_at) {
             saved.report = Some(report.clone());
         }
     }
@@ -228,12 +231,12 @@ async fn binary_info(studio: &Arc<Studio>, agent: &str, fp: &Fingerprint, refres
     let info = if agent == "codex" {
         match codex_schema(&fp.exe, fp.config_dir.as_deref()).await {
             Ok(schema) => schema,
-            Err(error) => json!({ "error": error.to_string() }),
+            Err(error) => json!({ "error": super::redact_secrets(&error.to_string()) }),
         }
     } else {
         match claude_help(&fp.exe).await {
             Ok(help) => json!({ "help": help }),
-            Err(error) => json!({ "error": error.to_string() }),
+            Err(error) => json!({ "error": super::redact_secrets(&error.to_string()) }),
         }
     };
     if info.get("error").is_none() {

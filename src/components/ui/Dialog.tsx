@@ -19,9 +19,17 @@ interface DialogReq {
   resolve: (v: string | boolean | null) => void;
 }
 
-const useDialog = create<{ req: DialogReq | null; set: (r: DialogReq | null) => void }>((set) => ({
+/**
+ * DUO-AUD-0046: una solicitud nueva nunca deja sin respuesta a la anterior. Si llega otra mientras
+ * una sigue abierta, la anterior se resuelve como cancelada antes de mostrar la nueva.
+ */
+export const useDialog = create<{ req: DialogReq | null; set: (r: DialogReq | null) => void }>((set, get) => ({
   req: null,
-  set: (req) => set({ req }),
+  set: (req) => {
+    const previous = get().req;
+    set({ req });
+    if (previous && previous !== req && req) previous.resolve(null);
+  },
 }));
 
 export function confirmDialog(o: { title: string; body?: string; confirmLabel: string; danger?: boolean }) {

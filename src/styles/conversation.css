@@ -224,10 +224,11 @@ button.bubble-file:hover { background: var(--surface-hover); }
 .activity-title { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .activity-title strong { color: var(--text-primary); font-weight: 560; }
 .activity-title .live-text { color: var(--agent, var(--accent)); }
-.activity-count, .activity-meta { flex: none; color: var(--text-faint); font-size: var(--fs-xs); white-space: nowrap; }
-.activity-count { margin-left: auto; }
+/* DUO-AUD-0086: contador textual propio del turno; .activity-count queda reservado a la insignia de Activity Center. */
+.turn-op-count, .activity-meta { flex: none; color: var(--text-faint); font-size: var(--fs-xs); white-space: nowrap; }
+.turn-op-count { margin-left: auto; }
 .activity-alert { display: inline-flex; flex: none; align-items: center; gap: 4px; margin-left: auto; color: var(--danger); font-size: var(--fs-xs); white-space: nowrap; }
-.activity-count + .activity-alert { margin-left: 0; }
+.turn-op-count + .activity-alert { margin-left: 0; }
 .activity-meta { margin-left: auto; }
 .activity-alert + .activity-meta { margin-left: 0; }
 .activity-chev { flex: none; margin-left: 2px; color: var(--text-faint); transition: transform 220ms var(--p-ease-out); }

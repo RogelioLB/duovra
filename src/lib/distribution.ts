@@ -1,5 +1,6 @@
 import { Channel } from '@tauri-apps/api/core';
 import { invoke } from './tauriTransport';
+import { trackOperation } from './telemetry';
 import type { Report } from './report';
 
 export type DistributionInfo = {
@@ -14,8 +15,8 @@ export type DownloadEvent = { kind: 'progress'; received: number; total: number 
 export const distribution = {
   info: () => invoke<DistributionInfo>('distribution_info'),
   submitReport: (report: Report) => invoke<unknown>('submit_report', { report }),
-  check: () => invoke<AvailableUpdate | null>('check_update'),
+  check: () => trackOperation(invoke<AvailableUpdate | null>('check_update'), undefined, 'update'),
   download: (version: string, onEvent: (event: DownloadEvent) => void) =>
-    invoke<void>('download_update', { version, events: new Channel(onEvent) }),
-  install: (version: string) => invoke<void>('install_update', { version }),
+    trackOperation(invoke<void>('download_update', { version, events: new Channel(onEvent) }), undefined, 'update'),
+  install: (version: string) => trackOperation(invoke<void>('install_update', { version }), undefined, 'update'),
 };

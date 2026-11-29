@@ -50,7 +50,7 @@ export function restoreConfirmBody(summary: BackupSummary): string {
     tr('La copia ({origin}, {date}) contiene {contents}.', { origin, date: backupDateText(summary), contents: backupContents(summary) }),
     tr('Al confirmar, Duovra guardará antes una copia del estado actual en su carpeta de datos (backups) y después se reiniciará para aplicar la restauración.'),
     tr('Los cambios que hagas después de confirmar quedan en esa copia previa, no en la restauración.'),
-    tr('Tus cuentas de Claude Code y Codex no se modifican.'),
+    tr('Las credenciales externas de Claude Code y Codex no se modifican, pero se restauran los registros de cuentas, sus rutas y la cuenta seleccionada. Comprueba la selección antes de enviar mensajes.'),
   ].join(' ');
 }
 

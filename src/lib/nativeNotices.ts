@@ -8,7 +8,6 @@ export interface NativeNotice {
   /** Identidad del evento: se usa para no repetir el mismo aviso. */
   key: string;
   conversationId: string;
-  title: string;
   agent: string;
   /** Idioma de la interfaz para el texto del aviso (Rust usa español si falta). */
   locale?: 'es' | 'en';

@@ -63,12 +63,14 @@ const GROUPS: Array<{ id: string; label: () => string; test: (m: Memory) => bool
 
 function MemoryManager({ conversationId, initial }: { conversationId: string; initial?: MemoryDraft }) {
   const memories = useContextStore((s) => s.memories[conversationId]);
+  const complete = useContextStore((s) => s.memoriesComplete[conversationId]);
+  const loadState = useContextStore((s) => s.memoryLoadState[conversationId]);
   const load = useContextStore((s) => s.loadMemories);
   const [query, setQuery] = useState('');
   const [archived, setArchived] = useState(false);
   const [editing, setEditing] = useState<MemoryDraft | null>(initial ?? null);
 
-  useEffect(() => { void load(conversationId); }, [conversationId, load]);
+  useEffect(() => { void load(conversationId).catch(() => undefined); }, [conversationId, load]);
 
   const groups = useMemo(() => {
     const q = query.trim().toLowerCase();
@@ -100,9 +102,10 @@ function MemoryManager({ conversationId, initial }: { conversationId: string; in
           <Plus size={14} aria-hidden />{tr('Nuevo')}
         </button>
       </div>
-      {!memories ? (
-        <p className="ctx-muted">{tr('Cargando…')}</p>
-      ) : !groups.length ? (
+      {loadState === 'error' ? (
+        <div role="status" className="ctx-muted"><button type="button" className="btn" onClick={() => void load(conversationId).catch(() => undefined)}>{tr('Reintentar')}</button></div>
+      ) : !complete && <p className="ctx-muted" role="status">{tr('Cargando…')}</p>}
+      {!memories ? null : !groups.length && !complete ? null : !groups.length ? (
         <div className="mem-empty">
           <p>{query ? tr('Ningún recuerdo coincide con la búsqueda.') : archived ? tr('No hay recuerdos archivados.') : tr('Esta conversación todavía no tiene memoria compartida.')}</p>
           {!query && !archived && <p className="ctx-muted">{tr('Fija un mensaje desde su menú contextual (clic derecho) o crea un recuerdo.')}</p>}

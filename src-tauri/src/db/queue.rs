@@ -312,8 +312,25 @@ impl Db {
         if status != "done" && remaining {
             tx.execute(
                 "INSERT INTO queue_pauses(conversation_id, reason, message_id) VALUES (?1,?2,?3)
-                 ON CONFLICT(conversation_id) DO UPDATE SET reason=excluded.reason,message_id=excluded.message_id",
+                 ON CONFLICT(conversation_id) DO UPDATE SET reason=excluded.reason,message_id=excluded.message_id
+                 WHERE queue_pauses.reason NOT IN ('steer','storage')",
                 params![cid, status, message_id],
+            )?;
+        }
+        // La escritura final se recuperó. Conserva una pausa manual si aún hay encargos;
+        // nunca levantes una pausa causada por una intervención pendiente de reconciliar.
+        if remaining {
+            tx.execute(
+                "UPDATE queue_pauses SET reason=?3,message_id=NULL
+                 WHERE conversation_id=?1 AND reason='storage' AND message_id=?2
+                 AND NOT EXISTS(SELECT 1 FROM steer_attempts WHERE conversation_id=?1 AND state='pending')",
+                params![cid, message_id, if status == "done" { "manual" } else { status }],
+            )?;
+        } else {
+            tx.execute(
+                "DELETE FROM queue_pauses WHERE conversation_id=?1 AND reason='storage' AND message_id=?2
+                 AND NOT EXISTS(SELECT 1 FROM steer_attempts WHERE conversation_id=?1 AND state='pending')",
+                params![cid, message_id],
             )?;
         }
         tx.commit()?;
@@ -393,6 +410,14 @@ impl Db {
         self.conn.lock().execute(
             "INSERT INTO queue_pauses(conversation_id, reason, message_id) VALUES (?1,'storage',?2)
              ON CONFLICT(conversation_id) DO UPDATE SET reason='storage',message_id=excluded.message_id",
+            params![cid, message_id],
+        )?;
+        Ok(())
+    }
+
+    pub fn result_storage_pause(&self, cid: &str, message_id: &str) -> Result<()> {
+        self.conn.lock().execute(
+            "INSERT OR IGNORE INTO queue_pauses(conversation_id, reason, message_id) VALUES (?1,'storage',?2)",
             params![cid, message_id],
         )?;
         Ok(())

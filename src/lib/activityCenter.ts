@@ -42,7 +42,7 @@ export function centerRows(
   for (const run of Object.values(runs)) {
     const pending = pendingInteractions[run.conversationId] ?? 0;
     const q = queueOf.get(run.conversationId);
-    const status: CenterStatus = run.stopping ? 'stopping' : run.approvals.length ? 'approval' : pending ? 'answer' : 'working';
+    const status: CenterStatus = run.persistencePending ? 'error' : run.stopping ? 'stopping' : run.approvals.length ? 'approval' : pending ? 'answer' : 'working';
     rows.set(run.conversationId, {
       conversationId: run.conversationId, status, agent: run.agent, model: run.resolvedModel ?? run.model, run,
       pending, queued: q?.pending ?? 0, queuePaused: !!q?.pauseReason,

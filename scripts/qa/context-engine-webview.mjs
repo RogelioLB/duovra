@@ -1,3 +1,4 @@
+import './native-qa-blocked.mjs';
 // QA 1.0.11 · fase 2: Context Engine 2.0 sobre la app en desarrollo (perfil QA aislado).
 // Requisitos: WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS=--remote-debugging-port=9333 y
 // `node scripts/tauri.mjs dev --config scripts/qa/agent-experience-tauri.json`.

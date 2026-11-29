@@ -1,3 +1,4 @@
+import './native-qa-blocked.mjs';
 // QA 1.0.11 · fase 6: Activity Center, tareas y subagentes
 // sobre la app en desarrollo (perfil QA aislado). Ningún modelo real: CLIs instaladas contra APIs simuladas.
 //

@@ -4,6 +4,7 @@
 import { listen } from './tauriTransport';
 import { useStore, type RunEvent } from '../state/store';
 import { useContextStore } from '../state/context';
+import { capLiveOutput } from './liveOutput';
 
 type DeltaEv = Extract<RunEvent, { type: 'delta' | 'output' }>;
 
@@ -23,7 +24,8 @@ export async function subscribeRunEvents(): Promise<() => void> {
       // Fusiona al recibir: la ventana minimizada puede tardar en entregar el siguiente fotograma.
       const last = queue.at(-1);
       if (last && last.type === payload.type && last.itemId === payload.itemId && last.runId === payload.runId) {
-        last.delta += payload.delta;
+        // La salida de comandos se acota ya en la cola (DUO-AUD-0079); el texto de respuesta no.
+        last.delta = payload.type === 'output' ? capLiveOutput(last.delta + payload.delta) : last.delta + payload.delta;
       } else queue.push({ ...payload });
       if (!frame) frame = requestAnimationFrame(flush);
       return;

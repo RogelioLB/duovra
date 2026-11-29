@@ -183,15 +183,29 @@ function ServerPane({ space }: { space: string }) {
     let alive = true;
     lpApi.server(space).then((v) => alive && setView(v), () => undefined);
     return () => { alive = false; };
-  }, [space, brief?.lineCount, brief?.running]);
+  }, [space, brief?.lineCount, brief?.revision, brief?.running]);
   const out = useRef<HTMLPreElement>(null);
-  useLayoutEffect(() => { if (out.current) out.current.scrollTop = out.current.scrollHeight; }, [view?.lines.length]);
+  useLayoutEffect(() => { if (out.current) out.current.scrollTop = out.current.scrollHeight; }, [view?.lines.length, view?.revision]);
   const port = config.url ? portOf(config.url) : null;
   const sharing = port ? Object.entries(configs).filter(([id, c]) => id !== space && c.url && portOf(c.url) === port).map(([id]) => spaceName(id)) : [];
 
+  // DUO-AUD-0046: una sola preparación de inicio a la vez; un segundo envío no abre otro diálogo.
+  const starting = useRef(false);
+  const [preparing, setPreparing] = useState(false);
+  useEffect(() => { starting.current = false; setPreparing(false); }, [space]);
   const start = async () => {
     const cmd = command.trim();
-    if (!cmd) return;
+    if (!cmd || starting.current) return;
+    starting.current = true;
+    setPreparing(true);
+    try {
+      await startConfirmed(cmd);
+    } finally {
+      starting.current = false;
+      setPreparing(false);
+    }
+  };
+  const startConfirmed = async (cmd: string) => {
     lp.setConfig(space, { command: cmd });
     const busy = config.url ? await lpApi.portOpen(config.url).catch(() => false) : false;
     const ok = await confirmDialog({
@@ -216,7 +230,7 @@ function ServerPane({ space }: { space: string }) {
         onChange={(e) => setCommand(e.target.value)} onBlur={() => lp.setConfig(space, { command: command.trim() })} />
       {view?.running
         ? <button type="button" className="lp-btn" onClick={() => void lpApi.serverStop(space).catch((e) => toast(errorText(e), 'error'))}><Square size={11} aria-hidden />{tr('Detener')}</button>
-        : <button type="submit" className="lp-btn" disabled={!command.trim()}><Play size={11} aria-hidden />{tr('Iniciar')}</button>}
+        : <button type="submit" className="lp-btn" disabled={!command.trim() || preparing}><Play size={11} aria-hidden />{tr('Iniciar')}</button>}
     </form>
     <p className="lp-hint">{view?.running
       ? tr('En marcha · iniciado por Duovra (PID {pid}) en {root}', { pid: view.pid ?? '—', root: view.root })
@@ -237,20 +251,12 @@ function ElementPane({ space }: { space: string }) {
   const element = useLivePreview((s) => s.element[space]);
   const addCapture = useLivePreview((s) => s.addCapture);
   const toast = useStore((s) => s.toast);
-  const [attaching, setAttaching] = useState(false);
   if (!element) return <p className="workspace-note">{tr('Pulsa Inspeccionar y elige un elemento de la página.')}</p>;
   const i = element.info;
   const go = (direction: 'parent' | 'child') => void lpApi.selectRelative(space, direction).catch((e) => toast(errorText(e), 'error'));
-  const attach = async () => {
-    setAttaching(true);
-    let capture: Capture | null = null;
-    try {
-      capture = await lpApi.capture(space, 'element');
-      addCapture(space, capture);
-    } catch { /* El contexto se adjunta igualmente, sin captura. */ }
-    attachRef({ space, kind: 'element', info: i, capture });
-    setAttaching(false);
-  };
+  // Una captura puede contener valores de campos visibles: se adjunta por
+  // separado desde Capturas, por elección explícita del usuario.
+  const attach = () => attachRef({ space, kind: 'element', info: i, capture: null });
   return <div className="lp-element selectable">
     <div className="lp-element-head">
       <code className="lp-tag">&lt;{i.tag}{i.id ? `#${i.id}` : ''}&gt;</code>
@@ -266,7 +272,7 @@ function ElementPane({ space }: { space: string }) {
     <p className="lp-hint">{i.frameworks.length ? `${i.frameworks.join(', ')}${i.component ? ` · ${i.component}` : ''} · ` : ''}
       {i.source ? tr('Archivo declarado por el framework: {file}', { file: i.source }) : tr('Archivo fuente no determinado de forma fiable.')}</p>
     <div className="lp-actions">
-      <button type="button" className="lp-btn lp-btn-accent" disabled={attaching} onClick={() => void attach()}><Paperclip size={12} aria-hidden />{tr('Adjuntar al compositor')}</button>
+      <button type="button" className="lp-btn lp-btn-accent" onClick={attach}><Paperclip size={12} aria-hidden />{tr('Adjuntar al compositor')}</button>
       <IconButton label={tr('Seleccionar el elemento padre')} disabled={!i.hasParent} onClick={() => go('parent')}><ArrowUpToLine size={13} /></IconButton>
       <IconButton label={tr('Seleccionar el primer hijo')} disabled={!i.hasChild} onClick={() => go('child')}><ArrowDownToLine size={13} /></IconButton>
       <IconButton label={tr('Captura del elemento')} onClick={() => void lpApi.capture(space, 'element').then((c) => { addCapture(space, c); useLivePreview.getState().setDrawer(space, 'captures'); }, (e) => toast(errorText(e), 'error'))}><Camera size={13} /></IconButton>

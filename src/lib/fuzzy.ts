@@ -14,10 +14,25 @@ export interface FuzzyMatch {
   indices: number[];
 }
 
+/**
+ * Minúsculas con la misma longitud UTF-16 que el original (DUO-AUD-0065). `toLowerCase()` puede
+ * expandir caracteres como U+0130 (İ → i̇); los índices de coincidencia se usan sobre el texto
+ * original, así que cada carácter conserva exactamente su número de unidades.
+ */
+export function lowerAligned(text: string): string {
+  let out = '';
+  for (const ch of text) {
+    const lower = ch.toLowerCase();
+    out += lower.length === ch.length ? lower : ch.length === 1 ? lower[0] : ch;
+  }
+  return out;
+}
+
 const isBoundary = (t: string, i: number) => {
   if (i === 0) return true;
   const prev = t[i - 1];
   const cur = t[i];
+  if (prev === undefined || cur === undefined) return false;
   if (/[\s\-_/\\.:@>›·]/.test(prev)) return true;
   // camelCase boundary
   return prev.toLowerCase() === prev && cur.toUpperCase() === cur && cur.toLowerCase() !== cur;
@@ -90,9 +105,9 @@ function matchToken(token: string, text: string, lower: string): FuzzyMatch | nu
 
 /** Matches `query` against `text`. Null when any token is missing. */
 export function fuzzy(query: string, text: string): FuzzyMatch | null {
-  const tokens = query.toLowerCase().trim().split(/\s+/).filter(Boolean);
+  const tokens = lowerAligned(query).trim().split(/\s+/).filter(Boolean);
   if (!tokens.length) return { score: 0, indices: [] };
-  const lower = text.toLowerCase();
+  const lower = lowerAligned(text);
   let score = 0;
   const all = new Set<number>();
   for (const token of tokens) {

@@ -50,7 +50,7 @@ export function WidgetTable({ node, session }: { node: Table; session: WidgetSes
           {!rows.length && <tr><td colSpan={columns.length + Number(node.selectable)}>{tr('No hay filas que coincidan.')}</td></tr>}
           {rows.map(({ cells, index }) => <tr key={index}>
             {node.selectable && <td>
-              <input type="checkbox" aria-label={'Seleccionar fila ' + (index + 1) + ' · ' + widgetText(cells[0])}
+              <input type="checkbox" aria-label={tr('Seleccionar fila {n} · {label}', { n: index + 1, label: widgetText(cells[0]) })}
                 checked={selected.includes(index)} onChange={(event) => session.selectRow(node.id, index, event.currentTarget.checked)} />
             </td>}
             {cells.map((cell, column) => <td key={columns[column].key}>{widgetText(cell)}</td>)}
@@ -59,8 +59,8 @@ export function WidgetTable({ node, session }: { node: Table; session: WidgetSes
       </table>
     </div>
     {(node.selectable || node.filter) && <p className="widget-table-status" role="status">
-      {rows.length} {rows.length === 1 ? 'fila visible' : 'filas visibles'}
-      {node.selectable && ' · ' + selected.length + (selected.length === 1 ? ' seleccionada' : ' seleccionadas')}
+      {rows.length === 1 ? tr('1 fila visible') : tr('{n} filas visibles', { n: rows.length })}
+      {node.selectable && ' · ' + (selected.length === 1 ? tr('1 seleccionada') : tr('{n} seleccionadas', { n: selected.length }))}
     </p>}
   </div>;
 }
@@ -95,7 +95,7 @@ export function WidgetChart({ node, session }: { node: Chart; session: WidgetSes
         <div className="widget-table-scroll" role="region" aria-label={tr('Datos de {label}', { label: node.label })} tabIndex={0}>
           <table className="widget-table">
             <caption className="sr-only">{node.label}</caption>
-            <thead><tr><th scope="col">Muestra</th><th scope="col">Valor</th></tr></thead>
+            <thead><tr><th scope="col">{tr('Muestra')}</th><th scope="col">{tr('Valor')}</th></tr></thead>
             <tbody>{points.map((point, index) => <tr key={index}>
               <td>{point.label}</td><td>{formatPoint(point.value)}</td>
             </tr>)}</tbody>

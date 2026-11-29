@@ -11,13 +11,14 @@
 //! 2. Se aparta la base anterior y la copia validada ocupa su lugar.
 //! 3. Si la copia no abre, se devuelve la base anterior. Si no se pudo validar, se rechaza.
 
+use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use anyhow::{anyhow, bail, Context, Result};
 use parking_lot::Mutex;
 use rusqlite::{params, Connection, OpenFlags};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use tauri::{AppHandle, State};
 use tauri_plugin_dialog::DialogExt;
@@ -32,18 +33,19 @@ pub const APP_VERSION: &str = env!("CARGO_PKG_VERSION");
 pub const EXTENSION: &str = "duovra";
 const FORMAT: &str = "duovra-backup";
 const FORMAT_VERSION: &str = "1";
-/// `user_version` más alto que esta compilación entiende (ver `insights::migrate`).
-const MAX_SCHEMA_VERSION: i64 = 1;
+/// Versión compartida con la inicialización de SQLite.
+const MAX_SCHEMA_VERSION: i64 = crate::db::SCHEMA_VERSION;
 const REQUIRED_TABLES: [&str; 4] = ["projects", "conversations", "messages", "settings"];
 const RESTORE_DIR: &str = "restore";
 const BACKUP_DIR: &str = "backups";
 const PENDING: &str = "pending.duovra";
 const APPLYING: &str = "applying.duovra";
 const PREVIOUS: &str = "previous.sqlite3";
+const TRANSACTION: &str = "transaction.json";
 const NOTICE: &str = "last-restore.json";
 const NOT_A_BACKUP: &str = "El archivo no es una copia de seguridad de Duovra.";
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Summary {
     pub created_at: Option<i64>,
@@ -56,7 +58,7 @@ pub struct Summary {
 
 /// Archivo de copia elegido en el selector y validado, pendiente de confirmar la restauración.
 #[derive(Default)]
-pub struct RestoreSelection(Mutex<Option<PathBuf>>);
+pub struct RestoreSelection(Mutex<(u64, Option<(PathBuf, [u8; 32])>)>);
 
 /// `VACUUM INTO`: escribe una instantánea consistente de `conn` en `dest` (debe no existir).
 pub(crate) fn snapshot_into(conn: &Connection, dest: &Path) -> Result<()> {
@@ -86,17 +88,21 @@ fn stamp_name(ms: i64) -> String {
 
 /// Marca la copia con su formato. Deja la base en modo de diario clásico (sin WAL ajeno).
 fn stamp(path: &Path, created_at: i64) -> Result<()> {
-    let conn = Connection::open(path)?;
+    let mut conn = Connection::open(path)?;
     conn.pragma_update(None, "journal_mode", "DELETE")?;
-    conn.execute_batch("CREATE TABLE duovra_backup (key TEXT PRIMARY KEY, value TEXT NOT NULL);")?;
+    // VACUUM INTO also copies the metadata of a previously restored profile.
+    // Replace it only in the private snapshot, never in the live database or source backup.
+    let tx = conn.transaction()?;
+    tx.execute_batch("DROP TABLE IF EXISTS duovra_backup; CREATE TABLE duovra_backup (key TEXT PRIMARY KEY, value TEXT NOT NULL);")?;
     for (key, value) in [
         ("format", FORMAT.to_string()),
         ("formatVersion", FORMAT_VERSION.to_string()),
         ("appVersion", APP_VERSION.to_string()),
         ("createdAt", created_at.to_string()),
     ] {
-        conn.execute("INSERT INTO duovra_backup(key, value) VALUES(?1, ?2)", params![key, value])?;
+        tx.execute("INSERT INTO duovra_backup(key, value) VALUES(?1, ?2)", params![key, value])?;
     }
+    tx.commit()?;
     conn.close().map_err(|(_, error)| error)?;
     Ok(())
 }
@@ -196,32 +202,72 @@ pub fn write(db: &Db, dest: &Path) -> Result<Summary> {
 }
 
 /// Copia `source` a la cola de restauración tras validarla. No toca la base en uso.
+fn fingerprint(path: &Path) -> Result<[u8; 32]> {
+    let mut file = std::fs::File::open(path)?;
+    let mut digest = ring::digest::Context::new(&ring::digest::SHA256);
+    let mut buffer = [0u8; 64 * 1024];
+    loop {
+        let read = file.read(&mut buffer)?;
+        if read == 0 { break; }
+        digest.update(&buffer[..read]);
+    }
+    Ok(digest.finish().as_ref().try_into().expect("SHA256"))
+}
+
+fn inspect_confirmed(path: &Path) -> Result<(Summary, [u8; 32])> {
+    let identity = fingerprint(path)?;
+    let summary = inspect(path)?;
+    if fingerprint(path)? != identity {
+        bail!("La copia cambió mientras se preparaba. Vuelve a elegirla.");
+    }
+    Ok((summary, identity))
+}
+
+#[cfg(test)]
 pub fn stage(source: &Path, data_dir: &Path) -> Result<Summary> {
-    let summary = inspect(source)?;
+    let (_, identity) = inspect_confirmed(source)?;
+    stage_confirmed(source, data_dir, &identity)
+}
+
+fn stage_confirmed(source: &Path, data_dir: &Path, identity: &[u8; 32]) -> Result<Summary> {
     let restore = data_dir.join(RESTORE_DIR);
     std::fs::create_dir_all(&restore)?;
+    if [TRANSACTION, APPLYING, PREVIOUS].iter().any(|name| restore.join(name).exists()) {
+        bail!("Hay una restauración anterior sin reconciliar. Reinicia Duovra antes de continuar.");
+    }
     let pending = restore.join(PENDING);
     let tmp = tmp_sibling(&pending)?;
-    let result: Result<()> = (|| {
+    let result: Result<Summary> = (|| {
         std::fs::copy(source, &tmp)?;
         sync(&tmp)?;
-        // Se valida la copia interna: es la que se aplicará aunque el original cambie después.
-        let staged = inspect(&tmp)?;
-        if staged.projects != summary.projects || staged.conversations != summary.conversations || staged.messages != summary.messages {
+        // Bind the exact bytes applied to the backup the user inspected, not just counts.
+        if &fingerprint(&tmp)? != identity {
             bail!("La copia cambió mientras se preparaba. Vuelve a elegirla.");
         }
-        publish(&tmp, &pending)
+        let staged = inspect(&tmp)?;
+        publish(&tmp, &pending)?;
+        Ok(staged)
     })();
     if result.is_err() {
         let _ = std::fs::remove_file(&tmp);
     }
-    result.map(|()| summary)
+    result
+}
+
+fn write_atomic(path: &Path, contents: &[u8]) -> Result<()> {
+    let tmp = tmp_sibling(path)?;
+    let result = (|| {
+        std::fs::write(&tmp, contents)?;
+        sync(&tmp)?;
+        publish(&tmp, path)
+    })();
+    if result.is_err() { let _ = std::fs::remove_file(&tmp); }
+    result
 }
 
 fn write_notice(restore: &Path, notice: Value) -> Result<()> {
     std::fs::create_dir_all(restore)?;
-    std::fs::write(restore.join(NOTICE), notice.to_string())?;
-    Ok(())
+    write_atomic(&restore.join(NOTICE), notice.to_string().as_bytes())
 }
 
 /// Deja la copia que no pudo aplicarse en `restore/` y avisa al iniciar. Los datos no cambian.
@@ -247,7 +293,14 @@ fn snapshot_current(db_path: &Path, data_dir: &Path) -> Result<PathBuf> {
     let result: Result<()> = (|| {
         let conn = Connection::open(db_path)?;
         // Vuelca el WAL a la base y lo elimina al cerrar: la instantánea es el estado completo.
-        conn.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |_| Ok(()))?;
+        let busy: i64 = conn.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |row| row.get(0))?;
+        anyhow::ensure!(busy == 0, "checkpoint WAL ocupado: la base anterior sigue en uso por otro proceso");
+        // VACUUM INTO conserva el modo de diario de la conexión de origen.
+        // Con el propietario exclusivo adquirido, pasar a DELETE acredita
+        // que no quedan lectores WAL antes de sustituir el archivo.
+        let journal: String = conn.query_row("PRAGMA journal_mode=DELETE", [], |row| row.get(0))
+            .context("no se pudo cerrar el diario de la base anterior")?;
+        anyhow::ensure!(journal.eq_ignore_ascii_case("delete"), "no se pudo cerrar el diario de la base anterior");
         snapshot_into(&conn, &tmp)?;
         drop(conn);
         stamp(&tmp, now_ms())?;
@@ -267,11 +320,29 @@ fn sidecar(db_path: &Path, suffix: &str) -> PathBuf {
     name.into()
 }
 
+/// Journal survives the rename of applying.duovra into the live database.
+#[derive(Debug, Serialize, Deserialize)]
+struct RestoreJournal {
+    summary: Option<Summary>,
+    safety: Option<PathBuf>,
+    had_previous: bool,
+    #[serde(default)]
+    committed: bool,
+    #[serde(default)]
+    preserve_previous: bool,
+    #[serde(default)]
+    rollback: Option<(String, String)>, // error, rejected filename inside restore
+}
+
+impl RestoreJournal {
+    fn save(&self, restore: &Path) -> Result<()> {
+        write_atomic(&restore.join(TRANSACTION), &serde_json::to_vec(self)?)
+    }
+}
+
 /// Resultado de aplicar una restauración; se cierra con `finish` o `rollback`.
 pub(crate) struct Applied {
-    summary: Summary,
-    safety: Option<PathBuf>,
-    previous: Option<PathBuf>,
+    journal: RestoreJournal,
 }
 
 /// Aplica una restauración preparada, si la hay. Devuelve `None` cuando no hay nada que aplicar
@@ -282,8 +353,53 @@ pub(crate) fn apply_pending(db_path: &Path) -> Result<Option<Applied>> {
     let pending = restore.join(PENDING);
     let applying = restore.join(APPLYING);
     let previous = restore.join(PREVIOUS);
+    let marker = restore.join(TRANSACTION);
+    if marker.exists() {
+        let journal: RestoreJournal = serde_json::from_slice(&std::fs::read(&marker)?)
+            .context("No se pudo leer el estado de la restauración; se conservan todos los archivos.")?;
+        if journal.rollback.is_some() {
+            Applied { journal }.resume_rollback(db_path)?;
+            return Ok(None);
+        }
+        if !applying.exists() && pending.exists() && !previous.exists() && !journal.committed
+            && db_path.exists() == journal.had_previous {
+            // Interrupted after returning applying to pending, before removing the marker.
+            std::fs::remove_file(&marker)?;
+        } else if !applying.exists() {
+            if !db_path.exists() || (journal.had_previous && !journal.committed && !previous.exists()) {
+                bail!("Estado de restauración incompleto; se conservan las copias para recuperación.");
+            }
+            return Ok(Some(Applied { journal }));
+        } else {
+            if journal.committed || pending.exists() || (previous.exists() && db_path.exists()) {
+                bail!("Estado de restauración ambiguo; se conservan todas las copias.");
+            }
+            // The replacement has not happened. Restore the old name, then retry safely.
+            if previous.exists() {
+                publish(&previous, db_path)?;
+            } else if journal.had_previous && !db_path.exists() {
+                bail!("No se encontró la base anterior de la restauración.");
+            }
+            publish(&applying, &pending)?;
+            std::fs::remove_file(&marker)?;
+        }
+    } else if previous.exists() && !applying.exists() {
+        // Legacy interrupted restore (1.0.11). Preserve the old file even if the new
+        // database opens; its safety backup cannot be correlated with certainty.
+        if !db_path.exists() {
+            publish(&previous, db_path)?;
+            write_notice(&restore, json!({"status":"failed","at":now_ms(),"error":"La restauración se interrumpió. Se recuperó la base anterior."}))?;
+            return Ok(None);
+        }
+        let journal = RestoreJournal { summary: inspect(db_path).ok(), safety: None, had_previous: true, committed: false, preserve_previous: true, rollback: None };
+        journal.save(&restore)?;
+        return Ok(Some(Applied { journal }));
+    }
     if applying.exists() {
         // Un intento interrumpido: la base apartada vuelve a su sitio y el encargo queda pendiente.
+        if pending.exists() || (previous.exists() && db_path.exists()) {
+            bail!("Estado de restauración ambiguo; se conservan todas las copias.");
+        }
         if previous.exists() && !db_path.exists() {
             publish(&previous, db_path)?;
         }
@@ -313,59 +429,95 @@ pub(crate) fn apply_pending(db_path: &Path) -> Result<Option<Applied>> {
     // Los sidecars de la base sustituida (WAL, memoria compartida y diario) no pueden acompañar a la
     // copia: SQLite los reproduciría sobre el archivo nuevo. Si no hay base, son huérfanos.
     for suffix in ["-wal", "-shm", "-journal"] {
-        let _ = std::fs::remove_file(sidecar(db_path, suffix));
+        let path = sidecar(db_path, suffix);
+        if path.exists() { std::fs::remove_file(path)?; }
     }
     let moved = db_path.exists();
+    let journal = RestoreJournal { summary: Some(summary), safety, had_previous: moved, committed: false, preserve_previous: false, rollback: None };
+    // Persist the transaction before moving either database.
+    journal.save(&restore)?;
     if moved {
-        if let Err(error) = publish(db_path, &previous) {
-            return reject(&restore, &applying, &error).map(|()| None);
-        }
+        publish(db_path, &previous)?;
     }
-    if let Err(error) = publish(&applying, db_path) {
-        if moved {
-            let _ = publish(&previous, db_path);
-        }
-        return reject(&restore, &applying, &error).map(|()| None);
-    }
-    Ok(Some(Applied { summary, safety, previous: moved.then_some(previous) }))
+    publish(&applying, db_path)?;
+    Ok(Some(Applied { journal }))
 }
 
 impl Applied {
     /// La restauración abrió bien: se retira la base anterior y se deja constancia.
-    pub(crate) fn finish(self, db_path: &Path) {
-        if let Some(previous) = &self.previous {
-            let _ = std::fs::remove_file(previous);
-        }
+    pub(crate) fn finish(mut self, db_path: &Path) -> Result<()> {
         if let Some(dir) = db_path.parent() {
+            let restore = dir.join(RESTORE_DIR);
+            let previous = restore.join(PREVIOUS);
+            self.journal.committed = true;
+            self.journal.save(&restore)?;
             let notice = json!({
                 "status": "restored",
                 "at": now_ms(),
-                "summary": self.summary,
-                "safetyCopy": self.safety.as_ref().map(|path| path.to_string_lossy().into_owned()),
+                "summary": self.journal.summary,
+                "safetyCopy": self.journal.safety.as_ref().map(|path| path.to_string_lossy().into_owned()),
             });
-            let _ = write_notice(&dir.join(RESTORE_DIR), notice);
+            write_notice(&restore, notice)?;
+            if previous.exists() {
+                if self.journal.preserve_previous {
+                    publish(&previous, &restore.join(format!("previous-recovered-{}.sqlite3", new_id())))?;
+                } else {
+                    // A normal restore always has a separate validated safety copy.
+                    let safety = self.journal.safety.as_ref().context("No hay copia de seguridad anterior acreditada")?;
+                    inspect(safety)?;
+                    std::fs::remove_file(previous)?;
+                }
+            }
+            std::fs::remove_file(restore.join(TRANSACTION))?;
         }
+        Ok(())
     }
 
     /// La copia no abrió: se recupera la base anterior y se avisa.
-    pub(crate) fn rollback(self, db_path: &Path, error: &anyhow::Error) -> Result<()> {
-        let _ = std::fs::remove_file(db_path);
-        for suffix in ["-wal", "-shm", "-journal"] {
-            let _ = std::fs::remove_file(sidecar(db_path, suffix));
+    pub(crate) fn rollback(mut self, db_path: &Path, error: &anyhow::Error) -> Result<()> {
+        let restore = db_path.parent().context("Ruta de datos inválida")?.join(RESTORE_DIR);
+        if self.journal.had_previous && !restore.join(PREVIOUS).exists() {
+            bail!("No se pudo recuperar la base anterior. Se conservan la base actual y la copia de seguridad: {error:#}");
         }
-        if let Some(previous) = &self.previous {
-            publish(previous, db_path).context("No se pudo recuperar la base anterior. Su copia de seguridad está en la carpeta backups.")?;
+        self.journal.rollback = Some((format!("{error:#}"), format!("rechazada-{}.sqlite3", new_id())));
+        self.journal.save(&restore)?;
+        self.resume_rollback(db_path)
+    }
+
+    fn resume_rollback(self, db_path: &Path) -> Result<()> {
+        let restore = db_path.parent().context("Ruta de datos inválida")?.join(RESTORE_DIR);
+        let previous = restore.join(PREVIOUS);
+        let (error, rejected) = self.journal.rollback.as_ref().context("Falta estado de rollback")?;
+        let name = Path::new(rejected);
+        if name.file_name().and_then(|n| n.to_str()) != Some(rejected.as_str()) || !rejected.starts_with("rechazada-") || !rejected.ends_with(".sqlite3") {
+            bail!("Ruta de recuperación inválida.");
         }
-        if let Some(dir) = db_path.parent() {
-            let _ = write_notice(
-                &dir.join(RESTORE_DIR),
-                json!({
-                    "status": "failed",
-                    "at": now_ms(),
-                    "error": format!("La copia no se pudo abrir ({error:#}). Tus datos anteriores se conservan."),
-                }),
-            );
+        let target = restore.join(name);
+        if previous.exists() || !self.journal.had_previous {
+            if db_path.exists() {
+                if target.exists() { bail!("Archivos de rollback ambiguos; se conservan."); }
+                publish(db_path, &target)?;
+            }
+            // Preserve the rejected database and its sidecars as a coherent recovery artifact.
+            for suffix in ["-wal", "-shm", "-journal"] {
+                let source = sidecar(db_path, suffix);
+                if source.exists() {
+                    let dest = sidecar(&target, suffix);
+                    if dest.exists() { bail!("Archivos de rollback ambiguos; se conservan."); }
+                    publish(&source, &dest)?;
+                }
+            }
+            if previous.exists() {
+                publish(&previous, db_path).context("No se pudo recuperar la base anterior. Su copia de seguridad está en la carpeta backups.")?;
+            }
+        } else if !db_path.exists() || !target.exists() {
+            bail!("No se encontró la base anterior; se conservan los archivos restantes.");
         }
+        write_notice(&restore, json!({
+            "status": "failed", "at": now_ms(),
+            "error": format!("La copia no se pudo abrir ({error}). Tus datos anteriores se conservan."),
+        }))?;
+        std::fs::remove_file(restore.join(TRANSACTION))?;
         Ok(())
     }
 }
@@ -414,6 +566,12 @@ pub async fn backup_create(app: AppHandle, studio: State<'_, Arc<Studio>>) -> Re
 /// Elige una copia y la valida. Muestra su resumen antes de cualquier cambio.
 #[tauri::command]
 pub async fn backup_pick_restore(app: AppHandle, selection: State<'_, RestoreSelection>) -> Res<Option<Summary>> {
+    let generation = {
+        let mut state = selection.0.lock();
+        state.0 = state.0.wrapping_add(1);
+        state.1 = None;
+        state.0
+    };
     let Some(picked) = app
         .dialog()
         .file()
@@ -421,25 +579,30 @@ pub async fn backup_pick_restore(app: AppHandle, selection: State<'_, RestoreSel
         .add_filter("Copia de seguridad de Duovra", &[EXTENSION])
         .blocking_pick_file()
     else {
-        *selection.0.lock() = None;
         return Ok(None);
     };
     let path = picked.into_path().map_err(e)?;
     let checked = path.clone();
-    let summary = tauri::async_runtime::spawn_blocking(move || inspect(&checked)).await.map_err(e)?.map_err(e)?;
-    *selection.0.lock() = Some(path);
+    let (summary, identity) = tauri::async_runtime::spawn_blocking(move || inspect_confirmed(&checked)).await.map_err(e)?.map_err(e)?;
+    let mut state = selection.0.lock();
+    if state.0 != generation { return Err("La selección de copia cambió. Vuelve a elegirla.".into()); }
+    state.1 = Some((path, identity));
     Ok(Some(summary))
 }
 
 /// Confirma la restauración: prepara la copia y reinicia Duovra para aplicarla.
 #[tauri::command]
 pub fn backup_confirm_restore(app: AppHandle, studio: State<'_, Arc<Studio>>, selection: State<'_, RestoreSelection>) -> Res<()> {
-    let source = selection.0.lock().take().ok_or("Selecciona primero una copia de seguridad.")?;
+    let (source, identity) = selection.0.lock().1.take().ok_or("Selecciona primero una copia de seguridad.")?;
     let data_dir = studio.db.data_dir().ok_or("Esta instancia no tiene una carpeta de datos.")?;
     // Con los agentes parados y la copia validada, se reinicia para aplicarla antes de abrir los datos.
-    let staged = studio.when_idle_for("restaurar una copia", || stage(&source, &data_dir)).map_err(e)?;
-    staged.map_err(e)?;
-    app.restart()
+    studio.when_idle_for("restaurar una copia", || -> Result<()> {
+        stage_confirmed(&source, &data_dir, &identity)?;
+        studio.analytics(crate::telemetry::Event::Feature { feature: crate::telemetry::Feature::Restore });
+        // Mantener la barrera hasta el reinicio: no aceptar nuevas ejecuciones
+        // entre la escritura del encargo de restauración y el cambio de perfil.
+        app.restart()
+    }).map_err(e)?.map_err(e)
 }
 
 #[cfg(test)]
@@ -466,6 +629,68 @@ mod tests {
 
     fn user_texts(db: &Db, conversation: &str) -> Vec<String> {
         db.list_messages(conversation).unwrap().into_iter().map(|m| m.content).collect()
+    }
+
+    #[test]
+    fn restauracion_rechaza_lector_wal_antiguo() {
+        concurrent_restore_rejected(true);
+    }
+
+    #[test]
+    fn restauracion_rechaza_conexion_wal_sin_transaccion() {
+        concurrent_restore_rejected(false);
+    }
+
+    fn concurrent_restore_rejected(old_reader: bool) {
+        let source = temp_dir("concurrent-source");
+        let db = seeded(&source, "origen", 2);
+        let copy = source.join("copia.duovra");
+        write(&db, &copy).unwrap();
+        drop(db);
+        let target = temp_dir("concurrent-target");
+        let path = target.join("studio.sqlite3");
+        let db = seeded(&target, "actual", 3);
+        drop(db);
+        let writer = Connection::open(&path).unwrap();
+        writer.pragma_update(None, "journal_mode", "WAL").unwrap();
+        let reader = Connection::open(&path).unwrap();
+        if old_reader {
+            reader.execute_batch("BEGIN").unwrap();
+        }
+        let before: i64 = reader.query_row("SELECT count(*) FROM messages", [], |r| r.get(0)).unwrap();
+        writer.execute("UPDATE messages SET content='synthetic concurrent update' WHERE id='actual-m0'", []).unwrap();
+        drop(writer);
+        let probe = Connection::open(&path).unwrap();
+        probe.busy_timeout(std::time::Duration::ZERO).unwrap();
+        let busy: i64 = probe.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |r| r.get(0)).unwrap();
+        assert_eq!(busy, i64::from(old_reader));
+        if !old_reader {
+            let mode = probe.query_row("PRAGMA journal_mode=DELETE", [], |r| r.get::<_, String>(0));
+            assert!(!matches!(mode, Ok(ref m) if m.eq_ignore_ascii_case("delete")));
+        }
+        drop(probe);
+        stage(&copy, &target).unwrap();
+        assert!(apply_pending(&path).unwrap().is_none());
+        let notice: Value = serde_json::from_slice(&std::fs::read(target.join(RESTORE_DIR).join(NOTICE)).unwrap()).unwrap();
+        let expected = if old_reader { "checkpoint WAL ocupado" } else { "no se pudo cerrar el diario de la base anterior" };
+        assert_eq!(notice["status"], "failed");
+        assert!(notice["error"].as_str().unwrap().contains(expected), "{notice}");
+        let backups = target.join(BACKUP_DIR);
+        assert!(backups.read_dir().unwrap().next().is_none(), "no se debe publicar ninguna copia previa");
+        assert!(path.exists());
+        assert!(!target.join(RESTORE_DIR).join(PREVIOUS).exists());
+        assert!(sidecar(&path, "-wal").exists());
+        let count: i64 = reader.query_row("SELECT count(*) FROM messages", [], |r| r.get(0)).unwrap();
+        assert_eq!(count, before);
+        drop(reader);
+        let restored = Db::open(&path).unwrap();
+        assert_eq!(user_texts(&restored, "actual-c").len(), 3);
+        assert!(user_texts(&restored, "actual-c").iter().any(|s| s == "synthetic concurrent update"));
+        assert!(user_texts(&restored, "origen-c").is_empty());
+        assert_eq!(take_notice(&restored).unwrap()["status"], "failed");
+        drop(restored);
+        std::fs::remove_dir_all(&source).unwrap();
+        std::fs::remove_dir_all(&target).unwrap();
     }
 
     #[test]
@@ -570,6 +795,92 @@ mod tests {
         drop(restored);
         std::fs::remove_dir_all(&source).unwrap();
         std::fs::remove_dir_all(&target).unwrap();
+    }
+
+    #[test]
+    fn restaurar_y_volver_a_crear_y_restaurar_copias() {
+        let source = temp_dir("backup-repeat-source");
+        let db = seeded(&source, "origen", 2);
+        let a = source.join("a.duovra");
+        write(&db, &a).unwrap();
+        drop(db);
+        let original = std::fs::read(&a).unwrap();
+        let target = temp_dir("backup-repeat-target");
+        drop(seeded(&target, "actual", 3));
+        stage(&a, &target).unwrap();
+        let path = target.join("studio.sqlite3");
+        let restored = Db::open(&path).unwrap();
+        let b = target.join("b.duovra");
+        write(&restored, &b).unwrap();
+        assert_eq!(inspect(&b).unwrap().messages, 2);
+        assert_eq!(std::fs::read(&a).unwrap(), original);
+        drop(restored);
+        stage(&b, &target).unwrap();
+        let restored = Db::open(&path).unwrap();
+        assert_eq!(user_texts(&restored, "origen-c").len(), 2);
+        let notice = take_notice(&restored).unwrap();
+        assert_eq!(notice["status"], "restored");
+        assert_eq!(inspect(Path::new(notice["safetyCopy"].as_str().unwrap())).unwrap().messages, 2);
+        drop(restored);
+        std::fs::remove_dir_all(source).unwrap();
+        std::fs::remove_dir_all(target).unwrap();
+    }
+
+    #[test]
+    fn confirma_el_contenido_exacto_aunque_los_recuentos_coincidan() {
+        let source = temp_dir("backup-identity");
+        let db = seeded(&source, "origen", 2);
+        let copy = source.join("copia.duovra");
+        write(&db, &copy).unwrap();
+        drop(db);
+        let (_, identity) = inspect_confirmed(&copy).unwrap();
+        Connection::open(&copy).unwrap().execute("UPDATE messages SET content='otro texto'", []).unwrap();
+        assert_eq!(inspect(&copy).unwrap().messages, 2);
+        let target = temp_dir("backup-identity-target");
+        assert!(stage_confirmed(&copy, &target, &identity).is_err());
+        assert!(!target.join(RESTORE_DIR).join(PENDING).exists());
+        let (_, identity) = inspect_confirmed(&copy).unwrap();
+        assert!(stage_confirmed(&copy, &target, &identity).is_ok());
+        std::fs::remove_dir_all(source).unwrap();
+        std::fs::remove_dir_all(target).unwrap();
+    }
+
+    #[test]
+    fn reinicio_entre_instalacion_y_apertura_reconcilia_o_revierte() {
+        for incompatible in [false, true] {
+            let source = temp_dir("restore-interrupted-source");
+            let db = seeded(&source, "origen", 2);
+            let copy = source.join("copia.duovra");
+            write(&db, &copy).unwrap();
+            drop(db);
+            if incompatible {
+                Connection::open(&copy).unwrap().execute_batch("DROP TABLE run_insights; CREATE TABLE run_insights (conflict INTEGER); PRAGMA user_version = 0;").unwrap();
+            }
+            let target = temp_dir("restore-interrupted-target");
+            drop(seeded(&target, "actual", 4));
+            stage(&copy, &target).unwrap();
+            let path = target.join("studio.sqlite3");
+            let restore = target.join(RESTORE_DIR);
+            assert!(apply_pending(&path).unwrap().is_some());
+            // Simulated interruption: no finish/rollback call, applying has been renamed.
+            assert!(restore.join(TRANSACTION).exists());
+            assert!(restore.join(PREVIOUS).exists());
+            assert!(!restore.join(APPLYING).exists());
+            let reopened = Db::open(&path).unwrap();
+            let notice = take_notice(&reopened).unwrap();
+            if incompatible {
+                assert_eq!(notice["status"], "failed");
+                assert_eq!(user_texts(&reopened, "actual-c").len(), 4);
+            } else {
+                assert_eq!(notice["status"], "restored");
+                assert_eq!(user_texts(&reopened, "origen-c").len(), 2);
+            }
+            assert!(!restore.join(TRANSACTION).exists());
+            assert!(!restore.join(PREVIOUS).exists());
+            drop(reopened);
+            std::fs::remove_dir_all(source).unwrap();
+            std::fs::remove_dir_all(target).unwrap();
+        }
     }
 
     #[test]

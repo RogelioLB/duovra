@@ -122,6 +122,19 @@ impl Db {
         let now = now_ms();
         let mut c = self.conn.lock();
         let tx = c.transaction()?;
+        // DUO-AUD-0029: un evento repetido del mismo elemento y contenido dentro de la misma ejecución
+        // no es una revisión nueva: devuelve la interacción existente sin sustituir nada. Una
+        // solicitud nativa siempre es nueva (lleva su propio canal de respuesta).
+        if let Some(item) = new.item_id.filter(|_| !new.native) {
+            let existing = tx.query_row(
+                "SELECT * FROM interactions WHERE run_id=?1 AND kind=?2 AND item_id=?3 AND payload=?4 ORDER BY version DESC, rowid DESC LIMIT 1",
+                params![new.run_id, new.kind, item, new.payload.to_string()], map,
+            ).optional()?;
+            if let Some(existing) = existing {
+                tx.commit()?;
+                return Ok((existing, vec![]));
+            }
+        }
         let mut superseded = vec![];
         let version = if new.kind == "plan" {
             let mut st = tx.prepare(
@@ -287,7 +300,11 @@ mod tests {
         let p = json!({ "text": "Paso 1" });
         let (first, none) = db.create_interaction(&plan(&conv, &msg, &p, false)).unwrap();
         assert_eq!((first.version, first.status.as_str(), none.len()), (1, "pending", 0));
-        let (second, replaced) = db.create_interaction(&plan(&conv, &msg, &p, false)).unwrap();
+        // DUO-AUD-0029: el mismo evento repetido no crea otra versión ni oculta la pendiente.
+        let (again, none) = db.create_interaction(&plan(&conv, &msg, &p, false)).unwrap();
+        assert_eq!((again.id.as_str(), again.version, again.status.as_str(), none.len()), (first.id.as_str(), 1, "pending", 0));
+        let p2 = json!({ "text": "Paso 1 y 2" });
+        let (second, replaced) = db.create_interaction(&plan(&conv, &msg, &p2, false)).unwrap();
         assert_eq!(second.version, 2);
         assert_eq!(replaced, vec![first.id.clone()]);
         assert_eq!(db.get_interaction(&first.id).unwrap().status, "superseded");

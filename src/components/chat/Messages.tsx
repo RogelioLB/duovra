@@ -332,7 +332,7 @@ function AnswerCopy({ text }: { text: string }) {
 
 export const AssistantMessage = memo(function AssistantMessage({ m, run }: { m: Message; run?: RunView }) {
   useTr();
-  const live = !!run;
+  const live = !!run && !run.persistencePending;
   const items = run ? run.items : (m.items ?? []);
   const turn = useMemo(() => {
     const layout = layoutTurn(items, live);
@@ -348,7 +348,7 @@ export const AssistantMessage = memo(function AssistantMessage({ m, run }: { m: 
   const showModel = run
     ? model && model !== m.model ? `${m.model} → ${model}` : m.model
     : requested ? `${requested} → ${m.model}` : m.model;
-  const status = live ? 'running' : m.status;
+  const status = run?.persistencePending ? 'saving' : live ? 'running' : m.status;
   // Solo la respuesta final, con su texto original. Las conversaciones sin elementos (anteriores a la
   // actividad estructurada) solo guardan el texto del mensaje, que es su respuesta.
   const copyText = live ? null : turn.answer?.text?.trim() ? turn.answer.text! : !items.length && m.content?.trim() && m.content.trim() !== m.error?.trim() ? m.content : null;
@@ -370,7 +370,7 @@ export const AssistantMessage = memo(function AssistantMessage({ m, run }: { m: 
           </span>
         )}
         <span className="turn-time">
-          {live && run ? (
+          {run?.persistencePending ? tr('Guardando resultado…') : live && run ? (
             <span className="live-text" data-phase={phase}>
               {phase ? TURN_LABEL[phase] : null} · <Elapsed since={run.startedAt} />
             </span>
@@ -413,6 +413,11 @@ export const AssistantMessage = memo(function AssistantMessage({ m, run }: { m: 
         </AnimatePresence>
 
         {!live && <ChangesSummary items={items} />}
+        {run?.persistencePending && (
+          <div className="turn-error selectable" role="alert">
+            {tr('Resultado pendiente de guardar. Se conserva en memoria y puedes copiarlo; no cierres Duovra hasta que se guarde.')}
+          </div>
+        )}
 
         {status === 'failed' && (
           <div className="turn-error selectable" role="alert">

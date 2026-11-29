@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import './native-qa-blocked.mjs';
 // Conecta con el WebView2 del ejecutable real de Duovra por CDP y ejecuta un
 // módulo de pasos de QA: `export default async (page, ctx) => { ... }`.
 //

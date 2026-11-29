@@ -25,7 +25,7 @@ fn https_client(client: ClientBuilder) -> ClientBuilder {
 }
 
 fn report_endpoint(app: &AppHandle) -> Option<Url> {
-    if app.config().identifier == crate::RC1_QA_IDENTIFIER {
+    if app.config().identifier == crate::RC1_QA_IDENTIFIER || app.config().identifier == crate::qa_isolation::IDENTIFIER {
         return None;
     }
     let endpoint = option_env!("STUDIO_REPORT_ENDPOINT")?;
@@ -42,6 +42,7 @@ fn report_endpoint(app: &AppHandle) -> Option<Url> {
 }
 
 fn updater_enabled(app: &AppHandle) -> bool {
+    if app.config().identifier == crate::qa_isolation::IDENTIFIER { return false; }
     app.config().plugins.0.get("updater").is_some_and(|config| {
         config["pubkey"].as_str().is_some_and(|key| !key.trim().is_empty())
             && config["endpoints"].as_array().is_some_and(|list| !list.is_empty())

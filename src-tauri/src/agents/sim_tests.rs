@@ -1,0 +1,605 @@
+//! Arnés de pruebas de `Studio` con un `AppHandle` real, SQLite en una carpeta temporal y CLIs
+//! simuladas (scripts Node generados por cada prueba). Nunca invoca a un proveedor real: cada
+//! simulador solo escribe el protocolo que la prueba necesita y su ruta se fija en los ajustes.
+use super::*;
+use std::path::PathBuf;
+use std::sync::OnceLock;
+use std::time::{Duration, Instant};
+
+/// Un único `App` por proceso de pruebas, retenido en un hilo propio (tao no admite varios bucles).
+pub(crate) fn app() -> AppHandle {
+    static APP: OnceLock<AppHandle> = OnceLock::new();
+    APP.get_or_init(|| {
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let mut context = crate::context();
+            // Sin ventanas: las pruebas solo necesitan el sistema de eventos y el estado gestionado.
+            context.config_mut().app.windows.clear();
+            let app = tauri::Builder::default().any_thread().build(context).expect("App de pruebas");
+            tx.send(app.handle().clone()).unwrap();
+            // El App vive mientras dure el proceso de pruebas.
+            loop { std::thread::park(); }
+        });
+        rx.recv().expect("AppHandle de pruebas")
+    }).clone()
+}
+
+pub(crate) struct Sim {
+    pub dir: PathBuf,
+    pub studio: Arc<Studio>,
+    pub conversation: String,
+    pub project: String,
+}
+
+impl Sim {
+    pub fn new(tag: &str) -> Self {
+        let dir = std::env::temp_dir().join(format!("duovra-sim-{tag}-{}", uuid::Uuid::new_v4()));
+        let project_dir = dir.join("project");
+        std::fs::create_dir_all(&project_dir).unwrap();
+        std::fs::create_dir_all(dir.join("profiles")).unwrap();
+        let db = Arc::new(crate::db::Db::open(&dir.join("studio.sqlite3")).unwrap());
+        let project = db.create_project("sim-project", "Simulado", &project_dir.to_string_lossy()).unwrap();
+        let conversation = db.create_conversation("sim-conv", &project.id, Some("Simulada")).unwrap();
+        let studio = Studio::new(app(), db);
+        Sim { dir, studio, conversation: conversation.id, project: project.id }
+    }
+
+    /// Instala un simulador: `body` es un módulo ES de Node. Devuelve el lanzador `.cmd`.
+    pub fn agent(&self, agent: &str, body: &str) -> PathBuf {
+        let script = self.dir.join(format!("{agent}-sim.mjs"));
+        std::fs::write(&script, body).unwrap();
+        let node = which::which("node").expect("node en PATH para los simuladores");
+        let launcher = self.dir.join(format!("{agent}-sim.cmd"));
+        std::fs::write(&launcher, format!("@\"{}\" \"{}\" %*\r\n", node.display(), script.display())).unwrap();
+        self.studio.db.set_setting(&format!("agents.{agent}.path"), &json!(launcher.to_string_lossy())).unwrap();
+        launcher
+    }
+
+    pub fn marker(&self, name: &str) -> PathBuf { self.dir.join(name) }
+
+    pub fn send(&self, agent: &str, text: &str) -> Value {
+        let req: SendRequest = serde_json::from_value(json!({
+            "conversationId": self.conversation, "agent": agent,
+            "model": if agent == "claude" { "haiku" } else { "gpt-6-luna" },
+            "effort": null, "text": text,
+        })).unwrap();
+        self.studio.send(req).unwrap()
+    }
+
+    pub fn message(&self, id: &str) -> crate::db::Message { self.studio.db.get_message(id).unwrap() }
+
+    pub async fn until<T>(&self, what: &str, timeout: Duration, mut f: impl FnMut(&Self) -> Option<T>) -> T {
+        let start = Instant::now();
+        loop {
+            if let Some(v) = f(self) { return v; }
+            assert!(start.elapsed() < timeout, "simulación: tiempo agotado esperando {what}");
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    }
+}
+
+impl Drop for Sim {
+    fn drop(&mut self) {
+        self.studio.shutting_down.store(true, Ordering::SeqCst);
+        // Los simuladores ya terminaron; un fallo de borrado no invalida la prueba.
+        for _ in 0..20 {
+            if std::fs::remove_dir_all(&self.dir).is_ok() || !self.dir.exists() { break; }
+            std::thread::sleep(Duration::from_millis(100));
+        }
+    }
+}
+
+/// Cabecera común de los simuladores de Claude Code (stream-json por stdout).
+pub(crate) const CLAUDE_PRELUDE: &str = r#"
+import { writeFileSync, existsSync } from 'node:fs';
+const out = (o) => process.stdout.write(JSON.stringify(o) + '\n');
+const sleep = (ms) => new Promise(r => setTimeout(r, ms));
+const init = (sid) => out({ type: 'system', subtype: 'init', session_id: sid, model: 'claude-haiku-5-5', commands: [] });
+const start = (id) => out({ type: 'stream_event', event: { type: 'message_start', message: { id } } });
+const block = (index) => out({ type: 'stream_event', event: { type: 'content_block_start', index, content_block: { type: 'text', text: '' } } });
+const delta = (index, text) => out({ type: 'stream_event', event: { type: 'content_block_delta', index, delta: { type: 'text_delta', text } } });
+const result = (sid) => out({ type: 'result', subtype: 'success', is_error: false, session_id: sid, result: '', usage: { input_tokens: 1, output_tokens: 1 } });
+"#;
+
+#[tokio::test]
+async fn checkpoint_periodico_guarda_el_progreso_durante_el_silencio_del_proveedor() {
+    // DUO-AUD-0011: tras un delta no guardado (no había pasado 1,5 s desde el último checkpoint),
+    // el proveedor deja de emitir. El progreso debe llegar a SQLite sin esperar a otro evento.
+    let sim = Sim::new("0011");
+    let silence = sim.marker("silence.started");
+    sim.agent("claude", &format!(r#"{CLAUDE_PRELUDE}
+init('s-0011'); start('m1'); block(0); delta(0, 'progreso en silencio');
+writeFileSync({silence:?}, '');
+await sleep(6000);
+result('s-0011');
+"#, silence = silence.to_string_lossy()));
+    let started = sim.send("claude", "hola");
+    let msg_id = started["assistantMessage"]["id"].as_str().unwrap().to_owned();
+    sim.until("inicio del silencio", Duration::from_secs(20), |s| s.marker("silence.started").exists().then_some(())).await;
+    let since = Instant::now();
+    let saved = sim.until("checkpoint en silencio", Duration::from_secs(5), |s| {
+        let m = s.message(&msg_id);
+        (m.content == "progreso en silencio").then_some(m)
+    }).await;
+    // Guardado mientras el simulador sigue callado (6 s) y la ejecución aún no ha terminado.
+    assert!(since.elapsed() < Duration::from_millis(4000), "el checkpoint tardó {:?}", since.elapsed());
+    assert_eq!(saved.status, "running");
+    let done = sim.until("fin del turno", Duration::from_secs(20), |s| {
+        let m = s.message(&msg_id);
+        (m.status != "running").then_some(m)
+    }).await;
+    assert_eq!(done.status, "done");
+    assert_eq!(done.content, "progreso en silencio");
+}
+
+#[tokio::test]
+async fn un_descendiente_que_retiene_stdout_no_procesa_eventos_tras_cerrar_el_run() {
+    // DUO-AUD-0017: el proceso principal termina sin resultado; un descendiente conserva la
+    // tubería y escribe más tarde una sesión y texto nuevos. El Run debe cerrarse por el límite
+    // de 5 s y ningún evento tardío puede cambiar la sesión registrada ni el mensaje guardado.
+    let sim = Sim::new("0017");
+    let late = sim.marker("late.written");
+    let child = sim.dir.join("descendant.mjs");
+    std::fs::write(&child, format!(r#"{CLAUDE_PRELUDE}
+process.stdout.on('error', () => {{}});
+await sleep(8000);
+// La marca se escribe antes: si Duovra ya cerró la tubería, la escritura falla (EPIPE) y el proceso termina.
+writeFileSync({late:?}, '');
+init('s-tardia'); start('m2'); block(0); delta(0, 'texto tardío');
+await sleep(300);
+"#, late = late.to_string_lossy())).unwrap();
+    sim.agent("claude", &format!(r#"{CLAUDE_PRELUDE}
+import {{ spawn }} from 'node:child_process';
+init('s-temprana'); start('m1'); block(0); delta(0, 'texto inicial');
+// stdio heredado: el descendiente retiene el mismo stdout que lee Duovra. «detached» evita que libuv lo
+// meta en el Job del stub (que lo terminaría al salir este) y reproduce un descendiente real.
+spawn(process.execPath, [{child:?}], {{ stdio: ['ignore', 'inherit', 'ignore'], windowsHide: true, detached: true }}).unref();
+await sleep(300);
+process.exit(0);
+"#, child = child.to_string_lossy()));
+    let started = sim.send("claude", "hola");
+    let msg_id = started["assistantMessage"]["id"].as_str().unwrap().to_owned();
+    let since = Instant::now();
+    let closed = sim.until("cierre del Run", Duration::from_secs(15), |s| {
+        let m = s.message(&msg_id);
+        (m.status != "running").then_some(m)
+    }).await;
+    assert_eq!(closed.status, "failed", "sin resultado el turno debe fallar: {:?}", closed.error);
+    assert!(since.elapsed() < Duration::from_secs(8), "el cierre esperó al descendiente: {:?}", since.elapsed());
+    sim.until("escritura tardía del descendiente", Duration::from_secs(20), |s| s.marker("late.written").exists().then_some(())).await;
+    tokio::time::sleep(Duration::from_millis(800)).await;
+    let after = sim.message(&msg_id);
+    assert_eq!(after.status, closed.status);
+    assert_eq!(after.content, closed.content);
+    assert!(!after.content.contains("tardío"));
+    let session = sim.studio.db.get_provider_session(&sim.conversation, "claude").unwrap();
+    assert_eq!(session.map(|s| s.session_id).as_deref(), Some("s-temprana"));
+    assert!(sim.studio.active_runs().is_empty(), "el Run cerrado no puede seguir registrado");
+}
+
+/// Lector de stdin para simuladores: registra cada línea en `log` y llama a `on` con el JSON.
+pub(crate) const STDIN_READER: &str = r#"
+import { createInterface } from 'node:readline';
+import { appendFileSync } from 'node:fs';
+const onStdin = (log, on) => createInterface({ input: process.stdin }).on('line', (l) => {
+  appendFileSync(log, l + '\n');
+  try { on(JSON.parse(l)); } catch {}
+});
+"#;
+
+#[tokio::test]
+async fn un_plan_cuyo_agente_no_se_detiene_vuelve_a_ser_accionable_sin_iniciar_turno() {
+    // DUO-AUD-0018: Claude propone un plan y no atiende la interrupción. Al pedir cambios en un
+    // turno nuevo, Duovra no puede iniciar el destino: el plan vuelve a «interrupted» y no se crea
+    // ningún turno. Cuando la ejecución termina, la misma decisión se puede repetir.
+    let sim = Sim::new("0018");
+    let first = sim.marker("first.done");
+    let stdin_log = sim.marker("stdin.ndjson");
+    sim.agent("claude", &format!(r#"{CLAUDE_PRELUDE}{STDIN_READER}
+const first = {first:?};
+if (existsSync(first)) {{ init('s-0018-b'); start('m2'); block(0); delta(0, 'plan revisado'); result('s-0018-b'); process.exit(0); }}
+writeFileSync(first, '');
+onStdin({stdin_log:?}, () => {{}}); // ignora la interrupción y las respuestas
+init('s-0018-a');
+out({{ type: 'control_request', request_id: 'r-plan', request: {{ subtype: 'can_use_tool', tool_name: 'ExitPlanMode', tool_use_id: 't-plan', input: {{ plan: '# Plan QA\n\n- Paso único' }} }} }});
+await sleep(20000);
+process.exit(0);
+"#, first = first.to_string_lossy(), stdin_log = stdin_log.to_string_lossy()));
+    let started = sim.send("claude", "planifica");
+    let msg_id = started["assistantMessage"]["id"].as_str().unwrap().to_owned();
+    let plan = sim.until("tarjeta de plan", Duration::from_secs(20), |s| {
+        s.studio.db.list_interactions(&s.conversation).unwrap().into_iter().find(|i| i.kind == "plan" && i.status == "pending")
+    }).await;
+    let request = || -> SendRequest { serde_json::from_value(json!({
+        "conversationId": sim.conversation, "agent": "claude", "model": "haiku", "effort": null, "text": "",
+    })).unwrap() };
+    let err = sim.studio.decide_plan(&plan.id, "changes", Some("añade pruebas".into()), Some(request()), None).await.unwrap_err();
+    assert!(err.to_string().contains("no se detuvo a tiempo"), "{err:#}");
+    let after = sim.studio.db.get_interaction(&plan.id).unwrap();
+    assert_eq!(after.status, "interrupted");
+    assert_eq!(sim.studio.db.list_messages(&sim.conversation).unwrap().len(), 2, "no debe crearse el turno de destino");
+    // La solicitud nativa recibió su cierre (deny) antes de intentar detener la ejecución.
+    let log = std::fs::read_to_string(&stdin_log).unwrap_or_default();
+    assert!(log.contains("r-plan") && log.contains("deny"), "{log}");
+    sim.until("fin de la ejecución que propuso el plan", Duration::from_secs(40), |s| {
+        (s.message(&msg_id).status != "running" && s.studio.active_runs().is_empty()).then_some(())
+    }).await;
+    let repeated = sim.studio.decide_plan(&plan.id, "changes", Some("añade pruebas".into()), Some(request()), None).await.unwrap();
+    assert_eq!(repeated["mode"], "started");
+    assert_eq!(sim.studio.db.get_interaction(&plan.id).unwrap().status, "changes_requested");
+    let new_id = repeated["started"]["assistantMessage"]["id"].as_str().unwrap().to_owned();
+    let done = sim.until("turno de destino", Duration::from_secs(20), |s| {
+        let m = s.message(&new_id);
+        (m.status != "running").then_some(m)
+    }).await;
+    assert_eq!(done.status, "done");
+}
+
+#[tokio::test]
+async fn responder_y_descartar_a_la_vez_solo_resuelve_una_vez_la_pregunta() {
+    // DUO-AUD-0021: respuesta y descarte concurrentes. Exactamente una gana, el proveedor recibe una
+    // única respuesta para la solicitud y el estado guardado corresponde a la decisión enviada.
+    let sim = Sim::new("0021");
+    let stdin_log = sim.marker("stdin.ndjson");
+    sim.agent("claude", &format!(r#"{CLAUDE_PRELUDE}{STDIN_READER}
+let answered = false;
+onStdin({stdin_log:?}, (m) => {{
+  if (m.type === 'control_response' && !answered) {{ answered = true; setTimeout(() => {{ result('s-0021'); process.exit(0); }}, 1500); }}
+}});
+init('s-0021');
+out({{ type: 'control_request', request_id: 'r-q', request: {{ subtype: 'can_use_tool', tool_name: 'AskUserQuestion', tool_use_id: 't-q',
+  input: {{ questions: [{{ question: '¿Qué base de datos?', header: 'BD', multiSelect: false, options: [{{ label: 'SQLite', description: 'local' }}, {{ label: 'Postgres', description: 'servidor' }}] }}] }} }} }});
+await sleep(20000);
+"#, stdin_log = stdin_log.to_string_lossy()));
+    let started = sim.send("claude", "pregunta");
+    let msg_id = started["assistantMessage"]["id"].as_str().unwrap().to_owned();
+    let question = sim.until("pregunta", Duration::from_secs(20), |s| {
+        s.studio.db.list_interactions(&s.conversation).unwrap().into_iter().find(|i| i.kind == "question" && i.status == "pending")
+    }).await;
+    let answers = vec![interact::Answer { selected: vec!["SQLite".into()], custom: None }];
+    let (answer, dismiss) = tokio::join!(sim.studio.answer_question(&question.id, answers), sim.studio.dismiss_question(&question.id));
+    assert!(answer.is_ok() ^ dismiss.is_ok(), "exactamente una decisión: {answer:?} / {dismiss:?}");
+    let expected = if answer.is_ok() { "answered" } else { "dismissed" };
+    assert_eq!(sim.studio.db.get_interaction(&question.id).unwrap().status, expected);
+    let done = sim.until("fin del turno", Duration::from_secs(20), |s| {
+        let m = s.message(&msg_id);
+        (m.status != "running").then_some(m)
+    }).await;
+    assert_eq!(done.status, "done");
+    let log = std::fs::read_to_string(&stdin_log).unwrap();
+    let responses = log.lines().filter(|l| l.contains("control_response") && l.contains("r-q")).count();
+    assert_eq!(responses, 1, "el proveedor debe recibir una única respuesta: {log}");
+    assert_eq!(log.contains("SQLite"), answer.is_ok());
+    // Una segunda decisión tras resolverse se rechaza sin tocar el estado.
+    assert!(sim.studio.dismiss_question(&question.id).await.is_err());
+    assert_eq!(sim.studio.db.get_interaction(&question.id).unwrap().status, expected);
+}
+
+impl Sim {
+    fn request(&self, conversation: &str, agent: &str, text: &str) -> SendRequest {
+        serde_json::from_value(json!({
+            "conversationId": conversation, "agent": agent,
+            "model": if agent == "claude" { "haiku" } else { "gpt-6-luna" }, "effort": null, "text": text,
+        })).unwrap()
+    }
+
+    async fn finished(&self, msg_id: &str) -> crate::db::Message {
+        self.until("fin del turno", Duration::from_secs(20), |s| {
+            let m = s.message(msg_id);
+            (m.status != "running" && s.studio.active_runs().is_empty()).then_some(m)
+        }).await
+    }
+}
+
+/// Simulador de Claude que responde a cada turno; con `[compacta]` en el mensaje emite además una
+/// compactación automática (`compact_boundary`) antes del resultado.
+const CLAUDE_TURN: &str = r#"
+import { createInterface } from 'node:readline';
+const rl = createInterface({ input: process.stdin });
+rl.once('line', async (line) => {
+  const text = JSON.stringify(JSON.parse(line).message?.content ?? '');
+  const sid = 's-' + process.pid;
+  init(sid); start('m-' + process.pid); block(0); delta(0, 'respuesta');
+  if (text.includes('[compacta]')) out({ type: 'system', subtype: 'compact_boundary', compact_metadata: { trigger: 'auto', pre_tokens: 9000, post_tokens: 900 } });
+  await sleep(200);
+  result(sid);
+  process.exit(0);
+});
+"#;
+
+#[tokio::test]
+async fn una_compactacion_automatica_en_el_turno_deja_pendiente_lo_entregado_antes() {
+    // DUO-AUD-0072: con el reenvío tras compactar activado, el objetivo entregado en un turno que
+    // compactó no queda registrado como conocido por la sesión; sin compactación sí se registra.
+    let sim = Sim::new("0072");
+    sim.agent("claude", &format!("{CLAUDE_PRELUDE}{CLAUDE_TURN}"));
+    let control = sim.studio.db.create_conversation("sim-conv-control", &sim.project, Some("Control")).unwrap().id;
+    for conv in [sim.conversation.as_str(), control.as_str()] {
+        sim.studio.db.set_goal(conv, "Objetivo QA sintético").unwrap();
+    }
+    let mut sessions = vec![];
+    for (conv, text) in [(control.as_str(), "turno normal"), (sim.conversation.as_str(), "turno [compacta]")] {
+        let started = sim.studio.send(sim.request(conv, "claude", text)).unwrap();
+        let done = sim.finished(started["assistantMessage"]["id"].as_str().unwrap()).await;
+        assert_eq!(done.status, "done");
+        let session = sim.studio.db.get_provider_session(conv, "claude").unwrap().expect("sesión registrada");
+        let delivered = sim.studio.db.memory_deliveries(conv, "claude", &session.session_id, None).unwrap();
+        sessions.push((session, delivered));
+    }
+    let (_, normal) = &sessions[0];
+    assert!(!normal.is_empty(), "control: sin compactación el objetivo queda entregado");
+    let (compacted, after) = &sessions[1];
+    assert!(after.is_empty(), "tras compactar no puede figurar como conocido: {after:?}");
+    assert_eq!(compacted.native_context["compaction"]["state"], "completed");
+    // El siguiente turno vuelve a incluir el objetivo en el contexto preparado.
+    let conv = sim.studio.db.get_conversation(&sim.conversation).unwrap();
+    let history = sim.studio.db.list_messages(&conv.id).unwrap();
+    let root = sim.studio.db.conversation_root(&conv.id).unwrap();
+    let (resume, _) = sim.studio.context_plans(&conv, "claude", &history, Some(compacted), "siguiente", "siguiente", &root).unwrap();
+    assert!(!resume.expect("plan de reanudación").memories.is_empty(), "el objetivo debe reenviarse tras la compactación");
+}
+
+#[tokio::test]
+async fn la_reserva_del_espacio_excluye_envios_y_un_envio_activo_impide_reservar() {
+    // DUO-AUD-0026: mientras una retirada comprueba el worktree (reserva del espacio), ningún envío
+    // nuevo puede empezar; y con una ejecución activa la reserva se rechaza.
+    let sim = Sim::new("0026");
+    sim.agent("claude", &format!("{CLAUDE_PRELUDE}{CLAUDE_TURN}"));
+    let reservation = sim.studio.reserve_workspace_mutation(&sim.project).unwrap();
+    let err = sim.studio.send(sim.request(&sim.conversation, "claude", "hola")).unwrap_err();
+    assert!(err.to_string().contains("ocupado"), "{err:#}");
+    assert!(sim.studio.db.list_messages(&sim.conversation).unwrap().is_empty(), "el envío rechazado no deja mensajes");
+    drop(reservation);
+    let started = sim.studio.send(sim.request(&sim.conversation, "claude", "hola")).unwrap();
+    let busy = sim.studio.reserve_workspace_mutation(&sim.project).err().expect("la reserva debe rechazarse con un turno activo");
+    assert!(busy.to_string().contains("Espera a que terminen"), "{busy:#}");
+    let done = sim.finished(started["assistantMessage"]["id"].as_str().unwrap()).await;
+    assert_eq!(done.status, "done");
+    assert!(sim.studio.reserve_workspace_mutation(&sim.project).is_ok());
+}
+
+/// Simulador de Codex App Server (JSON-RPC por líneas). Cada `thread/compact/start` abre un turno de
+/// compactación; el primero termina en 300 ms y el segundo en `SECOND_MS`.
+const CODEX_COMPACT: &str = r#"
+import { createInterface } from 'node:readline';
+import { appendFileSync } from 'node:fs';
+const send = (o) => process.stdout.write(JSON.stringify(o) + '\n');
+const note = (method, params) => send({ method, params });
+let compactions = 0;
+createInterface({ input: process.stdin }).on('line', (line) => {
+  const m = JSON.parse(line);
+  appendFileSync(LOG, line + '\n');
+  if (m.method === undefined || m.id === undefined) return;
+  const ok = (result) => send({ id: m.id, result });
+  const fail = (message) => send({ id: m.id, error: { code: -32600, message } });
+  switch (m.method) {
+    case 'initialize': return ok({ userAgent: 'codex-sim/0.0' });
+    case 'turn/steer': return fail('thread not found');
+    case 'duovra/methodProbe': return fail('unknown variant `duovra/methodProbe`');
+    case 'collaborationMode/list': return ok({ data: [] });
+    case 'thread/resume': return ok({ thread: { id: m.params.threadId } });
+    case 'thread/compact/start': {
+      const n = ++compactions, threadId = m.params.threadId, turn = 'turn-compact-' + n;
+      ok({});
+      setTimeout(() => {
+        note('turn/started', { threadId, turn: { id: turn, status: 'inProgress' } });
+        note('item/started', { threadId, turnId: turn, item: { type: 'contextCompaction', id: 'c' + n } });
+      }, 100);
+      setTimeout(() => {
+        note('item/completed', { threadId, turnId: turn, item: { type: 'contextCompaction', id: 'c' + n } });
+        note('turn/completed', { threadId, turn: { id: turn, status: 'completed' } });
+      }, n === 1 ? 300 : SECOND_MS);
+      return;
+    }
+    default: return ok({});
+  }
+});
+"#;
+
+fn compaction_state(sim: &Sim) -> Value {
+    sim.studio.db.get_provider_session(&sim.conversation, "codex").unwrap().unwrap().native_context["compaction"]["state"].clone()
+}
+
+#[tokio::test]
+async fn el_temporizador_de_una_compactacion_codex_no_cierra_la_siguiente() {
+    // DUO-AUD-0014: A termina enseguida; B sigue en curso cuando vence el temporizador de A (2 s en
+    // pruebas). B no puede quedar «unknown» por A y termina como completada cuando Codex lo confirma.
+    let sim = Sim::new("0014");
+    let log = sim.marker("codex.ndjson");
+    // Plazo de confirmación en pruebas: 2 s. A empieza en t0 y termina a los 0,3 s; B empieza en
+    // t0 + 1,2 s y Codex lo confirma 1,5 s después (t0 + 2,7 s): el temporizador de A (t0 + 2 s) vence
+    // con B en curso y el de B (t0 + 3,2 s) llega después de su confirmación.
+    sim.agent("codex", &format!("const LOG = {:?}; const SECOND_MS = 1500;\n{CODEX_COMPACT}", log.to_string_lossy()));
+    sim.studio.db.upsert_provider_session(&sim.conversation, "codex", "thread-sim", 0, None).unwrap();
+    sim.studio.compact_native(&sim.conversation, "codex").await.unwrap();
+    // El temporizador de A empieza cuando Codex acepta la solicitud (al volver compact_native).
+    let t0 = Instant::now();
+    sim.until("compactación A", Duration::from_secs(10), |s| (!s.studio.compacting(&s.conversation)).then_some(())).await;
+    assert_eq!(compaction_state(&sim), "completed");
+    tokio::time::sleep(Duration::from_millis(1200).saturating_sub(t0.elapsed())).await;
+    sim.studio.compact_native(&sim.conversation, "codex").await.unwrap();
+    let b_started = t0.elapsed();
+    assert!(b_started < Duration::from_millis(1800), "B debe empezar antes del vencimiento de A: {b_started:?}");
+    // Justo después de vencer el temporizador de A (t0 + 2 s), B sigue activa y sin resultado.
+    tokio::time::sleep(Duration::from_millis(2300).saturating_sub(t0.elapsed())).await;
+    assert!(t0.elapsed() < b_started + Duration::from_millis(1500), "la comprobación debe preceder a la confirmación de B");
+    assert!(sim.studio.compacting(&sim.conversation), "el temporizador de A cerró B");
+    sim.until("compactación B", Duration::from_secs(15), |s| (!s.studio.compacting(&s.conversation)).then_some(())).await;
+    assert_eq!(compaction_state(&sim), "completed", "B debe terminar con la confirmación de Codex");
+    let requests = std::fs::read_to_string(&log).unwrap().matches("thread/compact/start").count();
+    assert_eq!(requests, 2);
+}
+
+#[tokio::test]
+async fn una_compactacion_activa_bloquea_la_reserva_del_espacio() {
+    // DUO-AUD-0022: eliminar o restaurar reservan el espacio; con una compactación nativa en curso
+    // la reserva se rechaza y vuelve a ser posible cuando Codex confirma el final.
+    let sim = Sim::new("0022");
+    let log = sim.marker("codex.ndjson");
+    sim.agent("codex", &format!("const LOG = {:?}; const SECOND_MS = 300;\n{CODEX_COMPACT}", log.to_string_lossy()));
+    sim.studio.db.upsert_provider_session(&sim.conversation, "codex", "thread-sim", 0, None).unwrap();
+    sim.studio.compact_native(&sim.conversation, "codex").await.unwrap();
+    assert!(sim.studio.compacting(&sim.conversation), "la compactación terminó antes de comprobar la barrera");
+    let err = sim.studio.reserve_workspace_mutation(&sim.project).err().expect("reserva durante la compactación");
+    assert!(err.to_string().contains("Espera a que terminen"), "{err:#}");
+    sim.until("fin de la compactación", Duration::from_secs(10), |s| (!s.studio.compacting(&s.conversation)).then_some(())).await;
+    let reservation = sim.studio.reserve_workspace_mutation(&sim.project).unwrap();
+    // Con la reserva tomada, una compactación nueva tampoco empieza.
+    let err = sim.studio.compact_native(&sim.conversation, "codex").await.unwrap_err();
+    assert!(err.to_string().contains("ocupado"), "{err:#}");
+    drop(reservation);
+}
+
+fn git(dir: &std::path::Path, args: &[&str]) -> String {
+    let out = std::process::Command::new("git").current_dir(dir)
+        .args(["-c", "user.name=Duovra QA", "-c", "user.email=qa@duovra.invalid", "-c", "commit.gpgsign=false"])
+        .args(args).output().unwrap();
+    assert!(out.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&out.stderr));
+    String::from_utf8_lossy(&out.stdout).into_owned()
+}
+
+impl Sim {
+    /// Convierte el proyecto sintético en un repositorio Git con un commit inicial en `main`.
+    fn git_project(&self) -> PathBuf {
+        let repo = self.dir.join("project");
+        git(&repo, &["init", "-q", "-b", "main"]);
+        std::fs::write(repo.join(".gitignore"), "*.log\n").unwrap();
+        git(&repo, &["add", "."]);
+        git(&repo, &["commit", "-q", "-m", "inicio"]);
+        repo
+    }
+
+    fn worktree_request(&self, name: &str, branch: &str) -> crate::worktrees::CreateRequest {
+        serde_json::from_value(json!({
+            "name": name, "path": self.dir.join(name).to_string_lossy(), "newBranch": true, "branch": branch, "base": "main",
+        })).unwrap()
+    }
+}
+
+#[tokio::test]
+async fn un_fallo_sqlite_tras_crear_el_worktree_conserva_carpeta_y_rama_y_se_puede_importar() {
+    // DUO-AUD-0034: Git crea el worktree y SQLite falla al registrarlo (trigger temporal inyectado).
+    let sim = Sim::new("0034");
+    let repo = sim.git_project();
+    let request = sim.worktree_request("wt-0034", "qa-0034");
+    sim.studio.db.exec_for_tests("CREATE TEMP TRIGGER qa_fallo BEFORE INSERT ON worktrees BEGIN SELECT RAISE(ABORT, 'fallo SQLite inyectado'); END;").unwrap();
+    let err = crate::commands::create_worktree(&sim.studio, &sim.project, &request).await.unwrap_err();
+    assert!(err.contains("Importar worktree") && err.contains("fallo SQLite inyectado"), "{err}");
+    let path = sim.dir.join("wt-0034");
+    assert!(path.join(".git").exists(), "la carpeta creada por Git se conserva");
+    assert!(git(&repo, &["branch", "--list", "qa-0034"]).contains("qa-0034"), "la rama se conserva");
+    assert!(sim.studio.db.list_worktrees().unwrap().is_empty(), "no queda un registro a medias");
+    // La reserva del espacio se liberó pese al error.
+    drop(sim.studio.reserve_workspace_mutation(&sim.project).unwrap());
+    sim.studio.db.exec_for_tests("DROP TRIGGER qa_fallo;").unwrap();
+    let imported = crate::commands::import_worktree(&sim.studio, sim.project.clone(), path.to_string_lossy().into_owned()).await.unwrap();
+    assert_eq!(imported.branch.as_deref(), Some("qa-0034"));
+    assert!(crate::worktrees::same_path(&imported.path, &path.to_string_lossy()));
+}
+
+#[tokio::test]
+async fn retirar_con_una_rama_que_dejo_de_ser_borrable_no_modifica_nada() {
+    // DUO-AUD-0080: entre la comprobación del diálogo y la confirmación, la rama recibe un commit
+    // que no está en main. La retirada combinada (carpeta + rama) se rechaza antes de tocar la
+    // carpeta y el registro sigue activo. Una retirada solo de carpeta informa del resultado parcial.
+    let sim = Sim::new("0080");
+    sim.git_project();
+    let servers = crate::live_preview::server::Servers::default();
+    let created = crate::commands::create_worktree(&sim.studio, &sim.project, &sim.worktree_request("wt-0080", "qa-0080")).await.unwrap();
+    let path = std::path::PathBuf::from(&created.path);
+    std::fs::write(path.join("cambio.txt"), "sin integrar\n").unwrap();
+    git(&path, &["add", "."]);
+    git(&path, &["commit", "-q", "-m", "trabajo sin integrar"]);
+    let err = crate::commands::remove_worktree(&sim.studio, &servers, &created.id, true, true).await.unwrap_err();
+    assert!(!err.is_empty());
+    assert!(path.join("cambio.txt").exists(), "la carpeta no se elimina si la rama no se puede borrar");
+    assert!(!sim.studio.db.get_worktree(&created.id).unwrap().retired, "el registro sigue activo");
+    let partial = crate::commands::remove_worktree(&sim.studio, &servers, &created.id, true, false).await.unwrap();
+    assert_eq!(partial["directoryRemoved"], true);
+    assert_eq!(partial["branchRemoved"], false);
+    assert_eq!(partial["retired"], true);
+    assert!(!path.exists());
+    // Retirado: ya no figura entre los worktrees activos.
+    assert!(sim.studio.db.get_worktree(&created.id).is_err());
+}
+
+/// App Server con dos vidas. En la primera acepta el turno y termina antes de completarlo (cierre
+/// del proceso); en la segunda, `thread/read` acredita el turno exacto como completado.
+const CODEX_RECOVERY: &str = r#"
+import { createInterface } from 'node:readline';
+import { appendFileSync, existsSync, writeFileSync } from 'node:fs';
+const second = existsSync(CRASHED);
+const send = (o) => process.stdout.write(JSON.stringify(o) + '\n');
+const note = (method, params) => send({ method, params });
+createInterface({ input: process.stdin }).on('line', (line) => {
+  const m = JSON.parse(line);
+  appendFileSync(LOG, (second ? 'B ' : 'A ') + line + '\n');
+  if (m.method === undefined || m.id === undefined) return;
+  const ok = (result) => send({ id: m.id, result });
+  const fail = (message) => send({ id: m.id, error: { code: -32600, message } });
+  switch (m.method) {
+    case 'initialize': return ok({ userAgent: 'codex-sim/0.0' });
+    case 'turn/steer': return fail('thread not found');
+    case 'duovra/methodProbe': return fail('unknown variant `duovra/methodProbe`');
+    case 'collaborationMode/list': return ok({ data: [] });
+    case 'account/read': return ok({ account: { type: 'chatgpt', email: 'qa-codex@qa.invalid', workspaceName: null } });
+    case 'model/list': return ok({ data: [{ model: 'gpt-6-luna', displayName: 'Luna 6.0', description: '', supportedReasoningEfforts: [{ reasoningEffort: 'high' }], defaultReasoningEffort: 'high', isDefault: true, inputModalities: ['text'] }], nextCursor: null });
+    case 'thread/start': return ok({ thread: { id: 'th-0010' }, model: 'gpt-6-luna' });
+    case 'turn/start':
+      ok({ turn: { id: 'turn-0010', status: 'inProgress' } });
+      note('turn/started', { threadId: 'th-0010', turn: { id: 'turn-0010', status: 'inProgress' } });
+      note('item/started', { threadId: 'th-0010', turnId: 'turn-0010', item: { type: 'agentMessage', id: 'a1', text: '' } });
+      setTimeout(() => { writeFileSync(CRASHED, ''); process.exit(1); }, 300);
+      return;
+    case 'thread/read':
+      return ok({ thread: { id: 'th-0010', turns: [{ id: 'turn-0010', status: 'completed',
+        items: [{ type: 'agentMessage', id: 'a1', text: 'respuesta recuperada' }] }] } });
+    default: return ok({});
+  }
+});
+"#;
+
+#[tokio::test]
+async fn la_recuperacion_de_un_turno_codex_completado_avanza_el_cursor_de_la_misma_sesion() {
+    // DUO-AUD-0010: el App Server se cierra tras aceptar el turno; el encargo queda en revisión.
+    // Al reconciliar, Codex acredita el turno exacto como completado: el mensaje recupera la
+    // respuesta y el cursor de la sesión (mismo hilo y cuenta) avanza hasta ella.
+    let sim = Sim::new("0010");
+    let (log, crashed) = (sim.marker("codex.ndjson"), sim.marker("crashed"));
+    sim.agent("codex", &format!("const LOG = {:?}; const CRASHED = {:?};\n{CODEX_RECOVERY}", log.to_string_lossy(), crashed.to_string_lossy()));
+    let entry_id = uuid::Uuid::new_v4().to_string();
+    sim.studio.enqueue(&entry_id, sim.request(&sim.conversation, "codex", "tarea en cola"), None, false).await.unwrap();
+    let entry = sim.until("encargo en revisión", Duration::from_secs(30), |s| {
+        s.studio.db.queue(&s.conversation).unwrap().entries.into_iter().find(|e| e.id == entry_id && e.state == "review")
+    }).await;
+    let message_id = entry.message_id.clone().expect("mensaje del encargo");
+    assert_eq!(entry.session_id.as_deref(), Some("th-0010"));
+    assert_eq!(entry.turn_id.as_deref(), Some("turn-0010"));
+    let failed = sim.message(&message_id);
+    assert_eq!(failed.status, "failed");
+    let known = sim.studio.db.get_provider_session(&sim.conversation, "codex").unwrap().expect("sesión conocida");
+    assert_eq!(known.session_id, "th-0010");
+    // Estado de un cierre de Duovra antes del cierre de la entrega: la sesión es conocida, pero su
+    // cursor sigue antes del turno. Se reproduce fijando el cursor previo; el resto es la ejecución real.
+    let user_seq = sim.studio.db.list_messages(&sim.conversation).unwrap().iter().find(|m| m.role == "user").unwrap().seq;
+    sim.studio.db.upsert_provider_session(&sim.conversation, "codex", "th-0010", user_seq - 1, None).unwrap();
+    // Con otra sesión registrada (otro hilo), la reconciliación no mueve su cursor.
+    sim.studio.db.upsert_provider_session(&sim.conversation, "codex", "th-otro", user_seq - 1, None).unwrap();
+    let other = sim.studio.reconcile_queued(&sim.conversation, &entry_id).await.unwrap();
+    assert!(other.contains("Codex confirmó"), "{other}");
+    let untouched = sim.studio.db.get_provider_session(&sim.conversation, "codex").unwrap().unwrap();
+    assert_eq!((untouched.session_id.as_str(), untouched.last_seq), ("th-otro", user_seq - 1), "otra sesión no avanza");
+    sim.studio.db.upsert_provider_session(&sim.conversation, "codex", "th-0010", user_seq - 1, None).unwrap();
+    // La primera reconciliación cerró el encargo: se vuelve a dejar en revisión para la comprobación principal.
+    sim.studio.db.exec_for_tests(&format!("UPDATE execution_queue SET state='review' WHERE id='{entry_id}'")).unwrap();
+    let outcome = sim.studio.reconcile_queued(&sim.conversation, &entry_id).await.unwrap();
+    assert!(outcome.contains("Codex confirmó"), "{outcome}");
+    let recovered = sim.message(&message_id);
+    assert_eq!(recovered.content, "respuesta recuperada");
+    let after = sim.studio.db.get_provider_session(&sim.conversation, "codex").unwrap().unwrap();
+    assert_eq!(after.session_id, "th-0010");
+    assert_eq!(after.last_seq, recovered.seq, "el cursor avanza hasta la respuesta acreditada");
+    let lines = std::fs::read_to_string(&log).unwrap();
+    assert!(lines.lines().any(|l| l.starts_with("B ") && l.contains("thread/read")), "la segunda vida del servidor consulta el hilo");
+    assert_eq!(lines.lines().filter(|l| l.contains("\"turn/start\"")).count(), 1, "la recuperación no reenvía el turno");
+}

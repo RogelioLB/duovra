@@ -1,3 +1,4 @@
+import './native-qa-blocked.mjs';
 // QA 1.0.11 · fase 5: Agent Control Center sobre la app en desarrollo (perfil QA aislado).
 //
 // Requisitos:

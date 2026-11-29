@@ -1,3 +1,4 @@
+import './native-qa-blocked.mjs';
 // QA 1.0.11 · refinamiento de la fase 2: preferencias globales de contexto, modo por conversación,
 // retirada al eliminar recuerdos y capturas de la interfaz simplificada. No invoca ningún modelo.
 // Requisitos: app QA aislada con CDP en 9333 (ver context-engine-webview.mjs).

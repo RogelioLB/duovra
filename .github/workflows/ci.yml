@@ -27,6 +27,8 @@ jobs:
           cache: npm
       - run: npm ci
       - run: npm test
+      - name: Contratos de Analytics y endpoints de producción
+        run: node --test services/analytics/worker.test.mjs services/analytics/google-auth.test.mjs services/analytics/dashboard/model.test.mjs scripts/release/production-endpoints.test.mjs scripts/release/telemetry-regime.test.mjs scripts/release/analytics-config.test.mjs
       - run: npm run build
 
   windows:
@@ -45,6 +47,10 @@ jobs:
           workspaces: src-tauri
       - run: npm ci
       - run: cargo test --locked --manifest-path src-tauri/Cargo.toml --lib
+      # Trazabilidad del cambio de modelo de telemetría de 1.0.12: lista y resultado de las pruebas del
+      # cliente (régimen automático, aviso informativo, oposición y extremo a extremo con el Worker real).
+      - name: Pruebas del cliente de telemetría (régimen por métrica)
+        run: cargo test --locked --manifest-path src-tauri/Cargo.toml --lib telemetry:: -- --test-threads=1
       - run: npm run build:windows -- --unsigned
       - name: Verify package hashes
         id: packages

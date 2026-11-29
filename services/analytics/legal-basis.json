@@ -1,0 +1,25 @@
+{
+  "schema": 1,
+  "reviewedOn": "2026-11-29",
+  "reviewNote": "Revisión técnica documental, no certificación jurídica. Ver docs/telemetry-analytics.md, «Régimen jurídico por métrica». Solo una persona responsable con asesoramiento puede marcar accredited=true.",
+  "noticeRevision": 1,
+  "controllerIdentified": false,
+  "processorAgreement": false,
+  "metrics": [
+    { "metric": "github_downloads", "origin": "server_public", "regime": "no_terminal_access", "accredited": true, "evidence": "API pública de GitHub con recuentos agregados de las releases; no accede al equipo del usuario ni trata datos personales." },
+    { "metric": "active_installations", "origin": "server_derived", "regime": "derived", "accredited": false, "evidence": null },
+    { "metric": "opens", "origin": "client", "regime": "exempt_candidate", "accredited": false, "evidence": null },
+    { "metric": "new_installations", "origin": "client", "regime": "exempt_candidate", "accredited": false, "evidence": null },
+    { "metric": "messages", "origin": "client", "regime": "exempt_candidate", "accredited": false, "evidence": null },
+    { "metric": "session_seconds", "origin": "client", "regime": "exempt_candidate", "accredited": false, "evidence": null },
+    { "metric": "startup_ms", "origin": "client", "regime": "exempt_candidate", "accredited": false, "evidence": null },
+    { "metric": "models", "origin": "client", "regime": "exempt_candidate", "accredited": false, "evidence": null },
+    { "metric": "features", "origin": "client", "regime": "exempt_candidate", "accredited": false, "evidence": null },
+    { "metric": "unexpected_closes", "origin": "client", "regime": "consent", "accredited": false, "evidence": null },
+    { "metric": "language", "origin": "client", "regime": "consent", "accredited": false, "evidence": null },
+    { "metric": "errors", "origin": "client", "regime": "consent", "accredited": false, "evidence": null },
+    { "metric": "failed_operations", "origin": "client", "regime": "consent", "accredited": false, "evidence": null },
+    { "metric": "ram_mib", "origin": "client", "regime": "consent", "accredited": false, "evidence": null },
+    { "metric": "cpu_percent", "origin": "client", "regime": "consent", "accredited": false, "evidence": null }
+  ]
+}

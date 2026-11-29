@@ -14,6 +14,7 @@ use std::time::{Duration, Instant};
 use tokio::io::AsyncReadExt;
 
 const OUTPUT_LIMIT: usize = 4 * 1024 * 1024;
+const ERROR_LIMIT: usize = 64 * 1024;
 
 pub struct GitOut {
     pub code: Option<i32>,
@@ -54,13 +55,36 @@ pub async fn git(dir: &Path, args: &[&str], timeout: Duration) -> Result<GitOut>
         .stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped())
         .kill_on_drop(true);
     let mut child = command.spawn().context("No se pudo iniciar Git")?;
-    let mut stdout = child.stdout.take().unwrap().take(OUTPUT_LIMIT as u64);
-    let mut stderr = child.stderr.take().unwrap().take(64 * 1024);
+    // DUO-AUD-0063: se lee como mucho el límite más un byte de cada canal. Si uno lo supera, Git se
+    // detiene en el acto (no queda bloqueado escribiendo en una tubería llena hasta el timeout) y
+    // la salida truncada nunca se devuelve como completa. Los errores de lectura se propagan.
+    let mut stdout = child.stdout.take().unwrap().take(OUTPUT_LIMIT as u64 + 1);
+    let mut stderr = child.stderr.take().unwrap().take(ERROR_LIMIT as u64 + 1);
     let (mut out, mut err) = (Vec::new(), Vec::new());
-    let status = tokio::time::timeout(timeout, async {
-        let _ = tokio::join!(stdout.read_to_end(&mut out), stderr.read_to_end(&mut err));
-        child.wait().await
+    let (status, exceeded) = tokio::time::timeout(timeout, async {
+        let out_read = stdout.read_to_end(&mut out);
+        let err_read = stderr.read_to_end(&mut err);
+        tokio::pin!(out_read, err_read);
+        let (mut out_done, mut err_done, mut exceeded) = (None, None, false);
+        while out_done.is_none() || err_done.is_none() {
+            tokio::select! {
+                r = &mut out_read, if out_done.is_none() => {
+                    if r.as_ref().is_ok_and(|n| *n > OUTPUT_LIMIT) { exceeded = true; let _ = child.start_kill(); }
+                    out_done = Some(r);
+                }
+                r = &mut err_read, if err_done.is_none() => {
+                    if r.as_ref().is_ok_and(|n| *n > ERROR_LIMIT) { exceeded = true; let _ = child.start_kill(); }
+                    err_done = Some(r);
+                }
+            }
+        }
+        out_done.expect("lectura terminada")?;
+        err_done.expect("lectura terminada")?;
+        Ok::<_, anyhow::Error>((child.wait().await?, exceeded))
     }).await.map_err(|_| anyhow!("Git tardó demasiado en responder"))??;
+    if exceeded {
+        bail!("La salida de Git supera el límite admitido por Duovra.");
+    }
     Ok(GitOut {
         code: status.code(),
         stdout: String::from_utf8_lossy(&out).into_owned(),
@@ -395,8 +419,16 @@ pub async fn status(path: &str) -> Result<Status> {
         return Ok(Status::default());
     }
     let out = git_ok(dir, &["--no-optional-locks", "status", "--porcelain=v2", "--branch", "-z", "--untracked-files=all"]).await?;
+    Ok(parse_status(&out))
+}
+
+/// Interpreta `git status --porcelain=v2 -z` (DUO-AUD-0062). Cada tipo de registro tiene su número
+/// de campos: `1` (8 antes de la ruta), `2` (9, con la puntuación, y la ruta previa en el registro
+/// NUL siguiente, que se consume) y `u` (10). La ruta es el resto literal, con sus espacios.
+fn parse_status(out: &str) -> Status {
     let mut s = Status { exists: true, ..Default::default() };
-    for record in out.split('\0') {
+    let mut records = out.split('\0');
+    while let Some(record) = records.next() {
         if let Some(rest) = record.strip_prefix("# branch.head ") {
             s.branch = (rest != "(detached)").then(|| rest.to_owned());
         } else if let Some(rest) = record.strip_prefix("# branch.oid ") {
@@ -413,27 +445,39 @@ pub async fn status(path: &str) -> Result<Status> {
         } else if record.starts_with("u ") {
             s.conflicted += 1;
             s.changed += 1;
-            if s.files.len() < 40 { s.files.push(record.rsplit(' ').next().unwrap_or_default().to_owned()); }
-        } else if record.starts_with("1 ") || record.starts_with("2 ") {
+            if s.files.len() < 40 { s.files.push(record.splitn(11, ' ').nth(10).unwrap_or_default().to_owned()); }
+        } else if record.starts_with("2 ") {
+            s.changed += 1;
+            let _previous = records.next();
+            if s.files.len() < 40 { s.files.push(record.splitn(10, ' ').nth(9).unwrap_or_default().to_owned()); }
+        } else if record.starts_with("1 ") {
             s.changed += 1;
             if s.files.len() < 40 { s.files.push(record.splitn(9, ' ').nth(8).unwrap_or_default().to_owned()); }
         }
     }
-    Ok(s)
+    s
 }
 
 /// Espacio ocupado por la carpeta del worktree (bajo demanda; con presupuesto de tiempo).
+/// DUO-AUD-0064: el segundo valor indica un cálculo incompleto, tanto por presupuesto de tiempo
+/// como por carpetas o entradas que no se pudieron leer. Una raíz inexistente es un error.
 pub fn disk_usage(path: &str) -> Result<(u64, bool)> {
     let started = Instant::now();
+    let root = PathBuf::from(path);
+    if !root.is_dir() {
+        return Err(anyhow!("La carpeta del worktree no existe o no se puede leer."));
+    }
     let mut total = 0u64;
-    let mut stack = vec![PathBuf::from(path)];
+    let mut partial = false;
+    let mut stack = vec![root];
     while let Some(dir) = stack.pop() {
         if started.elapsed() > Duration::from_secs(20) {
             return Ok((total, true));
         }
-        let Ok(entries) = std::fs::read_dir(&dir) else { continue };
-        for entry in entries.flatten() {
-            let Ok(meta) = entry.metadata() else { continue };
+        let Ok(entries) = std::fs::read_dir(&dir) else { partial = true; continue };
+        for entry in entries {
+            let Ok(entry) = entry else { partial = true; continue };
+            let Ok(meta) = entry.metadata() else { partial = true; continue };
             if meta.is_dir() {
                 #[cfg(windows)]
                 {
@@ -446,7 +490,7 @@ pub fn disk_usage(path: &str) -> Result<(u64, bool)> {
             }
         }
     }
-    Ok((total, false))
+    Ok((total, partial))
 }
 
 #[derive(Debug, Default, Serialize)]
@@ -561,11 +605,34 @@ pub async fn delete_branch(repo: &Repo, branch: &str) -> Result<()> {
 }
 
 /// Vuelve a enlazar un worktree movido fuera de Duovra (`git worktree repair <ruta>`).
-pub async fn repair(repo: &Repo, new_path: &str) -> Result<Option<String>> {
+pub async fn repair(repo: &Repo, old_path: &str, expected_branch: Option<&str>, new_path: &str) -> Result<Option<String>> {
+    // El .git de un worktree enlazado identifica su directorio administrativo.
+    // Antes de modificar Git exigimos que este todavía señale la ruta original.
+    let root = Path::new(new_path);
+    let link = std::fs::read_to_string(root.join(".git")).context("La carpeta no contiene un enlace de worktree Git.")?;
+    let target = link.trim().strip_prefix("gitdir: ").ok_or_else(|| anyhow!("Enlace de worktree Git no válido."))?;
+    let admin = std::fs::canonicalize(root.join(target))?;
+    let common = git_ok(&repo.main, &["rev-parse", "--path-format=absolute", "--git-common-dir"]).await?;
+    let worktrees = std::fs::canonicalize(Path::new(common.trim()).join("worktrees"))?;
+    if admin.parent() != Some(worktrees.as_path()) {
+        bail!("La carpeta no pertenece al directorio de worktrees del repositorio.");
+    }
+    let backlink = std::fs::read_to_string(admin.join("gitdir"))?;
+    if !same_path(backlink.trim(), &Path::new(old_path).join(".git").to_string_lossy()) {
+        bail!("No se pudo acreditar que esta carpeta sea el worktree original.");
+    }
+    let head = std::fs::read_to_string(admin.join("HEAD"))?;
+    let actual_branch = head.trim().strip_prefix("ref: refs/heads/");
+    if actual_branch != expected_branch {
+        bail!("La rama del worktree no coincide con la registrada.");
+    }
     git_ok(&repo.main, &["worktree", "repair", new_path]).await.map_err(|e| anyhow!("Git no pudo reparar el worktree: {e}"))?;
     let listed = list(repo).await?;
     let found = listed.iter().find(|w| same_path(&w.path, new_path))
         .ok_or_else(|| anyhow!("Esa carpeta no es un worktree de este repositorio."))?;
+    if found.branch.as_deref() != expected_branch || found.bare || same_path(&found.path, &repo.main.to_string_lossy()) {
+        bail!("Git no confirmó la identidad del worktree original.");
+    }
     Ok(found.branch.clone())
 }
 
@@ -614,6 +681,34 @@ pub async fn integration(repo: &Repo, path: &str) -> Result<Integration> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn tamano_de_una_raiz_ausente_no_se_presenta_como_completo() {
+        // DUO-AUD-0064
+        let missing = std::env::temp_dir().join(format!("duovra-ausente-{}", crate::util::new_id()));
+        assert!(disk_usage(&missing.to_string_lossy()).is_err());
+        let dir = std::env::temp_dir().join(format!("duovra-tam-{}", crate::util::new_id()));
+        std::fs::create_dir_all(dir.join("sub")).unwrap();
+        std::fs::write(dir.join("sub").join("a.txt"), b"12345").unwrap();
+        assert_eq!(disk_usage(&dir.to_string_lossy()).unwrap(), (5, false));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn estado_git_con_renombrados_y_conflictos_con_espacios() {
+        // DUO-AUD-0062: registros 1, 2 (con ruta previa) y u, rutas con espacios y prefijos ambiguos.
+        let out = [
+            "# branch.head main",
+            "1 .M N... 100644 100644 100644 abc abc u nota.txt",
+            "2 R. N... 100644 100644 100644 abc abc R100 nueva ruta.txt", "u origen.txt",
+            "u UU N... 100644 100644 100644 100644 a b c conflicto con espacios.txt",
+            "? 1 suelto.txt", "",
+        ].join("\0");
+        let s = parse_status(&out);
+        assert_eq!(s.branch.as_deref(), Some("main"));
+        assert_eq!((s.changed, s.conflicted, s.untracked), (3, 1, 1));
+        assert_eq!(s.files, vec!["u nota.txt", "nueva ruta.txt", "conflicto con espacios.txt", "1 suelto.txt"]);
+    }
 
     #[test]
     fn interpreta_la_lista_de_worktrees() {
@@ -669,6 +764,24 @@ mod tests {
 
     fn request(name: &str, path: &Path, new_branch: bool, branch: &str) -> CreateRequest {
         CreateRequest { name: name.into(), path: path.to_string_lossy().into(), new_branch, branch: branch.into(), base: Some("main".into()) }
+    }
+
+    #[tokio::test]
+    async fn una_salida_de_git_que_supera_el_limite_falla_sin_esperar_al_timeout() {
+        // DUO-AUD-0063: `git cat-file -p` de un objeto mayor que el límite de stdout.
+        let sb = Sandbox::new();
+        let repo = sb.repo();
+        let blob = repo.join("grande.bin");
+        std::fs::write(&blob, vec![b'x'; OUTPUT_LIMIT + 64 * 1024]).unwrap();
+        let out = std::process::Command::new("git").current_dir(&repo).args(["hash-object", "-w", "grande.bin"]).output().unwrap();
+        let id = String::from_utf8(out.stdout).unwrap().trim().to_owned();
+        let started = std::time::Instant::now();
+        let result = git(&repo, &["cat-file", "-p", &id], Duration::from_secs(60)).await;
+        assert!(result.is_err_and(|e| e.to_string().contains("supera el límite")));
+        assert!(started.elapsed() < Duration::from_secs(30), "no debe esperar al timeout");
+        // Una salida dentro del límite sigue completa.
+        let small = git(&repo, &["cat-file", "-t", &id], Duration::from_secs(30)).await.unwrap();
+        assert_eq!(small.stdout.trim(), "blob");
     }
 
     #[tokio::test]
@@ -758,7 +871,9 @@ mod tests {
         let moved = sb.0.join("externo-movido");
         std::fs::rename(&external, &moved).unwrap();
         assert!(list(&repo).await.unwrap().iter().any(|w| w.prunable));
-        assert_eq!(repair(&repo, &moved.to_string_lossy()).await.unwrap().as_deref(), Some("hotfix"));
+        assert!(repair(&repo, &external.to_string_lossy(), Some("hotfix"), &a.to_string_lossy()).await.is_err());
+        assert!(repair(&repo, &external.to_string_lossy(), Some("hotfix"), &main.to_string_lossy()).await.is_err());
+        assert_eq!(repair(&repo, &external.to_string_lossy(), Some("hotfix"), &moved.to_string_lossy()).await.unwrap().as_deref(), Some("hotfix"));
         let ok = disk_usage(&moved.to_string_lossy()).unwrap();
         assert!(ok.0 > 0 && !ok.1);
     }

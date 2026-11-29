@@ -58,6 +58,8 @@ npm run build:windows -- --unsigned
 
 La CI de Pull Requests tiene permisos de lectura y genera paquetes de verificación sin secretos en `output/distribution/Duovra-<versión>-unsigned/`. Esos binarios llevan ambos servicios desactivados.
 
+El directorio de preparación `output/release-stage-*` de cada ejecución se elimina al terminar, con éxito o con error; para conservarlo tras un fallo y diagnosticarlo, define `DUOVRA_KEEP_STAGE=1` (1.0.12).
+
 Para preparar paquetes firmados usa `npm run build:windows` con `TAURI_SIGNING_PRIVATE_KEY` y, si corresponde, `TAURI_SIGNING_PRIVATE_KEY_PASSWORD` en el entorno del proceso. En Actions, ejecuta manualmente **Preparar release firmada de Windows** desde la rama principal. Lee los secretos del entorno protegido `release` y entrega paquetes para revisión. El flujo solo tiene permisos de lectura sobre el repositorio. Mantén la clave privada cifrada con un respaldo seguro. La clave pública está en `tauri.conf.json`.
 
 En `output/distribution/Duovra-<versión>/` quedan el instalador x64, ZIP portátil, firma `.exe.sig`, `latest.json`, hashes, notas y referencia al commit. Tauri firma el instalador y vincula la versión a la firma. El actualizador exige ambas verificaciones. El manifiesto sirve la entrada `windows-x86_64` y apunta al instalador por HTTPS. Windows puede mostrar SmartScreen porque Tauri y Authenticode son firmas independientes. [Actualizador de Tauri](https://v2.tauri.app/plugin/updater/)

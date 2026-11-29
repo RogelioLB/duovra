@@ -1,7 +1,8 @@
-import { useEffect, useId, useMemo, useState } from 'react';
+import { useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { Info, TriangleAlert } from 'lucide-react';
 import { api, errorText, type ExportFormat, type ExternalSession, type ImportTarget } from '../../lib/ipc';
+import { RequestEpoch } from '../../lib/requestEpoch';
 import type { AgentId, Conversation, Message, Project } from '../../lib/types';
 import { useSessionDialog, type Purpose } from './SessionDialogHost';
 import { useStore } from '../../state/store';
@@ -22,7 +23,7 @@ export default function SessionDialogs() {
   return createPortal(
     req.kind === 'fork' ? <ForkDialog purpose={req.purpose} message={req.message} close={close} />
       : req.kind === 'export' ? <ExportDialog conversation={req.conversation} close={close} />
-      : req.kind === 'import' ? <ImportDialog project={req.project} close={close} />
+      : req.kind === 'import' ? <ImportDialog key={req.project.id} project={req.project} close={close} />
       : <ArchivedDialog project={req.project} close={close} />,
     document.body,
   );
@@ -197,91 +198,139 @@ function ExportDialog({ conversation, close }: { conversation: Conversation; clo
 
 function ImportDialog({ project, close }: { project: Project; close: () => void }) {
   const accounts = useStore((s) => s.accounts);
-  const settings = useStore((s) => s.settings);
   const toast = useStore((s) => s.toast);
-  const [agent, setAgent] = useState<AgentId>('claude');
+  const defaultAccount = (agent: AgentId) => {
+    const state = useStore.getState();
+    const active = state.settings[`accounts.active.${agent}`];
+    return typeof active === 'string' && state.accounts.some((a) => a.id === active && a.agent === agent) ? active : null;
+  };
+  const [target, setTarget] = useState<ImportTarget>(() => ({ agent: 'claude', accountId: defaultAccount('claude') }));
+  const { agent, accountId } = target;
   const accountsOf = accounts.filter((a) => a.agent === agent);
-  const [accountId, setAccountId] = useState<string | null>(null);
+  const validTarget = accountId === null || accountsOf.some((a) => a.id === accountId);
   const [query, setQuery] = useState('');
   const [search, setSearch] = useState('');
   const [items, setItems] = useState<ExternalSession[]>([]);
   const [cursor, setCursor] = useState<string | null>(null);
-  const [loading, setLoading] = useState(false);
+  const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [selected, setSelected] = useState<Set<string>>(new Set());
   const [preview, setPreview] = useState<{ id: string; messages: Array<{ role: string; text: string }> | null } | null>(null);
   const [native, setNative] = useState(true);
   const [importing, setImporting] = useState(false);
+  const listReads = useRef(new RequestEpoch()).current;
+  const listReady = useRef(false);
+  const previewReads = useRef(new RequestEpoch()).current;
+  const importPending = useRef(false);
+  const alive = useRef(false);
   const fieldId = useId();
 
-  // Al cambiar de proveedor se propone su cuenta activa.
-  useEffect(() => {
-    const active = settings[`accounts.active.${agent}`];
-    setAccountId(typeof active === 'string' && accounts.some((a) => a.id === active && a.agent === agent) ? active : null);
-  }, [agent, accounts, settings]);
+  useLayoutEffect(() => {
+    alive.current = true;
+    return () => { alive.current = false; };
+  }, []);
 
-  const target: ImportTarget = useMemo(() => ({ agent, accountId }), [agent, accountId]);
+  const resetResults = () => {
+    listReads.invalidate();
+    listReady.current = false;
+    previewReads.invalidate();
+    setItems([]);
+    setCursor(null);
+    setSelected(new Set());
+    setPreview(null);
+    setError(null);
+    setLoading(true);
+  };
+  const changeTarget = (next: ImportTarget) => {
+    if (importPending.current || (next.agent === agent && next.accountId === accountId)) return;
+    resetResults();
+    setTarget(next);
+  };
+  const changeSearch = (next: string) => {
+    if (importPending.current || next === search) return;
+    resetResults();
+    setSearch(next);
+  };
 
   const load = async (more: boolean) => {
+    if (importPending.current || !validTarget || listReads.pending || (more && (!cursor || !listReady.current))) return;
+    const token = listReads.begin();
     setLoading(true);
     setError(null);
     try {
       const page = await api.importList(target, search, more ? cursor : null);
-      setItems((prev) => (more ? [...prev, ...page.items] : page.items));
+      if (!listReads.isCurrent(token)) return;
+      setItems((prev) => [...new Map((more ? [...prev, ...page.items] : page.items).map((item) => [item.sessionId, item])).values()]);
       setCursor(page.nextCursor);
+      listReady.current = true;
     } catch (err) {
+      if (!listReads.isCurrent(token)) return;
       setError(errorText(err));
       if (!more) setItems([]);
     } finally {
-      setLoading(false);
+      if (listReads.finish(token)) setLoading(false);
     }
   };
 
   // Listado bajo demanda: solo con el diálogo abierto y al cambiar proveedor, cuenta o búsqueda.
-  useEffect(() => {
-    setSelected(new Set());
-    setPreview(null);
-    void load(false);
+  useLayoutEffect(() => {
+    resetResults();
+    if (validTarget) void load(false);
+    else setLoading(false);
+    return () => {
+      listReads.invalidate();
+      previewReads.invalidate();
+    };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [target, search]);
+  }, [target, search, validTarget]);
 
   const togglePreview = async (id: string) => {
-    if (preview?.id === id) { setPreview(null); return; }
+    if (!listReady.current || listReads.pending || importPending.current || !validTarget) return;
+    if (preview?.id === id) { previewReads.invalidate(); setPreview(null); return; }
+    const token = previewReads.begin();
     setPreview({ id, messages: null });
     try {
       const result = await api.importPreview(target, id);
-      setPreview((p) => (p?.id === id ? { id, messages: result.messages } : p));
+      if (previewReads.isCurrent(token)) setPreview({ id, messages: result.messages });
     } catch (err) {
-      setPreview((p) => (p?.id === id ? { id, messages: [{ role: 'error', text: errorText(err) }] } : p));
+      if (previewReads.isCurrent(token)) setPreview({ id, messages: [{ role: 'error', text: errorText(err) }] });
+    } finally {
+      previewReads.finish(token);
     }
   };
 
   const submit = async () => {
-    if (!selected.size || importing) return;
+    if (!selected.size || selected.size > 50 || loading || !listReady.current || listReads.pending || importPending.current || !validTarget) return;
+    const ids = items.filter((item) => !item.conversationId && selected.has(item.sessionId)).map((item) => item.sessionId);
+    if (ids.length !== selected.size) return;
+    importPending.current = true;
     setImporting(true);
     try {
-      const result = await api.importSessions(target, project.id, null, [...selected], native);
+      const result = await api.importSessions(target, project.id, null, ids, native);
       for (const conv of result.created) upsertConversation({ ...conv, started: true });
       if (result.created.length) {
-        close();
         toast(result.created.length === 1 ? tr('1 conversación importada.') : tr('{n} conversaciones importadas.', { n: result.created.length }));
-        await useStore.getState().selectConversation(result.created[0].id);
+        if (alive.current) {
+          close();
+          await useStore.getState().selectConversation(result.created[0].id);
+        }
       }
       if (result.failed.length) toast(result.failed.map((f) => errorText(f.error)).join(' '), 'error');
     } catch (err) {
       toast(errorText(err), 'error');
     } finally {
-      setImporting(false);
+      importPending.current = false;
+      if (alive.current) setImporting(false);
     }
   };
 
   const samePath = (a: string | null) => !!a && a.replace(/\\/g, '/').replace(/\/$/, '').toLowerCase() === project.path.replace(/\\/g, '/').replace(/\/$/, '').toLowerCase();
 
   return (
-    <Shell title={tr('Importar sesiones en {project}', { project: project.name })} close={close} wide
+    <Shell title={tr('Importar sesiones en {project}', { project: project.name })} close={() => { if (!importPending.current) close(); }} wide
       footer={<>
-        <button type="button" className="btn" onClick={close}>{tr('Cancelar')}</button>
-        <button type="button" className="btn btn-primary" disabled={!selected.size || importing} onClick={() => void submit()}>
+        <button type="button" className="btn" disabled={importing} onClick={close}>{tr('Cancelar')}</button>
+        <button type="button" className="btn btn-primary" disabled={!selected.size || selected.size > 50 || importing || loading || !validTarget} onClick={() => void submit()}>
           {importing ? tr('Importando…') : selected.size ? tr('Importar ({n})', { n: selected.size }) : tr('Importar')}
         </button>
       </>}>
@@ -289,22 +338,24 @@ function ImportDialog({ project, close }: { project: Project; close: () => void 
         <div className="wt-row session-import-bar">
           <div className="wt-segment" role="radiogroup" aria-label={tr('Proveedor')}>
             {(['claude', 'codex'] as AgentId[]).map((a) => (
-              <label key={a}><input type="radio" name={`${fieldId}-agent`} checked={agent === a} onChange={() => setAgent(a)} /> {AGENT_NAME[a]}</label>
+              <label key={a}><input type="radio" name={`${fieldId}-agent`} checked={agent === a} disabled={importing} onChange={() => changeTarget({ agent: a, accountId: defaultAccount(a) })} /> {AGENT_NAME[a]}</label>
             ))}
           </div>
-          {accountsOf.length > 0 && (
-            <select className="input" aria-label={tr('Cuenta')} value={accountId ?? ''} onChange={(event) => setAccountId(event.target.value || null)}>
+          {(accountsOf.length > 0 || !validTarget) && (
+            <select className="input" aria-label={tr('Cuenta')} value={accountId ?? ''} disabled={importing} onChange={(event) => changeTarget({ agent, accountId: event.target.value || null })}>
               <option value="">{tr('Cuenta predeterminada')}</option>
+              {!validTarget && <option value={accountId!} disabled>{tr('La cuenta seleccionada ya no existe.')}</option>}
               {accountsOf.map((a) => <option key={a.id} value={a.id}>{a.label}</option>)}
             </select>
           )}
         </div>
-        <form className="wt-row" role="search" onSubmit={(event) => { event.preventDefault(); setSearch(query.trim()); }}>
+        <form className="wt-row" role="search" onSubmit={(event) => { event.preventDefault(); changeSearch(query.trim()); }}>
           <input data-autofocus className="input" type="search" placeholder={tr('Buscar por título, texto o carpeta')} aria-label={tr('Buscar sesiones')}
-            value={query} onChange={(event) => setQuery(event.target.value)} />
-          <button type="submit" className="btn">{tr('Buscar')}</button>
+            value={query} disabled={importing} onChange={(event) => setQuery(event.target.value)} />
+          <button type="submit" className="btn" disabled={importing}>{tr('Buscar')}</button>
         </form>
         {error && <ul className="wt-problems" role="status"><li data-tone="error"><TriangleAlert size={13} aria-hidden /> {error}</li></ul>}
+        <p className="wt-meta" role="status">{tr('{n} de 50 sesiones seleccionadas', { n: selected.size })}</p>
         <ul className="wt-import session-import-list" aria-busy={loading || undefined}>
           {items.map((item) => {
             const imported = !!item.conversationId;
@@ -312,12 +363,17 @@ function ImportDialog({ project, close }: { project: Project; close: () => void 
             return (
               <li key={item.sessionId}>
                 <label data-disabled={imported || undefined}>
-                  <input type="checkbox" disabled={imported} checked={selected.has(item.sessionId)}
-                    onChange={(event) => setSelected((prev) => {
-                      const next = new Set(prev);
-                      if (event.target.checked) next.add(item.sessionId); else next.delete(item.sessionId);
-                      return next;
-                    })} />
+                  <input type="checkbox" disabled={imported || loading || importing || !validTarget || (selected.size >= 50 && !selected.has(item.sessionId))} checked={selected.has(item.sessionId)}
+                    onChange={(event) => {
+                      if (!listReady.current || listReads.pending || importPending.current) return;
+                      const checked = event.target.checked;
+                      setSelected((prev) => {
+                        const next = new Set(prev);
+                        if (checked && next.size < 50) next.add(item.sessionId);
+                        else if (!checked) next.delete(item.sessionId);
+                        return next;
+                      });
+                    }} />
                   <span className="wt-import-text">
                     <strong className="truncate">{item.title || tr('Sin título')}</strong>
                     <span className="wt-path-text">
@@ -326,7 +382,7 @@ function ImportDialog({ project, close }: { project: Project; close: () => void 
                     </span>
                   </span>
                 </label>
-                <button type="button" className="session-preview-btn" aria-expanded={open} onClick={() => void togglePreview(item.sessionId)}>
+                <button type="button" className="session-preview-btn" disabled={loading || importing || !validTarget} aria-expanded={open} onClick={() => void togglePreview(item.sessionId)}>
                   {open ? tr('Ocultar') : tr('Vista previa')}
                 </button>
                 {open && preview && (
@@ -340,15 +396,16 @@ function ImportDialog({ project, close }: { project: Project; close: () => void 
               </li>
             );
           })}
-          {!loading && !items.length && !error && <li className="wt-meta">{search ? tr('Ninguna sesión coincide con la búsqueda.') : tr('No se encontraron sesiones en esta cuenta.')}</li>}
+          {!validTarget && <li className="wt-meta">{tr('La cuenta seleccionada ya no existe.')}</li>}
+          {validTarget && !loading && !items.length && !error && <li className="wt-meta">{search ? tr('Ninguna sesión coincide con la búsqueda.') : tr('No se encontraron sesiones en esta cuenta.')}</li>}
           {loading && <li className="wt-meta" role="status">{tr('Cargando sesiones…')}</li>}
         </ul>
-        {cursor && !loading && <button type="button" className="btn session-more" onClick={() => void load(true)}>{tr('Cargar más')}</button>}
+        {cursor && !loading && validTarget && <button type="button" className="btn session-more" disabled={importing} onClick={() => void load(true)}>{tr('Cargar más')}</button>}
         <fieldset className="wt-field">
           <legend>{tr('Al continuar la conversación')}</legend>
           <div className="session-spaces" role="radiogroup" aria-label={tr('Al continuar la conversación')}>
-            <label><input type="radio" name={`${fieldId}-cont`} checked={native} onChange={() => setNative(true)} /> {tr('Bifurcar la sesión nativa (recomendado)')}</label>
-            <label><input type="radio" name={`${fieldId}-cont`} checked={!native} onChange={() => setNative(false)} /> {tr('Reconstruir el contexto en Duovra')}</label>
+            <label><input type="radio" name={`${fieldId}-cont`} checked={native} disabled={importing} onChange={() => setNative(true)} /> {tr('Bifurcar la sesión nativa (recomendado)')}</label>
+            <label><input type="radio" name={`${fieldId}-cont`} checked={!native} disabled={importing} onChange={() => setNative(false)} /> {tr('Reconstruir el contexto en Duovra')}</label>
           </div>
         </fieldset>
         <p className="wt-note"><Info size={13} aria-hidden />{tr('La sesión original no se modifica. Bifurcarla evita conflictos aunque siga abierta en otra aplicación; si no es posible, Duovra reconstruye el contexto y lo indica.')}</p>

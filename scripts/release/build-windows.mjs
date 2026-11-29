@@ -2,16 +2,18 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { createHash, createPublicKey, verify } from 'node:crypto';
-import { copyFileSync, cpSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
+import { copyFileSync, cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { dependencyNotices, windowsCargoPackages } from './dependency-notices.mjs';
+import { systemTar } from './system-tar.mjs';
+import { REPORT_ENDPOINT, TELEMETRY_ENDPOINT, telemetryEndpointProblem } from './production-endpoints.mjs';
+import { automaticMetrics, loadLegalBasis, regimeProblems } from './telemetry-regime.mjs';
 
 const root = fileURLToPath(new URL('../..', import.meta.url));
 const readJson = (path) => JSON.parse(readFileSync(join(root, path), 'utf8'));
 const unsigned = process.argv[2] === '--unsigned';
 assert(process.argv.length === (unsigned ? 3 : 2), 'Uso: build:windows [--unsigned]');
-const reportEndpoint = 'https://duovra-bug-reports.duovra.workers.dev/report';
 const releases = 'https://github.com/yagues1/duovra/releases';
 const config = readJson('src-tauri/tauri.conf.json');
 const lock = readJson('package-lock.json');
@@ -32,13 +34,33 @@ const publicKey = Buffer.from(config.plugins.updater.pubkey, 'base64').toString(
 const publicKeyBytes = Buffer.from(publicKey.trim().split(/\r?\n/).at(-1), 'base64');
 assert(publicKey.startsWith('untrusted comment: ') && publicKeyBytes.length === 42, 'Falta la clave pública de Tauri');
 if (!unsigned) assert(process.env.TAURI_SIGNING_PRIVATE_KEY, 'Falta TAURI_SIGNING_PRIVATE_KEY para firmar la distribución');
+// 1.0.12: la release firmada incluye Analytics (desactivado hasta que cada usuario acepte).
+if (!unsigned) assert.equal(telemetryEndpointProblem(TELEMETRY_ENDPOINT), null, telemetryEndpointProblem(TELEMETRY_ENDPOINT) ?? '');
+// Régimen por métrica: sin base jurídica acreditada (services/analytics/legal-basis.json) todo sigue con
+// consentimiento. Un manifiesto incoherente o una activación no acreditada bloquea la build firmada.
+const legalBasis = loadLegalBasis();
+if (!unsigned) assert.deepEqual(regimeProblems(legalBasis), [], 'Régimen de Analytics no acreditado');
 
 const run = (file, args, options = {}) => execFileSync(file, args, { cwd: root, ...options });
 const git = (...args) => run('git', args, { encoding: 'utf8' }).trim();
 const source = { commit: git('rev-parse', 'HEAD'), modified: !!git('status', '--porcelain') };
 const target = resolve(root, process.env.CARGO_TARGET_DIR ?? 'src-tauri/target');
 mkdirSync(join(root, 'output'), { recursive: true });
-const work = mkdtempSync(join(root, 'output', 'release-stage-'));
+const managedStage=process.env.DUOVRA_MANAGED_STAGE;
+if(managedStage) {
+  assert(unsigned&&resolve(managedStage)===resolve(process.env.TEMP??'')&&dirname(resolve(managedStage))===resolve(root,'output','qa','managed')&&/^preflight-\d{8}-\d{6}-\d{3}-session\.json\.scratch$/.test(resolve(managedStage).split(/[\\/]/).at(-1)),'Scratch de release no acreditado');
+}
+const work = mkdtempSync(join(managedStage||join(root,'output'), 'release-stage-'));
+// DUO-AUD-0044: el directorio de preparación de esta ejecución se retira al terminar, con éxito o
+// con error. Solo se conserva para diagnosticar un fallo si se pide con DUOVRA_KEEP_STAGE=1. Nunca
+// se tocan directorios de preparación de otras ejecuciones.
+process.on('exit', (code) => {
+  if (code !== 0 && process.env.DUOVRA_KEEP_STAGE === '1') {
+    console.error(`Preparación conservada para diagnóstico: ${work}`);
+    return;
+  }
+  try { rmSync(work, { recursive: true, force: true }); } catch { /* se informa abajo */ }
+});
 const notices = join(work, 'DEPENDENCY-NOTICES.txt');
 const cargoPackages = windowsCargoPackages(root);
 writeFileSync(notices, dependencyNotices(root, cargoPackages));
@@ -63,11 +85,13 @@ writeFileSync(overlay, JSON.stringify({
   bundle: { resources, createUpdaterArtifacts: !unsigned },
   ...(unsigned && { plugins: { updater: { pubkey: '', endpoints: [] } } }),
 }));
-const excluded = /^(?:TAURI_SIGNING_.*|TAURI_CONFIG|STUDIO_REPORT_ENDPOINT|STUDIO_QA_TLS_CERT_PEM|RUSTFLAGS|CARGO_ENCODED_RUSTFLAGS)$/i;
+const excluded = /^(?:TAURI_SIGNING_.*|TAURI_CONFIG|STUDIO_REPORT_ENDPOINT|STUDIO_TELEMETRY_ENDPOINT|STUDIO_TELEMETRY_AUTOMATIC|STUDIO_QA_TLS_CERT_PEM|RUSTFLAGS|CARGO_ENCODED_RUSTFLAGS)$/i;
 const env = Object.fromEntries(Object.entries(process.env).filter(([name]) => !excluded.test(name)));
 Object.assign(env, { CARGO_TARGET_DIR: target, DUOVRA_RELEASE_BUILD: '1', VITE_DUOVRA_QA: '0' });
 if (!unsigned) {
-  env.STUDIO_REPORT_ENDPOINT = reportEndpoint;
+  env.STUDIO_REPORT_ENDPOINT = REPORT_ENDPOINT;
+  env.STUDIO_TELEMETRY_ENDPOINT = TELEMETRY_ENDPOINT;
+  env.STUDIO_TELEMETRY_AUTOMATIC = automaticMetrics(legalBasis).join(',');
   env.TAURI_SIGNING_PRIVATE_KEY = process.env.TAURI_SIGNING_PRIVATE_KEY;
   env.TAURI_SIGNING_PRIVATE_KEY_PASSWORD = process.env.TAURI_SIGNING_PRIVATE_KEY_PASSWORD ?? '';
 }
@@ -110,7 +134,8 @@ writeFileSync(join(portable, 'PORTABLE.txt'), [
 ].join('\n'));
 
 const archive = join(work, portableName);
-run('tar.exe', ['-a', '-cf', archive, '-C', portable, '.'], { stdio: 'inherit' });
+// tar del sistema por ruta absoluta: en Git Bash el PATH puede dar GNU tar, que no crea ZIP.
+run(systemTar(), ['-a', '-cf', archive, '-C', portable, '.'], { stdio: 'inherit' });
 const installer = join(release, 'bundle', 'nsis', `${productName}_${version}_x64-setup.exe`);
 copyFileSync(installer, join(directory, installerName));
 copyFileSync(archive, join(directory, portableName));

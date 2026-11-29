@@ -9,7 +9,7 @@ import { Mascot } from '../mascot/Mascot';
 import { confirmDialog } from '../ui/Dialog';
 import { tr } from '../../i18n';
 import { trBackend } from '../../i18n/backend';
-import { useAgentCatalog } from '../../hooks/useAgentCatalog';
+import { useTargetCatalog } from '../../hooks/useAgentCatalog';
 import { permissionsFor, permissionSummary } from '../../lib/permissions';
 
 const pauseText = (reason: string) => ({
@@ -144,7 +144,7 @@ export function QueueTray({ conversationId, queue, active, focusComposer }: {
             <span>{pauseText(pause) ?? tr('Cola pausada.')}</span>
           </div>
         )}
-        <ol ref={list} className="queue-entries" aria-label="Encargos" onBlur={(event) => {
+        <ol ref={list} className="queue-entries" aria-label={tr('Encargos')} onBlur={(event) => {
           if (event.relatedTarget && !event.currentTarget.contains(event.relatedTarget)) focusedRow.current = null;
         }}>
           {entries.map((row, index) => {
@@ -245,14 +245,20 @@ function QueueEditor({ entry, onClose }: { entry: QueueEntry; onClose: () => voi
   const input = useRef<HTMLTextAreaElement>(null);
   const edit = useStore((s) => s.editQueued);
   const accounts = useStore((s) => s.accounts);
-  const models = catalogModels(useAgentCatalog(request.agent, replace));
+  const models = catalogModels(useTargetCatalog(request.agent, accountId, replace));
   const efforts = models.find((model) => model.id === request.model)?.efforts ?? [];
   const id = useId();
   useLayoutEffect(() => { input.current?.focus(); }, []);
 
-  const patch = (fields: Partial<SendRequest>) => setRequest((value) => ({ ...value, ...fields }));
+  /**
+   * Revisión local de la edición (DUO-AUD-0074): si cambia mientras se guarda, el editor no se
+   * cierra y conserva lo escrito después del inicio del guardado.
+   */
+  const revision = useRef(0);
+  const patch = (fields: Partial<SendRequest>) => { revision.current += 1; setRequest((value) => ({ ...value, ...fields })); };
+  const chooseAccount = (value: string | null) => { revision.current += 1; setAccountId(value); };
   return (
-    <form className="queue-editor" aria-label="Editar encargo" onKeyDown={(event) => {
+    <form className="queue-editor" aria-label={tr('Editar encargo')} onKeyDown={(event) => {
       if (event.key === 'Escape' && !event.nativeEvent.isComposing) {
         event.preventDefault();
         if (!savingRef.current) onClose();
@@ -263,7 +269,11 @@ function QueueEditor({ entry, onClose }: { entry: QueueEntry; onClose: () => voi
       setSaving(true);
       savingRef.current = true;
       try {
-        if (await edit(entry.id, request, replace, accountId)) onClose();
+        const saved = revision.current;
+        if (await edit(entry.id, request, replace, accountId)) {
+          if (revision.current === saved) onClose();
+          else useStore.getState().toast(tr('Se guardó el encargo; los cambios posteriores siguen sin guardar.'));
+        }
       } finally {
         savingRef.current = false;
         setSaving(false);
@@ -284,18 +294,19 @@ function QueueEditor({ entry, onClose }: { entry: QueueEntry; onClose: () => voi
           if (picked) patch({ attachments: [...new Set([...request.attachments, ...(Array.isArray(picked) ? picked : [picked])])] });
         }}>{tr('Añadir adjuntos')}</button>
         <label><input type="checkbox" checked={replace} onChange={(event) => {
+          revision.current += 1;
           setReplace(event.target.checked);
           if (!event.target.checked) {
             const { agent, model, effort, speed, permissions } = entry.input.request;
             patch({ agent, model, effort, speed, permissions });
-            setAccountId(entry.input.target.accountId);
+            chooseAccount(entry.input.target.accountId);
           }
         }} /> {tr('Revisar agente, modelo y cuenta')}</label>
       </div>
       {replace && <div className="queue-editor-config">
         <label>{tr('Agente')}<select value={request.agent} onChange={(event) => {
           const agent = event.target.value as AgentId;
-          setAccountId(null);
+          chooseAccount(null);
           // Al cambiar de agente, el encargo toma los permisos de esta conversación para ese agente
           // (visibles en la cola): nunca se trasladan los del otro proveedor.
           const state = useStore.getState();
@@ -315,7 +326,7 @@ function QueueEditor({ entry, onClose }: { entry: QueueEntry; onClose: () => voi
           {request.effort && !efforts.includes(request.effort) && <option value={request.effort}>{effortLabel(request.effort)}</option>}
           {efforts.map((effort) => <option key={effort} value={effort}>{effortLabel(effort)}</option>)}
         </select></label>
-        <label>{tr('Cuenta')}<select value={accountId ?? ''} onChange={(event) => setAccountId(event.target.value || null)}>
+        <label>{tr('Cuenta')}<select value={accountId ?? ''} onChange={(event) => chooseAccount(event.target.value || null)}>
           <option value="">{tr('Cuenta predeterminada')}</option>
           {accountId && !accounts.some((a) => a.id === accountId) && <option value={accountId}>{entry.input.target.label} · {tr('no disponible')}</option>}
           {accounts.filter((a) => a.agent === request.agent).map((a) => <option key={a.id} value={a.id}>{a.label}</option>)}

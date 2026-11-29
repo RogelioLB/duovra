@@ -65,11 +65,14 @@ function Directory({ active, projectId, path, revision, changes }: {
   const result = useWorkspaceQuery(read, revision, active);
   const [opened, setOpened] = useState<ReadonlySet<string>>(() => new Set());
   const [visited, setVisited] = useState<ReadonlySet<string>>(() => new Set());
-  if (!result.data) return <p className="workspace-note" role="status">{result.error ?? 'Cargando carpeta…'}</p>;
+  if (!result.data) return <p className="workspace-note" role="status">{result.error ?? tr('Cargando carpeta…')}</p>;
+  // DUO-AUD-0037: mientras se relee, la lista anterior se conserva marcada como pendiente y se anuncia.
+  const refreshing = active && result.pending;
   return <>
+    {refreshing && path === '' && <p className="workspace-note" role="status">{tr('Actualizando carpeta…')}</p>}
     {result.data.limited && <p className="workspace-note" role="status">{tr('Lista limitada a las primeras entradas.')}</p>}
     {!result.data.entries.length && <p className="workspace-note">{tr('Carpeta vacía.')}</p>}
-    <ul className="workspace-tree">
+    <ul className="workspace-tree" aria-busy={refreshing || undefined} data-stale={refreshing || undefined}>
       {result.data.entries.map((entry) => {
         const expanded = opened.has(entry.path);
         const git = changes.files.get(entry.path);
@@ -112,12 +115,12 @@ export function WorkspaceGit({ projectId, result, refresh, agentChanges }: {
   const entries = status?.entries ?? [];
   return <div className="workspace-view">
     <div className="workspace-heading">
-      <h3><GitBranch size={15} aria-hidden /> {status?.repository ? status.branch : 'Repositorio Git'}</h3>
+      <h3><GitBranch size={15} aria-hidden /> {status?.repository ? status.branch : tr('Repositorio Git')}</h3>
       <RefreshButton label={tr('Actualizar Git')} onClick={refresh} />
     </div>
     <div className="workspace-scroll" aria-busy={result.pending || undefined}>
       {agentChanges}
-      {result.pending && !status && <p className="workspace-note" role="status">Consultando Git…</p>}
+      {result.pending && !status && <p className="workspace-note" role="status">{tr('Consultando Git…')}</p>}
       {result.error && <p className="workspace-note" role="status">{result.error}</p>}
       {status && !status.repository && <p className="workspace-note">{tr('La carpeta no pertenece a un repositorio Git.')}</p>}
       {status?.repository && <>

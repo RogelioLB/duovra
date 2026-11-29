@@ -36,6 +36,26 @@ describe('catálogo inglés', () => {
     expect(offenders).toEqual([]);
   });
 
+  it('no deja nombres accesibles ni títulos literales sin traducir (DUO-AUD-0053)', () => {
+    // Nombres propios, ejemplos técnicos y marcas no se traducen.
+    const allowed = new Set(['Codex', 'Claude Code', 'Worktrees', 'http://localhost:5173', 'npm run dev']);
+    const offenders: string[] = [];
+    for (const [file, code] of FILES) {
+      if (!file.endsWith('.tsx')) continue;
+      for (const m of code.matchAll(/\s(aria-label|title|placeholder|alt|data-tip)="([^"]+)"/g)) {
+        if (!allowed.has(m[2]) && /[A-Za-zÁÉÍÓÚáéíóúñ]{3}/.test(m[2])) offenders.push(`${file}: ${m[1]}="${m[2]}"`);
+      }
+    }
+    expect(offenders).toEqual([]);
+  });
+
+  it('no deja avisos literales sin traducir', () => {
+    // La auditoría visual de 1.0.12 mostró «Encargo actualizado» en español con la interfaz en inglés.
+    const offenders = FILES.flatMap(([file, code]) => [...code.matchAll(/\btoast\(\s*(['"`])([^'"`]*)/g)]
+      .filter((m) => /[A-Za-zÁÉÍÓÚáéíóúñ]{3}/.test(m[2])).map((m) => `${file}: ${m[2]}`));
+    expect(offenders).toEqual([]);
+  });
+
   it('no guarda traducciones huérfanas', () => {
     const unused = Object.keys(EN).filter((k) => !keys.has(k));
     expect(unused).toEqual([]);

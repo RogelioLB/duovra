@@ -2,6 +2,38 @@
 
 All notable changes to Duovra are documented here. Older entries keep their original language.
 
+## 1.0.12
+
+**Stability & Quality · Telemetry & Analytics**
+
+### Español
+
+Una versión dedicada a la fiabilidad: corrige las incidencias de la auditoría integral de 1.0.11 e incorpora estadísticas de uso para mejorar Duovra, que se aceptan una sola vez al empezar.
+
+- **Tus datos, mejor protegidos.** Restaurar una copia ya no impide crear o restaurar otras; la copia que se restaura es exactamente la que confirmaste, y una restauración interrumpida se reconcilia o revierte al iniciar. Si falla el guardado de una respuesta, Duovra la conserva y la reintenta sin volver a ejecutar el turno. Los borradores y sus adjuntos se guardan antes de cerrar la ventana, también desde el botón nativo.
+- **Cuenta y permisos explícitos.** Cada envío, encargo en cola, catálogo, cuota y compactación usa la cuenta que elegiste, nunca otra por omisión. Los permisos se fijan al aceptar el envío y una revisión de Codex no da por aplicados permisos que no transmitió.
+- **Agentes más fiables.** Duovra distingue un rechazo de Codex de un resultado incierto y no reenvía nada que pudo aceptarse. El texto definitivo de Claude sustituye a un streaming incompleto. Las imágenes que no se pueden adjuntar se comunican antes de enviar. Los planes aprobados viajan completos aunque la sesión se reconstruya, las preguntas conservan sus opciones exactas y un plan repetido ya no oculta la tarjeta que admite decisiones.
+- **Memoria y contexto coherentes.** Retirar un recuerdo durante su primera entrega conserva el aviso para el siguiente turno, y tras una compactación con reenvío activado los recuerdos vuelven a enviarse.
+- **Workbench, worktrees y Live Preview.** El parser de diffs y el de estado Git interpretan correctamente contenidos y nombres especiales; los diffs grandes se calculan bastante más rápido con el mismo resultado. Reparar un worktree comprueba su identidad. Cada servidor de Live Preview se controla como un grupo de procesos: Detener actúa sobre todo el árbol y comunica cualquier fallo. No se elimina un espacio con su servidor en marcha ni se supera el máximo de vistas. Los comandos de servidor que contienen comillas se ejecutan tal como se escribieron.
+- **Interfaz y accesibilidad.** Los controles segmentados siguen el patrón de radio (flechas, Inicio/Fin y nombre de grupo), los menús largos se desplazan dentro de la ventana, el zoom aplica siempre el último ajuste y quedan traducidos al inglés los textos que permanecían en español. La paleta de comandos ya no falla con títulos Unicode como «İstanbul» y la captura de Live Preview se abre centrada.
+- **Privacidad.** Las notificaciones de Windows no incluyen títulos ni texto de tus mensajes, los diagnósticos ocultan credenciales antes de guardarse y el inspector de Live Preview no adjunta valores de formularios.
+- **Analytics.** Estadísticas de uso, rendimiento y estabilidad para mejorar Duovra. Al empezar, un aviso breve pide aceptarlas una sola vez por perfil; aceptarlas es necesario para usar Duovra y el aviso no vuelve a aparecer al reiniciar, actualizar ni cambiar de proyecto o cuenta. No se envía nada antes de aceptar y puedes retirar el consentimiento cuando quieras en Ajustes → Datos y diagnóstico. Nunca incluye conversaciones, prompts, código, archivos, rutas ni credenciales; usa un identificador aleatorio de instalación (seudónimo, no anónimo) y conserva los datos un máximo de 90 días.
+- **Actualización.** La base de datos pasa al esquema 2 y Duovra guarda automáticamente un respaldo previo a la migración. Para volver a una versión anterior no basta con reinstalarla: restaura ese respaldo con Duovra cerrada. Haz una copia de tus datos antes de actualizar.
+
+### English
+
+A release focused on reliability: it fixes the issues found in the full 1.0.11 audit and adds usage analytics to improve Duovra, accepted once when you start.
+
+- **Better protected data.** Restoring a backup no longer prevents creating or restoring others; the backup restored is exactly the one you confirmed, and an interrupted restore is reconciled or rolled back at startup. If saving a response fails, Duovra keeps it and retries without rerunning the turn. Drafts and their attachments are saved before the window closes, including through the native close button.
+- **Explicit account and permissions.** Every send, queued task, catalog, quota and compaction uses the account you chose, never a fallback. Permissions are frozen when the request is accepted, and a Codex review never reports permissions it did not transmit as applied.
+- **More reliable agents.** Duovra distinguishes a Codex rejection from an uncertain outcome and never resends something that may have been accepted. Claude's final text replaces incomplete streaming. Images that cannot be attached are reported before sending. Approved plans travel in full even when the session is rebuilt, questions keep their exact options, and a repeated plan no longer hides the card that accepts decisions.
+- **Consistent memory and context.** Removing a memory during its first delivery keeps the withdrawal notice for the next turn, and after a compaction with resending enabled, memories are sent again.
+- **Workbench, worktrees and Live Preview.** The diff and Git status parsers handle special content and file names correctly; large diffs are computed considerably faster with identical results. Repairing a worktree verifies its identity. Each Live Preview server is managed as a process group: Stop acts on the whole tree and reports any failure. A space cannot be deleted while its server is running, and the view limit is enforced. Server commands containing quotes now run exactly as typed.
+- **Interface and accessibility.** Segmented controls follow the radio pattern (arrows, Home/End and a group name), long menus scroll within the window, zoom always applies the latest setting, and texts that remained in Spanish are now translated into English. The command palette no longer fails with Unicode titles such as “İstanbul”, and the Live Preview capture opens centered.
+- **Privacy.** Windows notifications do not include titles or message text, diagnostics redact credentials before they are stored, and the Live Preview inspector does not attach form values.
+- **Analytics.** Usage, performance and stability statistics to improve Duovra. When you start, a short notice asks you to accept them once per profile; accepting is required to use Duovra and the notice does not come back after restarting, updating or switching projects or accounts. Nothing is sent before you accept, and you can withdraw consent at any time in Settings → Data and diagnostics. Conversations, prompts, code, files, paths and credentials are never included; a random installation identifier is used (pseudonymous, not anonymous) and data is kept for at most 90 days.
+- **Upgrading.** The database moves to schema 2 and Duovra automatically keeps a pre-migration backup. Going back to an earlier version requires more than reinstalling it: restore that backup with Duovra closed. Back up your data before upgrading.
+
 ## 1.0.11
 
 **Agent Experience**

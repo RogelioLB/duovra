@@ -82,27 +82,13 @@ export async function checkAgentInsights(qa) {
   // Workbench 1.0.0 Beta 2: Actividad, Archivos y Cambios. Actividad muestra un único turno.
   await panel.getByRole('tab', { name: 'Archivos' }).press('Home');
   await poll(() => panel.getByRole('tab', { name: 'Actividad' }).getAttribute('aria-selected').then((v) => v === 'true'), 'Fallo al enfocar Actividad por teclado');
-  const picker = panel.getByLabel('Turno', { exact: true });
+  // DUO-AUD-0081: desde 1.0.11 Workbench muestra solo el último turno de la conversación (sin
+  // selector «Turno»). Aquí es el de Claude. Los planes, revisiones y subagentes del turno de Codex
+  // ya se verifican arriba sobre los datos persistidos (codexData); su vista no se recorre en esta
+  // conversación y se informa como omitida, no como superada.
+  assert.equal(await panel.getByLabel('Turno', { exact: true }).count(), 0);
   await panel.locator('.ap-status').first().waitFor();
-  await picker.selectOption(codex.id);
-  await panel.locator('.ap-status', { hasText: 'Completado' }).waitFor();
-  await panel.getByText('Reconciliar tokens y caché', { exact: true }).first().waitFor();
-  await panel.getByText('Último estado del plan comunicado por el agente.', { exact: true }).waitFor();
-  await panel.locator('.insight-plan time').first().waitFor();
-  assert.equal(await panel.getByText('En progreso', { exact: true }).first().isVisible(), true);
-  assert.equal(await panel.getByText('Pendiente', { exact: true }).first().isVisible(), true);
-  await page.screenshot({ path: join(evidence, 'plan-incompleto.png') });
-  await panel.locator('summary').filter({ hasText: 'Revisiones anteriores' }).press('Enter');
-  await panel.getByText('Revisión 1', { exact: true }).waitFor();
-  await page.screenshot({ path: join(evidence, 'tareas-codex.png') });
-  const worker = panel.locator('.insight-worker').filter({ hasText: 'Revisar los snapshots acumulados del hilo.' });
-  const result = 'La repetición del snapshot conserva el mismo consumo.';
-  await worker.getByText(result, { exact: true }).first().scrollIntoViewIfNeeded();
-  assert.equal(await worker.getByText('Identificador', { exact: true }).isVisible(), false);
-  await page.screenshot({ path: join(evidence, 'subagentes-codex.png') });
-  await worker.locator('summary').press('Enter');
-  await worker.getByText('Identificador', { exact: true }).waitFor();
-  await picker.selectOption(claude.id);
+  check('Omitido: vista Workbench del turno de Codex (solo se muestra el último turno; datos verificados por persistencia)');
   await panel.getByText('Validar la persistencia', { exact: true }).first().waitFor();
   const task = panel.locator('summary').filter({ hasText: 'Validar la persistencia' }).first();
   await task.press('Space');

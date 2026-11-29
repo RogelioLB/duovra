@@ -183,7 +183,13 @@ export function summarizeActivity(items: readonly TimelineItem[]): ActivitySumma
     if (!kind) continue;
     summary.operations++;
     if (kind === 'command') summary.commands++;
-    else if (kind === 'read') { summary.reads++; readFiles.add(readPath(item) ?? item.id); }
+    else if (kind === 'read') {
+      summary.reads++;
+      // DUO-AUD-0078: cada ruta informada cuenta una vez; sin ruta, la operación cuenta como un archivo.
+      const paths = readPaths(item);
+      if (paths.length) for (const path of paths) readFiles.add(`path:${path}`);
+      else readFiles.add(`item:${item.id}`);
+    }
     else if (kind === 'search') summary.searches++;
     else if (kind === 'web') summary.web++;
     else if (kind === 'tool' || kind === 'plan') summary.tools++;
@@ -203,15 +209,15 @@ export function summarizeActivity(items: readonly TimelineItem[]): ActivitySumma
   return summary;
 }
 
-/** Ruta leída por una operación de lectura, si el proveedor la publica. */
-function readPath(item: TimelineItem): string | null {
+/** Rutas leídas por una operación de lectura, si el proveedor las publica (vacío si no). */
+function readPaths(item: TimelineItem): string[] {
   if (item.kind === 'tool') {
     const input = (item.input ?? {}) as Record<string, unknown>;
     const path = input.file_path ?? input.notebook_path;
-    return typeof path === 'string' ? path : null;
+    return typeof path === 'string' ? [path] : [];
   }
   const paths = commandActions(item).map((a) => (a as { path?: unknown; name?: unknown }).path ?? (a as { name?: unknown }).name);
-  return paths.length && paths.every((p) => typeof p === 'string') ? paths.join('|') : null;
+  return paths.length && paths.every((p) => typeof p === 'string') ? [...new Set(paths as string[])] : [];
 }
 
 /** `one` y `many` llevan `{n}` sin sustituir: `tr` solo lo reemplaza si recibe parámetros. */

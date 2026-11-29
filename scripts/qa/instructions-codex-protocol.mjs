@@ -1,3 +1,4 @@
+import './native-qa-blocked.mjs';
 // QA 1.0.11 · fase 6: archivos de instrucciones que Codex App Server declara cargados SIN invocar modelos.
 //
 // Lanza el `codex app-server` instalado con un CODEX_HOME temporal (proveedor simulado, sin red) y un

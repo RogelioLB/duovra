@@ -92,6 +92,8 @@ Windows SmartScreen puede aparecer porque el ejecutable y el instalador carecen 
 
 ## Privacidad y permisos
 
+La versión 1.0.12 prepara estadísticas opcionales basadas en el consentimiento. Las compilaciones sin servicio configurado no recogen ni transmiten estadísticas. Consulta la [política de privacidad](privacy.md) y la [especificación técnica](telemetry-analytics.md).
+
 Duovra guarda los datos del espacio de trabajo en SQLite, en tu equipo. Las CLI se encargan de la autenticación y pueden enviar al proveedor el mensaje, contexto de la conversación, adjuntos o información del proyecto durante un turno. Revisa los comandos y cambios de archivos antes de aprobarlos. [Datos locales y privacidad](distribution.md#reportes-y-privacidad) · [Reportar un problema de seguridad](../SECURITY.md)
 
 ## Apoyar Duovra

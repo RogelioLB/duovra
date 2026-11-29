@@ -11,6 +11,17 @@ use anyhow::{anyhow, Result};
 use serde_json::Value;
 use tauri::Webview;
 
+type Registration = std::result::Result<(), String>;
+
+// El despacho al hilo UI no certifica que COM haya instalado los manejadores.
+async fn registration_result(rx: tokio::sync::oneshot::Receiver<Registration>, timeout: std::time::Duration) -> Result<()> {
+    tokio::time::timeout(timeout, rx)
+        .await
+        .map_err(|_| anyhow!("Tiempo agotado al registrar la protección de Live Preview."))?
+        .map_err(|_| anyhow!("Registro de Live Preview interrumpido."))?
+        .map_err(|e| anyhow!("No se pudo registrar la protección de Live Preview: {e}"))
+}
+
 #[cfg(windows)]
 mod imp {
     use super::*;
@@ -42,17 +53,52 @@ mod imp {
             .map_err(|_| anyhow!("La página no respondió a tiempo ({method})."))?
             .map_err(|_| anyhow!("La vista previa ya no está disponible."))?
             .map_err(|e| anyhow!("{method}: {e}"))?;
-        Ok(serde_json::from_str(&json).unwrap_or(Value::Null))
+        Ok(serde_json::from_str(&json)?)
     }
 
     pub type Sink = std::sync::Arc<dyn Fn(&str, Value) + Send + Sync>;
 
     /// Suscribe eventos CDP, el historial (SPA incluidas) y deniega cualquier solicitud de
     /// permisos de la página (cámara, micrófono, ubicación, notificaciones…), avisando a `sink`.
-    pub fn subscribe(webview: &Webview, events: &'static [&'static str], sink: Sink) -> Result<()> {
+    pub async fn subscribe(webview: &Webview, events: &'static [&'static str], sink: Sink) -> Result<()> {
+        let (tx, rx) = tokio::sync::oneshot::channel();
         webview.with_webview(move |platform| unsafe {
-            let _ = (|| -> windows::core::Result<()> {
-                let core = platform.controller().CoreWebView2()?;
+            let result = (|| -> windows::core::Result<()> {
+                let controller = platform.controller().clone();
+                let core = controller.CoreWebView2()?;
+                // Instalar la denegación antes de cualquier observador opcional.
+                let permissions = sink.clone();
+                let mut token = 0i64;
+                core.add_PermissionRequested(
+                    &PermissionRequestedEventHandler::create(Box::new(move |_, args| {
+                        let denied = args.as_ref().map(|args| args.SetState(COREWEBVIEW2_PERMISSION_STATE_DENY));
+                        if !matches!(denied, Some(Ok(()))) {
+                            // No se puede garantizar la denegación: bloquear navegación y cerrar
+                            // también el controlador nativo, sin esperar al hilo de comandos.
+                            permissions("Duovra.securityFailure", Value::Null);
+                            let _ = controller.Close();
+                            return match denied {
+                                Some(Err(e)) => Err(e),
+                                _ => Ok(()),
+                            };
+                        }
+                        let mut kind = COREWEBVIEW2_PERMISSION_KIND::default();
+                        if let Some(args) = args {
+                            let _ = args.PermissionKind(&mut kind);
+                        }
+                        let label = match kind {
+                            COREWEBVIEW2_PERMISSION_KIND_MICROPHONE => "microphone",
+                            COREWEBVIEW2_PERMISSION_KIND_CAMERA => "camera",
+                            COREWEBVIEW2_PERMISSION_KIND_GEOLOCATION => "geolocation",
+                            COREWEBVIEW2_PERMISSION_KIND_NOTIFICATIONS => "notifications",
+                            COREWEBVIEW2_PERMISSION_KIND_CLIPBOARD_READ => "clipboard",
+                            _ => "other",
+                        };
+                        permissions("Duovra.permission", serde_json::json!({ "kind": label }));
+                        Ok(())
+                    })),
+                    &mut token,
+                )?;
                 for name in events {
                     let receiver = core.GetDevToolsProtocolEventReceiver(&HSTRING::from(*name))?;
                     let sink = sink.clone();
@@ -80,30 +126,11 @@ mod imp {
                     })),
                     &mut token,
                 )?;
-                let permissions = sink.clone();
-                core.add_PermissionRequested(
-                    &PermissionRequestedEventHandler::create(Box::new(move |_, args| {
-                        let Some(args) = args else { return Ok(()) };
-                        let mut kind = COREWEBVIEW2_PERMISSION_KIND::default();
-                        args.PermissionKind(&mut kind)?;
-                        args.SetState(COREWEBVIEW2_PERMISSION_STATE_DENY)?;
-                        let label = match kind {
-                            COREWEBVIEW2_PERMISSION_KIND_MICROPHONE => "microphone",
-                            COREWEBVIEW2_PERMISSION_KIND_CAMERA => "camera",
-                            COREWEBVIEW2_PERMISSION_KIND_GEOLOCATION => "geolocation",
-                            COREWEBVIEW2_PERMISSION_KIND_NOTIFICATIONS => "notifications",
-                            COREWEBVIEW2_PERMISSION_KIND_CLIPBOARD_READ => "clipboard",
-                            _ => "other",
-                        };
-                        permissions("Duovra.permission", serde_json::json!({ "kind": label }));
-                        Ok(())
-                    })),
-                    &mut token,
-                )?;
                 Ok(())
             })();
+            let _ = tx.send(result.map_err(|e| e.message().to_string()));
         })?;
-        Ok(())
+        registration_result(rx, std::time::Duration::from_secs(20)).await
     }
 
     unsafe fn read_nav(core: &ICoreWebView2) -> Value {
@@ -155,8 +182,8 @@ mod imp {
     pub async fn call(_: &Webview, method: &str, _: Value) -> Result<Value> {
         Err(anyhow!("{method}: Live Preview solo está disponible en Windows."))
     }
-    pub fn subscribe(_: &Webview, _: &'static [&'static str], _: Sink) -> Result<()> {
-        Ok(())
+    pub async fn subscribe(_: &Webview, _: &'static [&'static str], _: Sink) -> Result<()> {
+        Err(anyhow!("Live Preview solo está disponible en Windows."))
     }
     pub async fn nav(_: &Webview) -> Result<Value> {
         Ok(Value::Null)
@@ -170,3 +197,24 @@ mod imp {
 }
 
 pub use imp::*;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::Duration;
+
+    #[tokio::test]
+    async fn only_confirmed_registration_succeeds() {
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        tx.send(Ok(())).unwrap();
+        assert!(registration_result(rx, Duration::from_secs(1)).await.is_ok());
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        tx.send(Err("fixture COM".into())).unwrap();
+        assert!(registration_result(rx, Duration::from_secs(1)).await.unwrap_err().to_string().contains("fixture COM"));
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        drop(tx);
+        assert!(registration_result(rx, Duration::from_secs(1)).await.is_err());
+        let (_tx, rx) = tokio::sync::oneshot::channel();
+        assert!(registration_result(rx, Duration::from_millis(1)).await.is_err());
+    }
+}

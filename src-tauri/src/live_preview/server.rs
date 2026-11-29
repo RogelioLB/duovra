@@ -28,11 +28,16 @@ pub struct ServerView {
     pub lines: Vec<String>,
     /// Direcciones locales que el propio servidor anunció en su salida.
     pub urls: Vec<String>,
+    /// Contador monótono de líneas recibidas (DUO-AUD-0045): cambia aunque el búfer esté lleno.
+    pub revision: u64,
 }
 
 struct Proc {
     view: ServerView,
     lines: VecDeque<String>,
+    /// Job Object propio del servidor (DUO-AUD-0051/0038): agrupa el shell y sus descendientes.
+    #[cfg(windows)]
+    job: Option<job::ServerJob>,
 }
 
 #[derive(Default)]
@@ -42,42 +47,76 @@ pub struct Servers {
 
 #[cfg(windows)]
 mod job {
-    use std::sync::OnceLock;
     use windows::Win32::Foundation::{CloseHandle, HANDLE};
     use windows::Win32::System::JobObjects::*;
     use windows::Win32::System::Threading::{OpenProcess, PROCESS_SET_QUOTA, PROCESS_TERMINATE};
 
-    struct Job(HANDLE);
-    unsafe impl Send for Job {}
-    unsafe impl Sync for Job {}
-    static JOB: OnceLock<Option<Job>> = OnceLock::new();
+    /// Job Object de un servidor. Con `KILL_ON_JOB_CLOSE`, cerrar el handle (o que Duovra termine)
+    /// detiene todo el árbol; `terminate` lo detiene a petición, descendientes incluidos.
+    pub struct ServerJob(HANDLE);
+    unsafe impl Send for ServerJob {}
+    unsafe impl Sync for ServerJob {}
 
-    fn job() -> Option<HANDLE> {
-        JOB.get_or_init(|| unsafe {
-            let handle = CreateJobObjectW(None, None).ok()?;
-            let mut info = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
-            info.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
-            SetInformationJobObject(
-                handle,
-                JobObjectExtendedLimitInformation,
-                &info as *const _ as *const _,
-                std::mem::size_of::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>() as u32,
-            )
-            .ok()?;
-            Some(Job(handle))
-        })
-        .as_ref()
-        .map(|j| j.0)
+    impl Drop for ServerJob {
+        fn drop(&mut self) {
+            unsafe { let _ = CloseHandle(self.0); }
+        }
     }
 
-    /// El proceso y los que cree después mueren con Duovra.
-    pub fn adopt(pid: u32) {
-        let Some(job) = job() else { return };
-        unsafe {
-            if let Ok(process) = OpenProcess(PROCESS_SET_QUOTA | PROCESS_TERMINATE, false, pid) {
-                let _ = AssignProcessToJobObject(job, process);
+    impl ServerJob {
+        /// Crea el job y asigna el proceso. Devuelve error si no se puede garantizar el control.
+        pub fn adopt(pid: u32) -> anyhow::Result<ServerJob> {
+            unsafe {
+                let handle = CreateJobObjectW(None, None)?;
+                let job = ServerJob(handle);
+                let mut info = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
+                info.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+                SetInformationJobObject(
+                    job.0,
+                    JobObjectExtendedLimitInformation,
+                    &info as *const _ as *const _,
+                    std::mem::size_of::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>() as u32,
+                )?;
+                let process = OpenProcess(PROCESS_SET_QUOTA | PROCESS_TERMINATE, false, pid)?;
+                let assigned = AssignProcessToJobObject(job.0, process);
                 let _ = CloseHandle(process);
+                assigned?;
+                Ok(job)
             }
+        }
+
+        /// Procesos vivos del árbol gestionado.
+        pub fn active(&self) -> Option<u32> {
+            let mut info = JOBOBJECT_BASIC_ACCOUNTING_INFORMATION::default();
+            unsafe {
+                QueryInformationJobObject(
+                    Some(self.0),
+                    JobObjectBasicAccountingInformation,
+                    &mut info as *mut _ as *mut _,
+                    std::mem::size_of::<JOBOBJECT_BASIC_ACCOUNTING_INFORMATION>() as u32,
+                    None,
+                ).ok()?;
+            }
+            Some(info.ActiveProcesses)
+        }
+
+        pub fn terminate(&self) -> anyhow::Result<()> {
+            unsafe { TerminateJobObject(self.0, 1)?; }
+            Ok(())
+        }
+
+        /// Solo pruebas: copia del handle sin permiso de terminación, para que el sistema rechace
+        /// `TerminateJobObject` de verdad (inyección de fallo de DUO-AUD-0038).
+        #[cfg(test)]
+        pub fn without_terminate_right(&self) -> anyhow::Result<ServerJob> {
+            use windows::Win32::Foundation::{DuplicateHandle, DUPLICATE_HANDLE_OPTIONS};
+            use windows::Win32::System::Threading::GetCurrentProcess;
+            let mut copy = HANDLE::default();
+            unsafe {
+                DuplicateHandle(GetCurrentProcess(), self.0, GetCurrentProcess(), &mut copy,
+                    0x0004 /* JOB_OBJECT_QUERY */, false, DUPLICATE_HANDLE_OPTIONS(0))?;
+            }
+            Ok(ServerJob(copy))
         }
     }
 }
@@ -142,16 +181,37 @@ impl Servers {
         if command.is_empty() || command.len() > 400 || command.contains(['\n', '\r']) {
             anyhow::bail!("El comando del servidor no es válido.");
         }
-        if let Some(view) = self.view(space) {
-            if view.running {
-                anyhow::bail!("Este espacio ya tiene un servidor iniciado por Duovra.");
-            }
-        }
         if !std::path::Path::new(root).is_dir() {
             anyhow::bail!("El directorio del espacio no existe: {root}");
         }
+        // DUO-AUD-0028: la comprobación y la reserva son atómicas; una segunda solicitud simultánea
+        // se rechaza antes de crear ningún proceso.
+        let proc = Arc::new(Mutex::new(Proc {
+            view: ServerView { running: true, command: command.into(), root: root.into(), started_at: now(), ..Default::default() },
+            lines: VecDeque::new(),
+            #[cfg(windows)]
+            job: None,
+        }));
+        {
+            let mut procs = self.procs.lock();
+            if procs.get(space).is_some_and(|p| p.lock().view.running) {
+                anyhow::bail!("Este espacio ya tiene un servidor iniciado por Duovra.");
+            }
+            procs.insert(space.into(), proc.clone());
+        }
+        let release = || {
+            let mut procs = self.procs.lock();
+            if procs.get(space).is_some_and(|p| Arc::ptr_eq(p, &proc)) { procs.remove(space); }
+        };
         let mut cmd = tokio::process::Command::new("cmd");
-        cmd.arg("/D").arg("/S").arg("/C").arg(command).current_dir(root)
+        cmd.arg("/D").arg("/S").arg("/C");
+        // DUO-AUD-0091: `cmd` no interpreta el escapado `\"` de las reglas de argumentos de Windows;
+        // con /S retira solo el primer y el último carácter de comilla y ejecuta el resto literal.
+        #[cfg(windows)]
+        cmd.raw_arg(format!("\"{command}\""));
+        #[cfg(not(windows))]
+        cmd.arg(command);
+        cmd.current_dir(root)
             .stdin(std::process::Stdio::null())
             .stdout(std::process::Stdio::piped())
             .stderr(std::process::Stdio::piped())
@@ -162,17 +222,29 @@ impl Servers {
             const CREATE_NO_WINDOW: u32 = 0x0800_0000;
             cmd.creation_flags(CREATE_NO_WINDOW);
         }
-        let mut child = cmd.spawn().map_err(|e| anyhow::anyhow!("No se pudo iniciar el servidor: {e}"))?;
+        let mut child = match cmd.spawn() {
+            Ok(child) => child,
+            Err(e) => {
+                release();
+                anyhow::bail!("No se pudo iniciar el servidor: {e}");
+            }
+        };
         let pid = child.id();
+        // Sin job propio no se podría detener el árbol completo: se detiene el proceso y se informa.
         #[cfg(windows)]
-        if let Some(pid) = pid {
-            job::adopt(pid);
+        {
+            match pid.map(job::ServerJob::adopt) {
+                Some(Ok(server_job)) => proc.lock().job = Some(server_job),
+                // Un comando que ya terminó no deja nada que controlar: su salida y código se muestran.
+                _ if matches!(child.try_wait(), Ok(Some(_))) => {}
+                _ => {
+                    let _ = child.start_kill();
+                    release();
+                    anyhow::bail!("No se pudo asociar el servidor a un grupo de procesos controlado por Duovra.");
+                }
+            }
         }
-        let proc = Arc::new(Mutex::new(Proc {
-            view: ServerView { running: true, pid, command: command.into(), root: root.into(), started_at: now(), ..Default::default() },
-            lines: VecDeque::new(),
-        }));
-        self.procs.lock().insert(space.into(), proc.clone());
+        proc.lock().view.pid = pid;
 
         let pump = |stream: Option<Box<dyn tokio::io::AsyncRead + Unpin + Send>>| {
             let proc = proc.clone();
@@ -196,6 +268,7 @@ impl Servers {
                         }
                         if p.lines.len() >= MAX_LINES { p.lines.pop_front(); }
                         p.lines.push_back(line);
+                        p.view.revision += 1;
                     }
                     changed();
                 }
@@ -206,24 +279,41 @@ impl Servers {
         let waiter = proc.clone();
         tauri::async_runtime::spawn(async move {
             let status = child.wait().await.ok();
-            {
-                let mut p = waiter.lock();
-                p.view.running = false;
-                p.view.exit_code = status.and_then(|s| s.code());
+            waiter.lock().view.exit_code = status.and_then(|s| s.code());
+            // DUO-AUD-0051: si el shell termina pero un descendiente sigue vivo, el servidor sigue
+            // «en ejecución» (y Detener actúa sobre todo el árbol) hasta que el grupo queda vacío.
+            #[cfg(windows)]
+            loop {
+                let active = waiter.lock().job.as_ref().and_then(job::ServerJob::active).unwrap_or(0);
+                if active == 0 { break; }
+                tokio::time::sleep(std::time::Duration::from_secs(1)).await;
             }
+            waiter.lock().view.running = false;
             changed();
         });
         Ok(self.view(space).unwrap_or_default())
     }
 
     /// Detiene solo el árbol de procesos que inició Duovra para este espacio.
+    /// DUO-AUD-0038: un fallo al detener se devuelve como error; nunca se presenta como éxito.
     pub fn stop(&self, space: &str) -> anyhow::Result<()> {
         let Some(proc) = self.procs.lock().get(space).cloned() else { return Ok(()) };
-        let (running, pid) = { let p = proc.lock(); (p.view.running, p.view.pid) };
-        if let (true, Some(pid)) = (running, pid) {
-            kill_tree(pid);
+        let p = proc.lock();
+        if !p.view.running { return Ok(()); }
+        #[cfg(windows)]
+        if let Some(server_job) = &p.job {
+            return server_job.terminate().map_err(|_| anyhow::anyhow!("No se pudo detener el servidor. Vuelve a intentarlo."));
         }
-        Ok(())
+        match p.view.pid {
+            Some(pid) => kill_tree(pid),
+            None => Ok(()),
+        }
+    }
+
+    /// Hay un servidor iniciado por Duovra en marcha en alguno de estos espacios (DUO-AUD-0041).
+    pub fn running_in(&self, spaces: &[&str]) -> bool {
+        let procs = self.procs.lock();
+        spaces.iter().any(|space| procs.get(*space).is_some_and(|p| p.lock().view.running))
     }
 
     pub fn forget(&self, space: &str) {
@@ -236,14 +326,20 @@ impl Servers {
     pub fn shutdown(&self) {
         for proc in self.procs.lock().values() {
             let p = proc.lock();
-            if let (true, Some(pid)) = (p.view.running, p.view.pid) {
-                kill_tree(pid);
+            if !p.view.running { continue; }
+            #[cfg(windows)]
+            if let Some(server_job) = &p.job {
+                let _ = server_job.terminate();
+                continue;
+            }
+            if let Some(pid) = p.view.pid {
+                let _ = kill_tree(pid);
             }
         }
     }
 }
 
-fn kill_tree(pid: u32) {
+fn kill_tree(pid: u32) -> anyhow::Result<()> {
     let mut cmd = std::process::Command::new("taskkill");
     cmd.args(["/PID", &pid.to_string(), "/T", "/F"])
         .stdout(std::process::Stdio::null())
@@ -253,12 +349,101 @@ fn kill_tree(pid: u32) {
         use std::os::windows::process::CommandExt;
         cmd.creation_flags(0x0800_0000);
     }
-    let _ = cmd.status();
+    match cmd.status() {
+        Ok(status) if status.success() => Ok(()),
+        _ => anyhow::bail!("No se pudo detener el servidor. Vuelve a intentarlo."),
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn wait_until(mut ok: impl FnMut() -> bool, secs: u64) -> bool {
+        let end = std::time::Instant::now() + std::time::Duration::from_secs(secs);
+        while std::time::Instant::now() < end {
+            if ok() { return true; }
+            std::thread::sleep(std::time::Duration::from_millis(100));
+        }
+        ok()
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn servidor_propio_reserva_revision_descendientes_y_parada() {
+        let root = std::env::temp_dir().join(format!("duovra-lp-{}", crate::util::new_id()));
+        std::fs::create_dir_all(&root).unwrap();
+        let dir = root.to_string_lossy().into_owned();
+        let servers = Servers::default();
+        let noop: Arc<dyn Fn() + Send + Sync> = Arc::new(|| {});
+
+        // DUO-AUD-0045: más de 300 líneas; la revisión sigue avanzando con el búfer lleno.
+        servers.start("salida", &dir, "for /L %i in (1,1,400) do @echo linea %i", noop.clone()).unwrap();
+        assert!(wait_until(|| servers.view("salida").is_some_and(|v| !v.running && v.revision == 400), 20));
+        let view = servers.view("salida").unwrap();
+        assert_eq!(view.lines.len(), MAX_LINES);
+        assert_eq!(view.lines.last().map(String::as_str), Some("linea 400"));
+
+        // DUO-AUD-0091: las comillas del comando llegan literales a cmd, sin escapado `\"`.
+        servers.start("comillas", &dir, "echo \"a b\" & echo fin", noop.clone()).unwrap();
+        assert!(wait_until(|| servers.view("comillas").is_some_and(|v| !v.running && v.revision == 2), 20));
+        let view = servers.view("comillas").unwrap();
+        assert_eq!(view.lines.iter().map(String::as_str).collect::<Vec<_>>(), ["\"a b\" ", "fin"]);
+        assert_eq!(view.exit_code, Some(0));
+
+        // DUO-AUD-0028: una segunda solicitud mientras el primero sigue en marcha se rechaza.
+        servers.start("a", &dir, "ping -n 60 127.0.0.1 >nul", noop.clone()).unwrap();
+        assert!(servers.start("a", &dir, "ping -n 60 127.0.0.1 >nul", noop.clone()).is_err());
+        // DUO-AUD-0041: el espacio consta como ocupado para eliminarlo.
+        assert!(servers.running_in(&["otro", "a"]));
+        assert!(!servers.running_in(&["otro"]));
+        // DUO-AUD-0038: detener devuelve éxito solo si el grupo termina.
+        servers.stop("a").unwrap();
+        assert!(wait_until(|| servers.view("a").is_some_and(|v| !v.running), 20));
+        assert!(!servers.running_in(&["a"]));
+
+        // DUO-AUD-0051: el shell termina, pero un descendiente sigue vivo: sigue «en ejecución» y
+        // Detener termina también al descendiente.
+        servers.start("b", &dir, "start \"\" /b ping -n 60 127.0.0.1", noop.clone()).unwrap();
+        assert!(wait_until(|| servers.view("b").is_some_and(|v| v.exit_code.is_some()), 20), "el shell debe terminar");
+        std::thread::sleep(std::time::Duration::from_millis(1500));
+        assert!(servers.view("b").unwrap().running, "el descendiente mantiene el servidor en ejecución");
+        servers.stop("b").unwrap();
+        assert!(wait_until(|| servers.view("b").is_some_and(|v| !v.running), 20));
+
+        servers.shutdown();
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn un_fallo_al_terminar_el_grupo_se_devuelve_como_error_y_el_servidor_sigue_controlado() {
+        // DUO-AUD-0038: el sistema rechaza la terminación (handle sin JOB_OBJECT_TERMINATE). Detener
+        // debe devolver error, el servidor sigue «en ejecución» y un reintento con el job propio lo para.
+        let root = std::env::temp_dir().join(format!("duovra-lp-0038-{}", crate::util::new_id()));
+        std::fs::create_dir_all(&root).unwrap();
+        let dir = root.to_string_lossy().into_owned();
+        let servers = Servers::default();
+        let noop: Arc<dyn Fn() + Send + Sync> = Arc::new(|| {});
+        servers.start("f", &dir, "ping -n 60 127.0.0.1 >nul", noop.clone()).unwrap();
+        assert!(wait_until(|| servers.view("f").is_some_and(|v| v.running), 20));
+        let proc = servers.procs.lock().get("f").cloned().unwrap();
+        let original = {
+            let mut p = proc.lock();
+            let restricted = p.job.as_ref().unwrap().without_terminate_right().unwrap();
+            p.job.replace(restricted).unwrap()
+        };
+        let err = servers.stop("f").unwrap_err();
+        assert!(err.to_string().contains("No se pudo detener"), "{err:#}");
+        std::thread::sleep(std::time::Duration::from_millis(500));
+        assert!(servers.view("f").unwrap().running, "un fallo de parada no se presenta como detenido");
+        assert!(servers.running_in(&["f"]));
+        proc.lock().job = Some(original);
+        servers.stop("f").unwrap();
+        assert!(wait_until(|| servers.view("f").is_some_and(|v| !v.running), 20));
+        servers.shutdown();
+        let _ = std::fs::remove_dir_all(&root);
+    }
 
     #[test]
     fn detects_local_urls_in_dev_server_output() {

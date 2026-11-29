@@ -1,3 +1,4 @@
+import './native-qa-blocked.mjs';
 // Ejecuta NSIS y WebView2 con un identificador, perfiles y proveedor locales de QA.
 import assert from 'node:assert/strict';
 import { execFileSync, spawn } from 'node:child_process';
@@ -215,7 +216,7 @@ try {
   assert.equal((await session.invoke('run_insights', { messageId: 'old-h' })).legacy, true);
   assert.deepEqual((await session.invoke('message_queue', { conversationId: 'old-c' })).entries, []);
   assert.deepEqual(legacyRows(source), before);
-  integrity(source, 1);
+  integrity(source, 2);
   const backupPath = migrated.path.replace(/\.sqlite3$/, '.pre-0.6.0.sqlite3.bak');
   const backup = new DatabaseSync(backupPath, { readOnly: true });
   integrity(backup, 0);
@@ -229,7 +230,7 @@ try {
   for (let i = 1; i <= 2; i++) {
     session = await open(migrated, 'Reinicio del perfil migrado ' + i);
     const current = new DatabaseSync(migrated.path, { readOnly: true });
-    integrity(current, 1);
+    integrity(current, 2);
     assert.deepEqual(legacyRows(current), before);
     assert.equal(current.prepare('SELECT COUNT(*) AS n FROM run_insights').get().n, 2);
     assert.equal(statSync(backupPath).mtimeMs, backupTime);

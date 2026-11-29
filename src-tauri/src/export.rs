@@ -8,7 +8,7 @@
 //! cronología interna de herramientas (salidas de comandos): solo el texto de cada mensaje con su
 //! atribución (usuario, agente, modelo y razonamiento), su estado, sus adjuntos y la memoria compartida.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use anyhow::{anyhow, bail, Context, Result};
@@ -164,7 +164,7 @@ fn markdown_with(conversation: &Conversation, messages: &[Message], exported_at:
                 let name = file["name"].as_str().unwrap_or("archivo");
                 let path = file["path"].as_str().unwrap_or_default();
                 match copied.and_then(|c| c.get(path)) {
-                    Some(rel) => out.push_str(&format!("- [{}](<{}>)\n", name.replace(['[', ']'], ""), rel.replace('>', "%3E"))),
+                    Some(rel) => out.push_str(&format!("- [{}](<{}>)\n", name.replace(['[', ']'], ""), relative_url(rel))),
                     None => out.push_str(&format!("- {name} ({})\n", md_code(path))),
                 }
             }
@@ -179,18 +179,24 @@ pub fn write_atomic(path: &Path, content: &str) -> Result<()> {
     use std::io::Write;
     let name = path.file_name().and_then(|n| n.to_str()).context("Nombre de archivo no válido")?;
     let temporary = path.with_file_name(format!(".{name}.{}.tmp", new_id()));
+    let mut file = std::fs::OpenOptions::new().write(true).create_new(true).open(&temporary)
+        .context("No se pudo reservar el archivo temporal de la exportación.")?;
     let result = (|| -> Result<()> {
-        let mut file = std::fs::File::create(&temporary)?;
         file.write_all(content.as_bytes())?;
         file.sync_all()?;
-        drop(file);
-        std::fs::rename(&temporary, path)?;
         Ok(())
     })();
-    if result.is_err() {
-        let _ = std::fs::remove_file(&temporary);
+    drop(file);
+    let result = result.and_then(|()| Ok(std::fs::rename(&temporary, path)?));
+    if let Err(error) = result {
+        if let Err(cleanup) = std::fs::remove_file(&temporary) {
+            if cleanup.kind() != std::io::ErrorKind::NotFound {
+                return Err(error.context(format!("No se pudo retirar el temporal {}: {cleanup}", temporary.display())));
+            }
+        }
+        return Err(error.context("No se pudo escribir el archivo exportado. Revisa la carpeta elegida y el espacio libre."));
     }
-    result.context("No se pudo escribir el archivo exportado. Revisa la carpeta elegida y el espacio libre.")
+    Ok(())
 }
 
 /// Exporta una conversación persistida a `path` en Markdown. Lo usan el comando y las pruebas.
@@ -201,6 +207,19 @@ pub fn export_to(db: &Db, conversation_id: &str, path: &Path) -> Result<()> {
 
 fn esc(text: &str) -> String {
     text.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('"', "&quot;").replace('\'', "&#39;")
+}
+
+/// Codifica segmentos UTF-8; la ruta física conserva literalmente %, espacios y #.
+fn relative_url(path: &str) -> String {
+    let mut encoded = String::with_capacity(path.len());
+    for byte in path.bytes() {
+        if byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.' | b'~' | b'/') {
+            encoded.push(char::from(byte));
+        } else {
+            encoded.push_str(&format!("%{byte:02X}"));
+        }
+    }
+    encoded
 }
 
 fn agent_name(agent: Option<&str>) -> &'static str {
@@ -283,7 +302,7 @@ pub fn html_document(conversation: &Conversation, messages: &[Message], exported
             let name = esc(a["name"].as_str().unwrap_or("archivo"));
             let path = a["path"].as_str().unwrap_or_default();
             match copied.and_then(|c| c.get(path)) {
-                Some(rel) => format!("<li><a href=\"{}\">{name}</a></li>", esc(&rel.replace('#', "%23").replace('?', "%3F"))),
+                Some(rel) => format!("<li><a href=\"{}\">{name}</a></li>", esc(&relative_url(rel))),
                 None => format!("<li>{name} <code>{}</code></li>", esc(path)),
             }
         }).collect();
@@ -349,19 +368,69 @@ pub fn memory_markdown(conversation: &Conversation, memories: &[crate::db::memor
     out
 }
 
-/// Copia los adjuntos existentes a `<nombre> - adjuntos/` junto al archivo. Omite los que ya no
-/// existen o superan 50 MB, y las referencias a archivos del proyecto (son rutas, no adjuntos).
-fn copy_attachments(messages: &[Message], target: &Path) -> Result<Copied> {
+/// Carpeta y archivos reservados exclusivamente por esta exportación. Nunca reutilizamos una
+/// carpeta anterior, y si falla el documento solo retiramos los archivos que creamos nosotros.
+#[derive(Default)]
+struct AttachmentExport {
+    folder: Option<PathBuf>,
+    files: Vec<PathBuf>,
+    copied: Copied,
+}
+
+impl AttachmentExport {
+    fn reserve_folder(&mut self, target: &Path) -> Result<PathBuf> {
+        if let Some(folder) = &self.folder {
+            return Ok(folder.clone());
+        }
+        let stem = target.file_stem().and_then(|s| s.to_str()).unwrap_or("Conversación");
+        let base = format!("{stem} - adjuntos");
+        for n in 1..=10_000 {
+            let name = if n == 1 { base.clone() } else { format!("{base} ({n})") };
+            let folder = target.with_file_name(name);
+            match std::fs::create_dir(&folder) {
+                Ok(()) => {
+                    self.folder = Some(folder.clone());
+                    return Ok(folder);
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+                Err(e) => return Err(e).context("No se pudo reservar la carpeta de adjuntos."),
+            }
+        }
+        bail!("No se pudo reservar un nombre libre para la carpeta de adjuntos.")
+    }
+
+    fn cleanup(&self) -> Result<()> {
+        let mut errors = Vec::new();
+        for path in self.files.iter().rev() {
+            if let Err(e) = std::fs::remove_file(path) {
+                if e.kind() != std::io::ErrorKind::NotFound {
+                    errors.push(format!("{}: {e}", path.display()));
+                }
+            }
+        }
+        if let Some(folder) = &self.folder {
+            if let Err(e) = std::fs::remove_dir(folder) {
+                if e.kind() != std::io::ErrorKind::NotFound {
+                    errors.push(format!("{}: {e}", folder.display()));
+                }
+            }
+        }
+        if !errors.is_empty() {
+            bail!("No se pudieron retirar todos los adjuntos de la exportación fallida: {}", errors.join("; "));
+        }
+        Ok(())
+    }
+}
+
+/// Copia los adjuntos a una carpeta hermana nueva. Omite los que ya no existen o superan 50 MB,
+/// y las referencias a archivos del proyecto (son rutas, no adjuntos).
+fn copy_attachments(messages: &[Message], target: &Path, package: &mut AttachmentExport) -> Result<()> {
     const MAX: u64 = 50 * 1024 * 1024;
-    let stem = target.file_stem().and_then(|s| s.to_str()).unwrap_or("Conversación");
-    let folder_name = format!("{stem} - adjuntos");
-    let folder = target.with_file_name(&folder_name);
-    let mut copied = Copied::new();
     let mut used = std::collections::HashSet::new();
     for m in visible(messages) {
         for a in m.attachments.as_array().into_iter().flatten() {
             let Some(path) = a["path"].as_str() else { continue };
-            if a["projectReference"] == true || copied.contains_key(path) { continue; }
+            if a["projectReference"] == true || package.copied.contains_key(path) { continue; }
             let source = Path::new(path);
             if !std::fs::metadata(source).is_ok_and(|md| md.is_file() && md.len() <= MAX) { continue; }
             let name = file_stem(source.file_stem().and_then(|s| s.to_str()).unwrap_or("archivo"));
@@ -372,12 +441,19 @@ fn copy_attachments(messages: &[Message], target: &Path) -> Result<Copied> {
                 leaf = format!("{name} ({n}){ext}");
                 n += 1;
             }
-            std::fs::create_dir_all(&folder)?;
-            std::fs::copy(source, folder.join(&leaf)).with_context(|| format!("No se pudo copiar el adjunto {leaf}"))?;
-            copied.insert(path.to_owned(), format!("{folder_name}/{leaf}"));
+            let folder = package.reserve_folder(target)?;
+            let folder_name = folder.file_name().and_then(|s| s.to_str()).context("Nombre de carpeta de adjuntos no válido.")?;
+            let destination = folder.join(&leaf);
+            let mut input = std::fs::File::open(source).with_context(|| format!("No se pudo leer el adjunto {leaf}"))?;
+            let mut output = std::fs::OpenOptions::new().write(true).create_new(true).open(&destination)
+                .with_context(|| format!("No se pudo reservar el adjunto {leaf}"))?;
+            package.files.push(destination);
+            std::io::copy(&mut input, &mut output).with_context(|| format!("No se pudo copiar el adjunto {leaf}"))?;
+            output.sync_all().with_context(|| format!("No se pudo guardar el adjunto {leaf}"))?;
+            package.copied.insert(path.to_owned(), format!("{folder_name}/{leaf}"));
         }
     }
-    Ok(copied)
+    Ok(())
 }
 
 /// Exporta una conversación persistida a `path` en el formato pedido.
@@ -385,19 +461,37 @@ pub fn export_with(db: &Db, conversation_id: &str, path: &Path, options: &Export
     let conversation = db.get_conversation(conversation_id).map_err(|_| anyhow!("La conversación ya no existe."))?;
     let messages = db.list_messages(conversation_id)?;
     let format = options.format.as_deref().unwrap_or("markdown");
-    let copied = if options.include_attachments && format != "memory" { Some(copy_attachments(&messages, path)?) } else { None };
-    let now = now_ms();
-    let content = match format {
-        "markdown" => markdown_with(&conversation, &messages, now, copied.as_ref()),
-        "json" => {
-            let memories = db.list_memories(conversation_id, true)?;
-            serde_json::to_string_pretty(&json_document(&conversation, &messages, &memories, now, copied.as_ref()))? + "\n"
+    if !FORMATS.iter().any(|(f, ..)| *f == format) {
+        bail!("Formato de exportación no admitido.");
+    }
+    let mut package = AttachmentExport::default();
+    let result = (|| -> Result<()> {
+        let copied = if options.include_attachments && format != "memory" {
+            copy_attachments(&messages, path, &mut package)?;
+            Some(&package.copied)
+        } else {
+            None
+        };
+        let now = now_ms();
+        let content = match format {
+            "markdown" => markdown_with(&conversation, &messages, now, copied),
+            "json" => {
+                let memories = db.list_memories(conversation_id, true)?;
+                serde_json::to_string_pretty(&json_document(&conversation, &messages, &memories, now, copied))? + "\n"
+            }
+            "html" => html_document(&conversation, &messages, now, copied),
+            "memory" => memory_markdown(&conversation, &db.list_memories(conversation_id, true)?, now),
+            _ => bail!("Formato de exportación no admitido."),
+        };
+        write_atomic(path, &content)
+    })();
+    if let Err(error) = result {
+        if let Err(cleanup) = package.cleanup() {
+            return Err(error.context(cleanup.to_string()));
         }
-        "html" => html_document(&conversation, &messages, now, copied.as_ref()),
-        "memory" => memory_markdown(&conversation, &db.list_memories(conversation_id, true)?, now),
-        _ => bail!("Formato de exportación no admitido."),
-    };
-    write_atomic(path, &content)
+        return Err(error);
+    }
+    Ok(())
 }
 
 pub(crate) fn ensure_extension(path: std::path::PathBuf, extension: &str) -> std::path::PathBuf {
@@ -623,8 +717,76 @@ mod tests {
         export_with(&db, "c", &out, &ExportOptions { format: Some("html".into()), include_attachments: true }).unwrap();
         let copied = out.with_file_name("Con adjuntos - adjuntos").join("datos.txt");
         assert_eq!(std::fs::read_to_string(copied).unwrap(), "contenido");
-        assert!(std::fs::read_to_string(&out).unwrap().contains("href=\"Con adjuntos - adjuntos/datos.txt\""));
+        assert!(std::fs::read_to_string(&out).unwrap().contains("href=\"Con%20adjuntos%20-%20adjuntos/datos.txt\""));
         assert!(export_with(&db, "c", &out, &ExportOptions { format: Some("pdf".into()), include_attachments: false }).is_err());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn enlaces_relativos_conservan_porcentajes_y_unicode() {
+        assert_eq!(relative_url("QA - adjuntos/a%20b #é(1)&.txt"), "QA%20-%20adjuntos/a%2520b%20%23%C3%A9%281%29%26.txt");
+        assert_eq!(relative_url("a b.txt"), "a%20b.txt");
+        assert_eq!(relative_url("a%23.txt"), "a%2523.txt");
+    }
+
+    #[test]
+    fn exportacion_con_adjuntos_no_sobrescribe_y_revierte_si_falla_documento() {
+        let dir = std::env::temp_dir().join(format!("duovra-export-rollback-{}", new_id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let source_a = dir.join("a");
+        let source_b = dir.join("b");
+        std::fs::create_dir(&source_a).unwrap();
+        std::fs::create_dir(&source_b).unwrap();
+        let a = source_a.join("datos.txt");
+        let b = source_b.join("datos.txt");
+        std::fs::write(&a, "nuevo A").unwrap();
+        std::fs::write(&b, "nuevo B").unwrap();
+        let db = Db::open_memory().unwrap();
+        db.create_project("p", "Demo", ".").unwrap();
+        db.create_conversation("c", "p", Some("Informe")).unwrap();
+        db.insert_message("u", "c", "user", None, None, None, "mira", "done", &json!(null),
+            &json!([{ "path": a.to_string_lossy(), "name": "datos.txt" },
+                    { "path": b.to_string_lossy(), "name": "datos.txt" }])).unwrap();
+
+        let previous = dir.join("Informe - adjuntos");
+        std::fs::create_dir(&previous).unwrap();
+        std::fs::write(previous.join("datos.txt"), "anterior").unwrap();
+        let target = dir.join("Informe.html");
+        let options = ExportOptions { format: Some("html".into()), include_attachments: true };
+        export_with(&db, "c", &target, &options).unwrap();
+        let next = dir.join("Informe - adjuntos (2)");
+        assert_eq!(std::fs::read_to_string(previous.join("datos.txt")).unwrap(), "anterior");
+        assert_eq!(std::fs::read_to_string(next.join("datos.txt")).unwrap(), "nuevo A");
+        assert_eq!(std::fs::read_to_string(next.join("datos (2).txt")).unwrap(), "nuevo B");
+        let document = std::fs::read_to_string(&target).unwrap();
+        // Enlaces codificados por segmento (DUO-AUD-0058).
+        assert!(document.contains(&relative_url("Informe - adjuntos (2)/datos.txt")));
+        assert!(document.contains(&relative_url("Informe - adjuntos (2)/datos (2).txt")));
+
+        // Un directorio como destino impide el renombrado final después de copiar los adjuntos.
+        // Las dos carpetas anteriores y el documento exportado siguen intactos.
+        let blocked = dir.join("Informe.md");
+        std::fs::create_dir(&blocked).unwrap();
+        std::fs::write(blocked.join("conservar.txt"), "conservar").unwrap();
+        let markdown = ExportOptions { format: Some("markdown".into()), include_attachments: true };
+        assert!(export_with(&db, "c", &blocked, &markdown).is_err());
+        assert!(!dir.join("Informe - adjuntos (3)").exists());
+        assert_eq!(std::fs::read_to_string(blocked.join("conservar.txt")).unwrap(), "conservar");
+        assert_eq!(std::fs::read_to_string(&target).unwrap(), document);
+        assert_eq!(std::fs::read_to_string(previous.join("datos.txt")).unwrap(), "anterior");
+        assert_eq!(std::fs::read_to_string(next.join("datos.txt")).unwrap(), "nuevo A");
+        assert!(!std::fs::read_dir(&dir).unwrap().any(|e| e.unwrap().path().extension().is_some_and(|x| x == "tmp")));
+
+        // Simula una colisión sobrevenida al copiar el segundo adjunto: no se sustituye el
+        // archivo ajeno ni se elimina al revertir; el primer adjunto propio sí se retira.
+        let mut package = AttachmentExport::default();
+        let folder = package.reserve_folder(&target).unwrap();
+        let collision = folder.join("datos (2).txt");
+        std::fs::write(&collision, "ajeno").unwrap();
+        assert!(copy_attachments(&db.list_messages("c").unwrap(), &target, &mut package).is_err());
+        assert!(package.cleanup().is_err(), "la carpeta contiene un archivo que no nos pertenece");
+        assert!(!folder.join("datos.txt").exists());
+        assert_eq!(std::fs::read_to_string(&collision).unwrap(), "ajeno");
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

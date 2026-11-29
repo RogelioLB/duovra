@@ -16,14 +16,16 @@ import { AGENT_NAME } from '../lib/format';
 /** Única superficie contextual: el gestor de memoria de una conversación (opcionalmente editando). */
 export type ContextDialog = { kind: 'memory'; conversationId: string; edit?: MemoryDraft };
 
-type CompactionEvent = { type: 'compaction'; conversationId: string; agent: AgentId; state: Compaction['state']; error?: string | null; detail?: Compaction };
+type CompactionEvent = { type: 'compaction'; conversationId: string; agent: AgentId; generation?: string; state: Compaction['state']; error?: string | null; detail?: Compaction };
 
 interface ContextState {
   status: Record<string, ContextStatus | undefined>;
   /** Versión de los datos de cada conversación: sube al terminar un turno o cambiar la memoria. */
   version: Record<string, number>;
-  compaction: Record<string, { agent: AgentId; state: Compaction['state']; error?: string | null } | undefined>;
+  compaction: Record<string, { agent: AgentId; generation?: string; state: Compaction['state']; error?: string | null } | undefined>;
   memories: Record<string, Memory[] | undefined>;
+  memoriesComplete: Record<string, boolean | undefined>;
+  memoryLoadState: Record<string, 'loading' | 'ready' | 'error' | undefined>;
   dialog: ContextDialog | null;
   refreshStatus(conversationId: string, agent: AgentId, includeBlock?: boolean): Promise<ContextStatus | null>;
   loadMemories(conversationId: string): Promise<Memory[]>;
@@ -44,12 +46,15 @@ interface ContextState {
 const key = (conversationId: string, agent: AgentId) => `${conversationId}:${agent}`;
 const bump = (version: Record<string, number>, id: string) => ({ ...version, [id]: (version[id] ?? 0) + 1 });
 const statusReads = new Map<string, symbol>();
+const memoryReads = new Map<string, Promise<Memory[]>>();
 
 export const useContextStore = create<ContextState>((set, get) => ({
   status: {},
   version: {},
   compaction: {},
   memories: {},
+  memoriesComplete: {},
+  memoryLoadState: {},
   dialog: null,
 
   async refreshStatus(conversationId, agent, includeBlock = false) {
@@ -62,7 +67,7 @@ export const useContextStore = create<ContextState>((set, get) => ({
       set((s) => ({
         status: { ...s.status, [k]: status },
         compaction: status.activeCompaction
-          ? { ...s.compaction, [conversationId]: { agent: status.activeCompaction.agent, state: status.activeCompaction.state } }
+          ? { ...s.compaction, [conversationId]: { agent: status.activeCompaction.agent, state: status.activeCompaction.state, generation: status.activeCompaction.generation } }
           : s.compaction,
       }));
       return status;
@@ -74,9 +79,32 @@ export const useContextStore = create<ContextState>((set, get) => ({
   },
 
   async loadMemories(conversationId) {
-    const list = await api.memoryList(conversationId, true);
-    set((s) => ({ memories: { ...s.memories, [conversationId]: list } }));
-    return list;
+    const existing = memoryReads.get(conversationId);
+    if (existing) return existing;
+    const request: Promise<Memory[]> = Promise.resolve().then(async () => {
+    if (memoryReads.get(conversationId) !== request) return get().memories[conversationId] ?? [];
+    try {
+      let list: Memory[];
+      try {
+        list = await api.memoryList(conversationId, true);
+      } catch (error) {
+        if (memoryReads.get(conversationId) !== request) return get().memories[conversationId] ?? [];
+        list = await api.memoryList(conversationId, true);
+      }
+      if (memoryReads.get(conversationId) !== request) return get().memories[conversationId] ?? [];
+      set((s) => ({ memories: { ...s.memories, [conversationId]: list }, memoriesComplete: { ...s.memoriesComplete, [conversationId]: true }, memoryLoadState: { ...s.memoryLoadState, [conversationId]: 'ready' } }));
+      return list;
+    } catch (error) {
+      if (memoryReads.get(conversationId) !== request) return get().memories[conversationId] ?? [];
+      set((s) => ({ memoryLoadState: { ...s.memoryLoadState, [conversationId]: 'error' } }));
+      throw error;
+    } finally {
+      if (memoryReads.get(conversationId) === request) memoryReads.delete(conversationId);
+    }
+    });
+    memoryReads.set(conversationId, request);
+    set((s) => ({ memoryLoadState: { ...s.memoryLoadState, [conversationId]: 'loading' } }));
+    return request;
   },
 
   async saveMemory(conversationId, draft) {
@@ -85,10 +113,12 @@ export const useContextStore = create<ContextState>((set, get) => ({
         id: draft.id, conversationId, content: draft.content, category: draft.category, priority: draft.priority,
         origin: draft.id ? undefined : draft.origin ?? 'manual', sourceMessages: draft.id ? undefined : draft.sourceMessages ?? [],
       });
+      memoryReads.delete(conversationId);
       set((s) => ({
         memories: { ...s.memories, [conversationId]: upsert(s.memories[conversationId] ?? [], saved) },
         version: bump(s.version, conversationId),
       }));
+      await get().loadMemories(conversationId).catch(() => undefined);
       return saved;
     } catch (e) {
       useStore.getState().toast(errorText(e), 'error');
@@ -99,10 +129,12 @@ export const useContextStore = create<ContextState>((set, get) => ({
   async setGoal(conversationId, content) {
     try {
       const saved = await api.goalSet(conversationId, content);
+      memoryReads.delete(conversationId);
       set((s) => ({
         memories: { ...s.memories, [conversationId]: upsert(s.memories[conversationId] ?? [], saved) },
         version: bump(s.version, conversationId),
       }));
+      await get().loadMemories(conversationId).catch(() => undefined);
       return saved;
     } catch (e) {
       useStore.getState().toast(errorText(e), 'error');
@@ -113,10 +145,12 @@ export const useContextStore = create<ContextState>((set, get) => ({
   async archiveMemory(memory, archived) {
     try {
       const saved = await api.memoryArchive(memory.id, archived);
+      memoryReads.delete(memory.conversationId);
       set((s) => ({
         memories: { ...s.memories, [memory.conversationId]: upsert(s.memories[memory.conversationId] ?? [], saved) },
         version: bump(s.version, memory.conversationId),
       }));
+      await get().loadMemories(memory.conversationId).catch(() => undefined);
     } catch (e) {
       useStore.getState().toast(errorText(e), 'error');
     }
@@ -125,10 +159,12 @@ export const useContextStore = create<ContextState>((set, get) => ({
   async deleteMemory(memory) {
     try {
       await api.memoryDelete(memory.id);
+      memoryReads.delete(memory.conversationId);
       set((s) => ({
         memories: { ...s.memories, [memory.conversationId]: (s.memories[memory.conversationId] ?? []).filter((m) => m.id !== memory.id) },
         version: bump(s.version, memory.conversationId),
       }));
+      await get().loadMemories(memory.conversationId).catch(() => undefined);
     } catch (e) {
       useStore.getState().toast(errorText(e), 'error');
     }
@@ -136,9 +172,15 @@ export const useContextStore = create<ContextState>((set, get) => ({
 
   async importMemories(conversationId, sourceMessageId, items, archive) {
     try {
-      await api.memoryImport(conversationId, sourceMessageId, items, archive);
-      await get().loadMemories(conversationId);
-      set((s) => ({ version: bump(s.version, conversationId) }));
+      const imported = await api.memoryImport(conversationId, sourceMessageId, items, archive);
+      memoryReads.delete(conversationId);
+      const archived = new Set(archive);
+      set((s) => ({
+        memories: { ...s.memories, [conversationId]: imported.reduce((list, memory) => upsert(list, memory), (s.memories[conversationId] ?? []).map((memory) => archived.has(memory.id) ? { ...memory, archived: true } : memory)) },
+        memoriesComplete: { ...s.memoriesComplete, [conversationId]: false },
+        version: bump(s.version, conversationId),
+      }));
+      await get().loadMemories(conversationId).catch(() => undefined);
       return true;
     } catch (e) {
       useStore.getState().toast(errorText(e), 'error');
@@ -157,12 +199,10 @@ export const useContextStore = create<ContextState>((set, get) => ({
   },
 
   async compact(conversationId, agent) {
-    set((s) => ({ compaction: { ...s.compaction, [conversationId]: { agent, state: 'requested' } } }));
     try {
       await api.compactNative(conversationId, agent);
     } catch (e) {
       // El backend ya emitió el fallo; se informa por si el evento no llegó a esta vista.
-      set((s) => ({ compaction: { ...s.compaction, [conversationId]: { agent, state: 'failed', error: errorText(e) } } }));
       useStore.getState().toast(errorText(e), 'error');
     }
   },
@@ -177,9 +217,15 @@ export const useContextStore = create<ContextState>((set, get) => ({
 
   onRunEvent(ev) {
     if (ev.type === 'compaction') {
+      const current = get().compaction[ev.conversationId];
+      if (ev.state !== 'requested' && current?.generation && ev.generation !== current.generation) return;
+      if (current?.generation === ev.generation && current?.state === ev.state && ev.generation) return;
+      // Una lectura iniciada antes de este evento no puede restaurar su estado antiguo.
+      statusReads.delete(key(ev.conversationId, 'codex'));
+      statusReads.delete(key(ev.conversationId, 'claude'));
       const terminal = ev.state === 'completed' || ev.state === 'failed' || ev.state === 'unknown';
       set((s) => ({
-        compaction: { ...s.compaction, [ev.conversationId]: { agent: ev.agent, state: ev.state, error: ev.error } },
+        compaction: { ...s.compaction, [ev.conversationId]: { agent: ev.agent, generation: ev.generation, state: ev.state, error: ev.error } },
         version: terminal ? bump(s.version, ev.conversationId) : s.version,
       }));
       if (terminal) {

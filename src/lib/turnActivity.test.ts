@@ -97,4 +97,12 @@ describe('actividad del turno', () => {
     const later = layoutTurn(items.slice(0, 2), true).segments[0];
     expect([live.kind, later.kind, live.key === later.key]).toEqual(['answer', 'note', true]);
   });
+  it('cuenta archivos consultados distintos, no combinaciones de rutas (DUO-AUD-0078)', () => {
+    const read = (id: string, ...paths: string[]) => item(id, 'command', { command: 'cat', actions: paths.map((path) => ({ type: 'read', path })), exitCode: 0 });
+    expect(summarizeActivity([read('m1', 'a', 'b')]).readFiles).toBe(2);
+    expect(summarizeActivity([read('m1', 'a', 'b'), read('m2', 'b', 'a')]).readFiles).toBe(2);
+    expect(summarizeActivity([read('m1', 'a', 'b'), read('s1', 'a'), item('t1', 'tool', { tool: 'Read', input: { file_path: 'b' } })]).readFiles).toBe(2);
+    // Sin ruta informada, cada operación de lectura cuenta como un archivo.
+    expect(summarizeActivity([item('n1', 'tool', { tool: 'Read', input: {} }), read('m1', 'a')]).readFiles).toBe(2);
+  });
 });

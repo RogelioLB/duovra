@@ -1,3 +1,4 @@
+import './native-qa-blocked.mjs';
 // Revisión independiente (Claude) de la integración visual de fondos en WebView2 real.
 // Usa los adaptadores de protocolo locales (execution-queue-agent.mjs): no invoca proveedores.
 // Cada ejecución usa un SQLite y un perfil de WebView2 desechables bajo la identidad QA indicada.

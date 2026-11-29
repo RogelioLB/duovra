@@ -1,3 +1,4 @@
+import './native-qa-blocked.mjs';
 // QA 1.0.11 · fase 1: registro de capacidades y selector de modelos sobre la app en desarrollo.
 // Requisitos: `node scripts/tauri.mjs dev --config scripts/qa/agent-experience-tauri.json` con
 // WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS=--remote-debugging-port=9333 (perfil QA aislado).

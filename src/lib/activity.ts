@@ -80,6 +80,7 @@ function itemActivity(it: TimelineItem): Activity {
  */
 export function deriveActivity(run: RunView | undefined, last: Pick<ActivityFinish, 'status' | 'endedAt'> | undefined, now: number): Activity {
   if (run) {
+    if (run.persistencePending) return 'error';
     if (run.approvals.length > 0) return 'waiting';
     const cur = currentItem(run.items);
     if (cur) return itemActivity(cur);
@@ -113,9 +114,10 @@ function toolDetail(it: TimelineItem): string | null {
  * cabecera del turno y del compositor (la placa de la mascota añade el detalle). Solo distingue lo
  * que los eventos permiten distinguir con seguridad; el resto es «Trabajando».
  */
-export type TurnPhase = 'preparing' | 'stopping' | 'waiting' | 'thinking' | 'writing' | 'working';
+export type TurnPhase = 'preparing' | 'stopping' | 'waiting' | 'thinking' | 'writing' | 'working' | 'saving';
 
 export const TURN_LABEL: Record<TurnPhase, string> = {
+  get saving() { return tr('Guardando resultado…'); },
   get preparing() { return tr('Preparando ejecución'); },
   get stopping() { return tr('Deteniendo'); },
   get waiting() { return ACTIVITY_LABEL.waiting; },
@@ -125,6 +127,7 @@ export const TURN_LABEL: Record<TurnPhase, string> = {
 };
 
 export function turnPhase(run: RunView): TurnPhase {
+  if (run.persistencePending) return 'saving';
   if (run.stopping) return 'stopping';
   if (run.ready === false && !run.approvals.length && !run.items.length) return 'preparing';
   const a = deriveActivity(run, undefined, 0);
@@ -133,6 +136,7 @@ export function turnPhase(run: RunView): TurnPhase {
 
 /** Texto del indicador de trabajo: etiqueta y detalle en monoespaciada (comando, archivo…). */
 export function activityLabel(run: RunView | undefined, a: Activity): { label: string; detail: string | null } {
+  if (run?.persistencePending) return { label: tr('Guardando resultado…'), detail: null };
   if (run?.stopping) return { label: tr('Deteniendo…'), detail: null };
   if (run?.ready === false && !run.approvals.length && !run.items.length) return { label: TURN_LABEL.preparing, detail: null };
   // Una acción falló pero el turno sigue: no es un error del turno (el agente puede continuar).

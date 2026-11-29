@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import './native-qa-blocked.mjs';
 // Recorre el compositor real con los turnos simulados de src/dev/mockTauri.ts.
 // node scripts/qa/mascot-states.mjs <carpeta> [claude|codex] [texto]
 // QA_URL apunta a Vite. QA_CDP permite ejecutar la misma prueba en un WebView2 de QA.

@@ -37,6 +37,38 @@ impl std::fmt::Display for RpcError {
 }
 impl std::error::Error for RpcError {}
 
+/// La petición no llegó a escribirse en el App Server (DUO-AUD-0013): no puede haberse aceptado.
+#[derive(Debug)]
+pub struct NotSent(String);
+
+impl std::fmt::Display for NotSent {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+impl std::error::Error for NotSent {}
+
+/// Resultado de una petición fallida según lo que se sabe de su entrega (DUO-AUD-0013).
+#[derive(Debug, PartialEq, Eq)]
+pub enum RequestOutcome {
+    /// Codex respondió con un error explícito: no aceptó la operación.
+    Rejected,
+    /// No se llegó a escribir la petición.
+    NotSent,
+    /// Se escribió, pero no hay confirmación (timeout, canal cerrado o escritura interrumpida).
+    Uncertain,
+}
+
+pub fn request_outcome(error: &anyhow::Error) -> RequestOutcome {
+    if error.downcast_ref::<RpcError>().is_some() {
+        RequestOutcome::Rejected
+    } else if error.downcast_ref::<NotSent>().is_some() {
+        RequestOutcome::NotSent
+    } else {
+        RequestOutcome::Uncertain
+    }
+}
+
 type PendingRpc = oneshot::Sender<Result<Value, RpcError>>;
 
 pub struct CodexServer {
@@ -72,6 +104,7 @@ impl CodexServer {
             cmd.env("CODEX_HOME", dir);
         }
         let mut child = cmd.spawn().with_context(|| format!("No se pudo iniciar {} app-server", exe.display()))?;
+        studio.analytics_agent(&child);
         let stdin = child.stdin.take().ok_or_else(|| anyhow!("Sin stdin"))?;
         let stdout = child.stdout.take().ok_or_else(|| anyhow!("Sin stdout"))?;
         let stderr = child.stderr.take().ok_or_else(|| anyhow!("Sin stderr"))?;
@@ -188,7 +221,7 @@ impl CodexServer {
         self.pending.lock().clear();
         let compactions: Vec<(String, Compaction)> = self.compacting.lock().drain().collect();
         for (thread, c) in compactions {
-            studio.compaction_finished(&c.conversation_id, "codex", &thread, "failed",
+            studio.compaction_finished(&c.conversation_id, "codex", &thread, &c.generation, "failed",
                 Some("Codex App Server se cerró durante la compactación.".into()), json!({}));
         }
         let runs: Vec<String> = self.thread_runs.lock().drain().map(|(_, r)| r).collect();
@@ -214,7 +247,7 @@ impl CodexServer {
 
     pub async fn request_timeout(&self, method: &str, params: Value, timeout: Duration) -> Result<Value> {
         if !self.is_alive() {
-            return Err(anyhow!("Codex App Server no está en ejecución"));
+            return Err(NotSent("Codex App Server no está en ejecución".to_owned()).into());
         }
         let id = self.next_id.fetch_add(1, Ordering::SeqCst);
         let (tx, rx) = oneshot::channel();
@@ -257,11 +290,6 @@ impl CodexServer {
 }
 
 impl Studio {
-    /// Devuelve el App Server activo para la cuenta seleccionada, iniciándolo si hace falta.
-    pub async fn codex_server(self: &Arc<Self>) -> Result<Arc<CodexServer>> {
-        self.codex_server_for(self.config_dir("codex")).await
-    }
-
     pub async fn codex_server_for(self: &Arc<Self>, config_dir: Option<String>) -> Result<Arc<CodexServer>> {
         let executable = self.executable("codex")?;
         let key = (executable.clone(), config_dir.clone());
@@ -275,7 +303,7 @@ impl Studio {
     }
 
     pub async fn restart_codex(&self) {
-        self.codex.lock().await.retain(|_, server| !server.thread_runs.lock().is_empty());
+        self.codex.lock().await.retain(|_, server| !server.thread_runs.lock().is_empty() || !server.compacting.lock().is_empty());
     }
 }
 
@@ -323,10 +351,11 @@ pub async fn execute(studio: Arc<Studio>, job: RunJob) -> Result<()> {
                 }
             },
             Err(e) => {
-                let _ = studio.db.resolve_native_origin(&run.conversation_id, "codex", "rebuilt", None, Some(&format!("{e:#}")));
+                let safe_error = crate::agents::redact_secrets(&format!("{e:#}"));
+                let _ = studio.db.resolve_native_origin(&run.conversation_id, "codex", "rebuilt", None, Some(&safe_error));
                 studio.item(&run, json!({
                     "id": "resume-notice", "kind": "notice", "status": "completed",
-                    "text": format!("No se pudo bifurcar el hilo original de Codex ({e}). Duovra continúa en un hilo nuevo con el contexto compartido: no es una copia exacta."),
+                    "text": format!("No se pudo bifurcar el hilo original de Codex ({safe_error}). Duovra continúa en un hilo nuevo con el contexto compartido: no es una copia exacta."),
                 }));
             }
         }
@@ -351,11 +380,12 @@ pub async fn execute(studio: Arc<Studio>, job: RunJob) -> Result<()> {
                     use_resume = true;
                 }
                 Err(e) => {
+                    let safe_error = crate::agents::redact_secrets(&format!("{e:#}"));
                     studio.item(
                         &run,
                         json!({
                             "id": "resume-notice", "kind": "notice", "status": "completed",
-                            "text": format!("No se pudo reanudar el hilo anterior de Codex ({e}). Duovra reconstruye un hilo nuevo con las instrucciones, la memoria y el historial compartidos: no es el hilo original y no se repite ningún mensaje."),
+                            "text": format!("No se pudo reanudar el hilo anterior de Codex ({safe_error}). Duovra reconstruye un hilo nuevo con las instrucciones, la memoria y el historial compartidos: no es el hilo original y no se repite ningún mensaje."),
                         }),
                     );
                 }
@@ -376,6 +406,9 @@ pub async fn execute(studio: Arc<Studio>, job: RunJob) -> Result<()> {
         thread_id = Some(id);
     }
     let thread_id = thread_id.unwrap();
+    if server.compacting.lock().contains_key(&thread_id) {
+        return Err(anyhow!("Codex no ha confirmado el final de la compactación de este hilo."));
+    }
     let plan = if use_resume && job.resume_plan.is_some() { job.resume_plan.as_ref().unwrap() } else { &job.fresh_plan };
     studio.context_chosen(&run, use_resume && job.resume_plan.is_some());
     if !use_resume && (job.session_id.is_some() || job.fork.is_some()) {
@@ -424,16 +457,7 @@ pub async fn execute(studio: Arc<Studio>, job: RunJob) -> Result<()> {
     }
     // Si los ajustes cambiaron desde que se cargó el hilo, se aplican a este turno y siguientes.
     let wanted = (approval_policy.clone(), sandbox.clone());
-    let policy_changed = {
-        let mut applied = server.applied.lock();
-        let changed = applied.get(&thread_id) != Some(&wanted);
-        if changed { applied.remove(&thread_id); }
-        changed
-    };
-    if policy_changed {
-        params["approvalPolicy"] = json!(approval_policy);
-        params["sandboxPolicy"] = sandbox_policy(&sandbox);
-    }
+    let policy_update = prepare_turn_policy(&mut server.applied.lock(), &thread_id, wanted, run.review.is_some(), &mut params)?;
     server.thread_runs.lock().insert(thread_id.clone(), run.id.clone());
     studio.context_sent(&run);
     // Revisión nativa (fase 5): `review/start` inline en el mismo hilo. El App Server no admite
@@ -445,18 +469,42 @@ pub async fn execute(studio: Arc<Studio>, job: RunJob) -> Result<()> {
     let resp = match server.request(method, params).await {
         Ok(r) => r,
         Err(e) => {
+            // DUO-AUD-0013: un error de transporte no prueba un rechazo. Si `turn/started` ya llegó,
+            // el turno está aceptado y sus eventos siguen su curso; solo se perdió la respuesta.
+            let accepted = matches!(&*run.control.lock(), Control::Codex { turn_id: Some(_), .. });
+            if accepted {
+                if method == "turn/start" {
+                    let owners = server.thread_runs.lock();
+                    if let Some(policy) = policy_update.filter(|_| owners.get(&thread_id) == Some(&run.id)) {
+                        server.applied.lock().insert(thread_id.clone(), policy);
+                    }
+                }
+                return Ok(());
+            }
             server.thread_runs.lock().retain(|thread, owner| thread != &thread_id || owner != &run.id);
-            // Codex rechazó el turno: el contexto no llegó a la sesión y el cursor no avanza.
-            studio.context_rejected(&run);
-            return Err(e);
+            return Err(match request_outcome(&e) {
+                // Rechazo explícito o petición no escrita: el contexto no llegó y el cursor no avanza.
+                RequestOutcome::Rejected | RequestOutcome::NotSent => {
+                    studio.context_rejected(&run);
+                    e
+                }
+                // Resultado incierto: la entrega queda como enviada (se cierra como «uncertain») y
+                // no se reenvía nada automáticamente; la cola queda en revisión.
+                RequestOutcome::Uncertain => e.context(
+                    "Codex no confirmó si aceptó el turno: puede haberse iniciado. Revisa la conversación antes de reintentarlo.",
+                ),
+            });
         }
     };
     let Some(turn_id) = resp["turn"]["id"].as_str() else {
         server.thread_runs.lock().retain(|thread, owner| thread != &thread_id || owner != &run.id);
         return Err(anyhow!("Codex no confirmó el inicio del turno. Revisa la ejecución antes de reintentar."));
     };
-    if policy_changed && server.thread_runs.lock().get(&thread_id) == Some(&run.id) {
-        server.applied.lock().insert(thread_id.clone(), wanted);
+    if method == "turn/start" {
+        let owners = server.thread_runs.lock();
+        if let Some(policy) = policy_update.filter(|_| owners.get(&thread_id) == Some(&run.id)) {
+            server.applied.lock().insert(thread_id.clone(), policy);
+        }
     }
     studio.update_insights(&run, json!({ "contextSent": true }));
     record_turn(&studio, &server, &run, &thread_id, turn_id);
@@ -468,18 +516,27 @@ pub async fn execute(studio: Arc<Studio>, job: RunJob) -> Result<()> {
 
 // ---------- Compactación nativa (1.0.11) ----------
 
+/// Plazo para que Codex confirme el final de una compactación aceptada. Las pruebas de simulación
+/// usan un plazo corto para comprobar que el temporizador de una compactación no cierra otra (DUO-AUD-0014).
+#[cfg(not(test))]
+const COMPACTION_CONFIRM_TIMEOUT: Duration = Duration::from_secs(600);
+#[cfg(test)]
+const COMPACTION_CONFIRM_TIMEOUT: Duration = Duration::from_secs(2);
+
 /// Seguimiento de un `thread/compact/start`. Comprobado con Codex 0.169.0: la respuesta (`{}`) solo
 /// acepta la solicitud; la compactación real llega como un turno propio (`turn/started` →
 /// `item/started|completed` de tipo `contextCompaction` → `turn/completed`).
 struct Compaction {
+    generation: String,
     conversation_id: String,
     turn_id: Option<String>,
     item_done: bool,
+    uncertain: bool,
 }
 
 /// Solicita la compactación nativa de un hilo inactivo. Devuelve al aceptarse la solicitud: el
 /// resultado llega por eventos `compaction` cuando Codex completa (o no) su turno de compactación.
-pub async fn compact(studio: Arc<Studio>, conversation_id: &str, thread_id: &str, config_dir: Option<String>, cwd: &str) -> Result<()> {
+pub async fn compact(studio: Arc<Studio>, conversation_id: &str, thread_id: &str, config_dir: Option<String>, cwd: &str, generation: String) -> Result<()> {
     let server = studio.codex_server_for(config_dir).await?;
     if server.thread_runs.lock().contains_key(thread_id) {
         return Err(anyhow!("Codex está trabajando en este hilo: espera a que termine antes de compactar."));
@@ -493,19 +550,38 @@ pub async fn compact(studio: Arc<Studio>, conversation_id: &str, thread_id: &str
         server.loaded.lock().insert(thread_id.to_owned());
         server.applied.lock().insert(thread_id.to_owned(), (approval, sandbox));
     }
-    server.compacting.lock().insert(thread_id.to_owned(), Compaction { conversation_id: conversation_id.to_owned(), turn_id: None, item_done: false });
+    {
+        let mut map = server.compacting.lock();
+        if map.contains_key(thread_id) {
+            return Err(anyhow!("Codex no ha confirmado el final de la compactación de este hilo."));
+        }
+        map.insert(thread_id.to_owned(), Compaction { generation: generation.clone(), conversation_id: conversation_id.to_owned(), turn_id: None, item_done: false, uncertain: false });
+    }
     if let Err(e) = server.request("thread/compact/start", json!({ "threadId": thread_id })).await {
-        server.compacting.lock().remove(thread_id);
+        let mut map = server.compacting.lock();
+        if let Some(c) = map.get_mut(thread_id).filter(|c| c.generation == generation) {
+            if e.downcast_ref::<RpcError>().is_some() && c.turn_id.is_none() {
+                map.remove(thread_id);
+            } else {
+                c.uncertain = true;
+                studio.compaction_finished(conversation_id, "codex", thread_id, &generation, "unknown",
+                    Some("Codex no confirmó el inicio de la compactación.".into()), json!({}));
+                return Ok(());
+            }
+        }
         return Err(e);
     }
-    studio.compaction_progress(conversation_id, "codex", "accepted");
+    if server.compacting.lock().get(thread_id).is_some_and(|c| c.generation == generation && c.turn_id.is_none()) {
+        studio.compaction_progress(conversation_id, "codex", &generation, "accepted");
+    }
     // Sin confirmación del proveedor en un plazo razonable, no se da por terminada.
     let (studio2, server2, thread) = (studio.clone(), server.clone(), thread_id.to_owned());
     tauri::async_runtime::spawn(async move {
-        tokio::time::sleep(Duration::from_secs(600)).await;
-        let stale = server2.compacting.lock().remove(&thread);
-        if let Some(c) = stale {
-            studio2.compaction_finished(&c.conversation_id, "codex", &thread, "unknown",
+        tokio::time::sleep(COMPACTION_CONFIRM_TIMEOUT).await;
+        let mut map = server2.compacting.lock();
+        if let Some(c) = map.get_mut(&thread).filter(|c| c.generation == generation && !c.uncertain) {
+            c.uncertain = true;
+            studio2.compaction_finished(&c.conversation_id, "codex", &thread, &generation, "unknown",
                 Some("Codex no confirmó el final de la compactación.".into()), json!({}));
         }
     });
@@ -518,29 +594,30 @@ fn compaction_event(studio: &Arc<Studio>, server: &CodexServer, method: &str, pa
     let mut map = server.compacting.lock();
     let Some(c) = map.get_mut(thread) else { return false };
     let turn = params["turnId"].as_str().or_else(|| params["turn"]["id"].as_str());
-    if c.turn_id.is_some() && turn.is_some() && c.turn_id.as_deref() != turn {
+    let Some(turn_id) = turn else { return true };
+    if server.closed_turns.lock().contains(turn_id) {
+        return true;
+    }
+    if c.turn_id.as_deref().is_some_and(|active| active != turn_id)
+        || (c.turn_id.is_none() && method != "turn/started") {
         return true;
     }
     match method {
         "turn/started" => {
-            c.turn_id = turn.map(str::to_owned);
-            let cid = c.conversation_id.clone();
-            drop(map);
-            studio.compaction_progress(&cid, "codex", "started");
+            c.turn_id = Some(turn_id.to_owned());
+            studio.compaction_progress(&c.conversation_id, "codex", &c.generation, "started");
         }
         "item/started" if params["item"]["type"] == "contextCompaction" => {
-            let cid = c.conversation_id.clone();
-            drop(map);
-            studio.compaction_progress(&cid, "codex", "running");
+            studio.compaction_progress(&c.conversation_id, "codex", &c.generation, "running");
         }
         "item/completed" if params["item"]["type"] == "contextCompaction" => c.item_done = true,
         "turn/completed" => {
             let c = map.remove(thread).expect("compactación presente");
-            drop(map);
+            server.closed_turns.lock().insert(turn_id.to_owned());
             let ok = params["turn"]["status"] == "completed" && c.item_done;
             let error = params["turn"]["error"]["message"].as_str().map(|m| provider_diagnostic(m, "Codex no pudo compactar el hilo."))
                 .or_else(|| (!ok).then(|| "Codex terminó sin confirmar la compactación.".to_owned()));
-            studio.compaction_finished(&c.conversation_id, "codex", thread, if ok { "completed" } else { "failed" }, error, json!({}));
+            studio.compaction_finished(&c.conversation_id, "codex", thread, &c.generation, if ok { "completed" } else { "failed" }, error, json!({}));
         }
         _ => {}
     }
@@ -567,6 +644,25 @@ fn record_turn(studio: &Studio, server: &CodexServer, run: &Run, thread_id: &str
             studio.run_ready(run, server.supports_steer());
         }
     }
+}
+
+/// Una actualización solo existe si los campos viajan en turn/start. Una revisión no puede
+/// transmitirlos; en un hilo con política distinta o desconocida se rechaza antes del RPC.
+fn prepare_turn_policy(
+    applied: &mut HashMap<String, (String, String)>, thread_id: &str, wanted: (String, String),
+    review: bool, params: &mut Value,
+) -> Result<Option<(String, String)>> {
+    if applied.get(thread_id) == Some(&wanted) {
+        return Ok(None);
+    }
+    if review {
+        return Err(anyhow!("La revisión de Codex no admite cambiar permisos. Envía primero un turno normal con los permisos elegidos."));
+    }
+    // Si la petición falla o no confirma el turno, la caché queda desconocida y se reenvía.
+    applied.remove(thread_id);
+    params["approvalPolicy"] = json!(&wanted.0);
+    params["sandboxPolicy"] = sandbox_policy(&wanted.1);
+    Ok(Some(wanted))
 }
 
 fn sandbox_policy(mode: &str) -> Value {
@@ -1031,13 +1127,36 @@ pub fn approval_response(method: &str, params: &Value, decision: &str) -> Value 
 
 // ---------- Consultas para ajustes ----------
 
+/// Máximo de páginas de `model/list` (DUO-AUD-0024): un catálogo real cabe en muy pocas.
+const MAX_MODEL_PAGES: usize = 32;
+
+/// Siguiente cursor de `model/list`, o error si se repite (ciclo) o se supera el máximo de páginas.
+fn next_model_cursor(seen: &mut std::collections::HashSet<String>, pages: usize, next: Option<&str>) -> Result<Option<String>> {
+    let Some(next) = next.filter(|c| !c.is_empty()) else { return Ok(None) };
+    if !seen.insert(next.to_owned()) {
+        return Err(anyhow!("Codex repitió la paginación del catálogo de modelos. Vuelve a intentarlo más tarde."));
+    }
+    if pages >= MAX_MODEL_PAGES {
+        return Err(anyhow!("El catálogo de modelos de Codex supera el máximo de páginas admitido."));
+    }
+    Ok(Some(next.to_owned()))
+}
+
 pub async fn models_on(server: &CodexServer) -> Result<Value> {
     let mut all = Vec::new();
+    let mut ids = std::collections::HashSet::new();
+    let mut seen = std::collections::HashSet::new();
+    let mut pages = 0;
     let mut cursor: Option<String> = None;
     loop {
         let resp = server.request("model/list", json!({ "cursor": cursor, "includeHidden": false })).await?;
+        pages += 1;
         if let Some(arr) = resp["data"].as_array() {
             for m in arr {
+                // Un mismo modelo en dos páginas se incluye una vez.
+                if let Some(id) = m["model"].as_str() {
+                    if !ids.insert(id.to_owned()) { continue; }
+                }
                 all.push(json!({
                     "id": m["model"], "label": m["displayName"], "description": m["description"],
                     "efforts": m["supportedReasoningEfforts"].as_array().map(|a| a.iter().map(|e| e["reasoningEffort"].clone()).filter(Value::is_string).collect::<Vec<_>>()).unwrap_or_default(),
@@ -1050,7 +1169,7 @@ pub async fn models_on(server: &CodexServer) -> Result<Value> {
                 }));
             }
         }
-        cursor = resp["nextCursor"].as_str().map(str::to_string);
+        cursor = next_model_cursor(&mut seen, pages, resp["nextCursor"].as_str())?;
         if cursor.is_none() {
             break;
         }
@@ -1075,25 +1194,79 @@ fn fast_tier(model: &Value) -> Value {
     }).unwrap_or(Value::Null)
 }
 
-pub async fn account_status(studio: &Arc<Studio>) -> Result<Value> {
-    let server = studio.codex_server().await?;
+pub async fn account_status(studio: &Arc<Studio>, config_dir: Option<String>) -> Result<Value> {
+    let server = studio.codex_server_for(config_dir).await?;
     let account = server.request("account/read", json!({})).await?;
     Ok(json!({ "account": account["account"], "requiresOpenaiAuth": account["requiresOpenaiAuth"], "server": *server.info.lock() }))
 }
 
-pub async fn rate_limits(studio: &Arc<Studio>) -> Result<Value> {
-    let server = studio.codex_server().await?;
+pub async fn rate_limits(studio: &Arc<Studio>, config_dir: Option<String>) -> Result<Value> {
+    let server = studio.codex_server_for(config_dir).await?;
     server.request("account/rateLimits/read", json!({})).await
 }
 
-pub async fn start_login(studio: &Arc<Studio>) -> Result<Value> {
-    let server = studio.codex_server().await?;
+pub async fn start_login(studio: &Arc<Studio>, config_dir: Option<String>) -> Result<Value> {
+    let server = studio.codex_server_for(config_dir).await?;
     server.request("account/login/start", json!({ "type": "chatgpt" })).await
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn la_paginacion_de_modelos_detecta_ciclos_y_tiene_limite() {
+        // DUO-AUD-0024: cursor repetido, ciclo A/B y exceso de páginas terminan con error controlado.
+        let mut seen = std::collections::HashSet::new();
+        assert_eq!(next_model_cursor(&mut seen, 1, Some("a")).unwrap().as_deref(), Some("a"));
+        assert!(next_model_cursor(&mut seen, 2, Some("a")).is_err());
+        let mut seen = std::collections::HashSet::new();
+        assert!(next_model_cursor(&mut seen, 1, Some("a")).unwrap().is_some());
+        assert!(next_model_cursor(&mut seen, 2, Some("b")).unwrap().is_some());
+        assert!(next_model_cursor(&mut seen, 3, Some("a")).is_err());
+        let mut seen = std::collections::HashSet::new();
+        assert!(next_model_cursor(&mut seen, MAX_MODEL_PAGES, Some("z")).is_err());
+        assert_eq!(next_model_cursor(&mut seen, 1, None).unwrap(), None);
+        assert_eq!(next_model_cursor(&mut seen, 1, Some("")).unwrap(), None);
+    }
+
+    #[test]
+    fn un_error_de_transporte_no_se_confunde_con_un_rechazo() {
+        // DUO-AUD-0013: solo un error RPC explícito o una petición no escrita cuentan como no aceptados.
+        let rejected = anyhow::Error::new(RpcError { code: -32600, message: "bad".into() }).context("turn/start");
+        assert_eq!(request_outcome(&rejected), RequestOutcome::Rejected);
+        let not_sent: anyhow::Error = NotSent("Codex App Server no está en ejecución".into()).into();
+        assert_eq!(request_outcome(&not_sent), RequestOutcome::NotSent);
+        assert_eq!(request_outcome(&anyhow!("turn/start: sin respuesta de Codex App Server")), RequestOutcome::Uncertain);
+        assert_eq!(request_outcome(&anyhow!("turn/start: canal cerrado")), RequestOutcome::Uncertain);
+        let wrapped = anyhow!("turn/start: canal cerrado").context("Codex no confirmó si aceptó el turno");
+        assert_eq!(request_outcome(&wrapped), RequestOutcome::Uncertain);
+    }
+
+    #[test]
+    fn review_nunca_acredita_una_politica_no_transmitida() {
+        let old = ("never".to_owned(), "danger-full-access".to_owned());
+        let wanted = ("on-request".to_owned(), "read-only".to_owned());
+        let mut applied = HashMap::from([("thread".to_owned(), old.clone())]);
+        let mut params = json!({"threadId": "thread"});
+        assert!(prepare_turn_policy(&mut applied, "thread", wanted.clone(), true, &mut params).is_err());
+        assert_eq!(applied.get("thread"), Some(&old));
+        assert!(params.get("approvalPolicy").is_none());
+        assert!(params.get("sandboxPolicy").is_none());
+        assert_eq!(prepare_turn_policy(&mut applied, "thread", old, true, &mut params).unwrap(), None);
+        let update = prepare_turn_policy(&mut applied, "thread", wanted.clone(), false, &mut params).unwrap();
+        assert_eq!(update.as_ref(), Some(&wanted));
+        assert_eq!(params["approvalPolicy"], "on-request");
+        assert_eq!(params["sandboxPolicy"], json!({"type": "readOnly", "networkAccess": false}));
+        assert!(!applied.contains_key("thread"));
+        // Error o respuesta sin propietario: no se publica update. Un reintento reenvía los campos.
+        assert!(prepare_turn_policy(&mut applied, "thread", wanted.clone(), true, &mut params).is_err());
+        assert!(prepare_turn_policy(&mut applied, "thread", wanted.clone(), false, &mut params).unwrap().is_some());
+        applied.insert("thread".into(), update.unwrap());
+        let mut review = json!({"threadId": "thread"});
+        assert_eq!(prepare_turn_policy(&mut applied, "thread", wanted, true, &mut review).unwrap(), None);
+        assert!(review.get("sandboxPolicy").is_none());
+    }
 
     #[test]
     fn normaliza_comando_y_cambios() {

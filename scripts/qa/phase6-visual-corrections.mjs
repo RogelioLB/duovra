@@ -1,3 +1,4 @@
+import './native-qa-blocked.mjs';
 // Regresión visual dirigida en WebView2. --closure-only añade los escenarios pendientes con APIs locales.
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';

@@ -13,6 +13,7 @@ import { useLayout } from '../../hooks/useLayout';
 import { Popover } from '../ui/Popover';
 import { Mascot } from '../mascot/Mascot';
 import { tr, useTr } from '../../i18n';
+import { ResponseOrder } from '../../lib/requestEpoch';
 
 const statusLabel = (s: CenterStatus) => ({
   working: tr('Trabajando'), approval: tr('Esperando aprobación'), answer: tr('Esperando respuesta'), stopping: tr('Interrumpiendo'),
@@ -70,7 +71,11 @@ function ActivityCenterBody({ close }: { close: () => void }) {
   useEffect(() => {
     let alive = true;
     let timer: number | undefined;
-    const read = () => void invoke<QueueOverview[]>('queue_overview').then((q) => { if (alive) setQueues(q); }, () => undefined);
+    const order = new ResponseOrder();
+    const read = () => {
+      const ticket = order.next();
+      void invoke<QueueOverview[]>('queue_overview').then((q) => { if (alive && order.accept(ticket)) setQueues(q); }, () => undefined);
+    };
     read();
     const off = listen<{ type?: string }>('run-event', ({ payload }) => {
       if (payload?.type !== 'queueChanged' && payload?.type !== 'finished' && payload?.type !== 'started') return;
@@ -113,8 +118,13 @@ function useRunInsights(ids: string[]) {
     let alive = true;
     const dirty = new Set<string>();
     let timer: number | undefined;
+    const orders = new Map<string, ResponseOrder>();
     const read = (list: string[]) => {
-      for (const id of list) void api.runInsights(id).then((v) => { if (alive) setData((d) => ({ ...d, [id]: v })); }, () => undefined);
+      for (const id of list) {
+        const order = orders.get(id) ?? orders.set(id, new ResponseOrder()).get(id)!;
+        const ticket = order.next();
+        void api.runInsights(id).then((v) => { if (alive && order.accept(ticket)) setData((d) => ({ ...d, [id]: v })); }, () => undefined);
+      }
     };
     read(ids);
     const off = listen<string>('agent-insights', ({ payload }) => {
@@ -152,7 +162,7 @@ const Row = memo(function Row({ row, insights, close }: { row: CenterRow; insigh
         <span className="ac-text">
           <span className="ac-line">
             <strong>{displayTitle(conv.title)}</strong>
-            <span className="ac-status" data-status={row.status}><i aria-hidden />{statusLabel(row.status)}{row.status === 'queued' && row.queuePaused ? ` · ${tr('en pausa')}` : ''}</span>
+            <span className="ac-status" data-status={row.status}><i aria-hidden />{row.run?.persistencePending ? tr('Guardando resultado…') : statusLabel(row.status)}{row.status === 'queued' && row.queuePaused ? ` · ${tr('en pausa')}` : ''}</span>
           </span>
           <span className="ac-meta">{[where, agent && AGENT_NAME[agent], row.model].filter(Boolean).join(' · ')}</span>
           {live && <span className="ac-now">{progress?.running ?? now}</span>}
@@ -172,7 +182,7 @@ const Row = memo(function Row({ row, insights, close }: { row: CenterRow; insigh
           )}
         </span>
       </button>
-      {row.run && !row.run.stopping && (
+      {row.run && !row.run.stopping && !row.run.persistencePending && (
         <button type="button" className="btn-icon ac-stop" aria-label={tr('Detener la ejecución de «{title}»', { title: displayTitle(conv.title) })}
           data-tip={tr('Detener')} onClick={() => void cancel(row.conversationId)}>
           <CircleStop size={15} aria-hidden />

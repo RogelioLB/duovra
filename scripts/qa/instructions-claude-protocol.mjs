@@ -1,3 +1,4 @@
+import './native-qa-blocked.mjs';
 // QA 1.0.11 · fase 6: qué archivos de instrucciones carga Claude Code SIN invocar modelos.
 //
 // Lanza la CLI instalada (`claude -p` + stream-json, argumentos de Duovra) contra una API de Anthropic

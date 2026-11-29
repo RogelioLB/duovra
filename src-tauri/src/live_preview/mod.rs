@@ -21,7 +21,7 @@ use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet, VecDeque};
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicU8, Ordering};
 use std::sync::Arc;
 use tauri::webview::{DownloadEvent, NewWindowResponse, PageLoadEvent, WebviewBuilder};
 use tauri::{AppHandle, Emitter, LogicalPosition, LogicalSize, Manager, State, Url, Webview, WebviewUrl};
@@ -32,6 +32,9 @@ const MAX_ALIVE: usize = 3;
 const BAR_HEIGHT: f64 = 46.0;
 const CAPTURES_KEPT: usize = 24;
 const INSPECTOR_FN: &str = include_str!("inspector.js");
+const SECURITY_PENDING: u8 = 0;
+const SECURITY_READY: u8 = 1;
+const SECURITY_FAILED: u8 = 2;
 
 /// Orígenes internos de Tauri/WebView2 a los que una previsualización nunca puede navegar.
 const INTERNAL_HOSTS: [&str; 3] = ["tauri.localhost", "ipc.localhost", "asset.localhost"];
@@ -141,6 +144,7 @@ impl Data {
 
 pub struct Preview {
     label: String,
+    security: AtomicU8,
     allowed_hosts: Mutex<HashSet<String>>,
     data: Mutex<Data>,
     detached: AtomicBool,
@@ -301,9 +305,9 @@ impl LivePreview {
 
     fn summary(&self, space: &str) -> Value {
         let server = self.servers.view(space).map(|s| json!({
-            "running": s.running, "urls": s.urls, "exitCode": s.exit_code, "command": s.command, "lineCount": s.lines.len(),
+            "running": s.running, "urls": s.urls, "exitCode": s.exit_code, "command": s.command, "lineCount": s.lines.len(), "revision": s.revision,
         }));
-        let Some(p) = self.get(space) else {
+        let Some(p) = self.get(space).filter(|p| p.security.load(Ordering::SeqCst) == SECURITY_READY) else {
             return json!({ "space": space, "alive": false, "server": server });
         };
         let d = p.data.lock();
@@ -323,6 +327,9 @@ impl LivePreview {
 }
 
 fn webview_of(app: &AppHandle, preview: &Preview) -> Result<Webview> {
+    if preview.security.load(Ordering::SeqCst) == SECURITY_FAILED {
+        return Err(anyhow!("La protección de Live Preview ha fallado."));
+    }
     app.get_webview(&preview.label).ok_or_else(|| anyhow!("La vista previa ya no está disponible."))
 }
 
@@ -366,6 +373,28 @@ fn remote_text(arg: &Value) -> String {
 /// Procesa un evento CDP o nativo de la página. Se ejecuta en el hilo de la interfaz: solo actualiza
 /// búferes limitados y programa un aviso.
 fn on_event(app: &AppHandle, space: &str, preview: &Arc<Preview>, name: &str, params: Value) {
+    if name == "Duovra.securityFailure" {
+        preview.security.store(SECURITY_FAILED, Ordering::SeqCst);
+        let app = app.clone();
+        let space = space.to_string();
+        let preview = preview.clone();
+        tauri::async_runtime::spawn(async move {
+            let lp = app.state::<LivePreview>();
+            let _guard = lp.lifecycle.lock().await;
+            // Un evento atrasado de una vista cerrada jamás debe destruir su sustituta.
+            if lp.get(&space).is_some_and(|p| Arc::ptr_eq(&p, &preview)) {
+                destroy(&app, &space);
+                let _ = app.emit_to("main", "live-preview://element", json!({
+                    "space": space, "error": "No se pudo denegar un permiso. Se cerró Live Preview."
+                }));
+                LivePreview::changed(&app, &space);
+            }
+        });
+        return;
+    }
+    if preview.security.load(Ordering::SeqCst) == SECURITY_FAILED {
+        return;
+    }
     {
         let mut d = preview.data.lock();
         match name {
@@ -552,16 +581,42 @@ const PAGE_GUARD: &str = r#"
 })();
 "#;
 
+// Mientras se espera a COM/CDP la vista no se publica. Incluso si se cancela la
+// futura creación, se intenta cerrar la WebView provisional.
+struct PendingWebview(Option<(Webview, Arc<Preview>)>);
+
+impl Drop for PendingWebview {
+    fn drop(&mut self) {
+        if let Some((webview, preview)) = self.0.take() {
+            preview.security.store(SECURITY_FAILED, Ordering::SeqCst);
+            let _ = webview.close();
+        }
+    }
+}
+
+/// Espacios que se cierran para abrir `space` sin superar `max` vistas vivas: los menos recientes
+/// (`order`, de antiguo a reciente) que no estén desacoplados (`alive`: espacio → desacoplado).
+/// DUO-AUD-0050: una ventana desacoplada nunca se expulsa sin consentimiento; si solo quedan esas,
+/// no se supera el máximo creando otra vista.
+fn evictions(order: &[String], alive: &HashMap<&str, bool>, space: &str, max: usize) -> Result<Vec<String>> {
+    let excess = (alive.len() + 1).saturating_sub(max);
+    let candidates: Vec<String> = order.iter()
+        .filter(|s| s.as_str() != space && alive.get(s.as_str()) == Some(&false))
+        .cloned().collect();
+    if candidates.len() < excess {
+        return Err(anyhow!("Hay demasiadas vistas de Live Preview abiertas. Cierra o vuelve a integrar una ventana para abrir otra."));
+    }
+    Ok(candidates.into_iter().take(excess).collect())
+}
+
 async fn create(app: &AppHandle, space: &str, bounds: &Bounds) -> Result<Arc<Preview>> {
     let lp = app.state::<LivePreview>();
     // Límite de WebViews vivas: se libera la menos reciente que no esté a la vista.
     let evict: Vec<String> = {
         let order = lp.order.lock();
         let alive = lp.previews.lock();
-        let mut candidates: Vec<String> = order.iter().filter(|s| alive.contains_key(*s) && s.as_str() != space).cloned().collect();
-        let excess = (alive.len() + 1).saturating_sub(MAX_ALIVE);
-        candidates.retain(|s| !alive.get(s).map(|p| p.detached.load(Ordering::SeqCst)).unwrap_or(true));
-        candidates.into_iter().take(excess).collect()
+        let detached: HashMap<&str, bool> = alive.iter().map(|(s, p)| (s.as_str(), p.detached.load(Ordering::SeqCst))).collect();
+        evictions(&order, &detached, space, MAX_ALIVE)?
     };
     for old in evict {
         destroy(app, &old);
@@ -575,6 +630,7 @@ async fn create(app: &AppHandle, space: &str, bounds: &Bounds) -> Result<Arc<Pre
     let generation = lp.generation.fetch_add(1, Ordering::SeqCst) + 1;
     let preview = Arc::new(Preview {
         label: format!("lp-{space}-{generation}"),
+        security: AtomicU8::new(SECURITY_PENDING),
         allowed_hosts: Mutex::new(HashSet::new()),
         data: Mutex::new(Data::default()),
         detached: AtomicBool::new(false),
@@ -606,7 +662,11 @@ async fn create(app: &AppHandle, space: &str, bounds: &Bounds) -> Result<Arc<Pre
         .background_color(tauri::window::Color(20, 21, 26, 255))
         .initialization_script_for_all_frames(PAGE_GUARD)
         .on_navigation(move |url| {
-            let allowed = navigation_allowed(url, &nav_preview.allowed_hosts.lock());
+            let allowed = match nav_preview.security.load(Ordering::SeqCst) {
+                SECURITY_PENDING => url.as_str() == "about:blank",
+                SECURITY_READY => navigation_allowed(url, &nav_preview.allowed_hosts.lock()),
+                _ => false,
+            };
             if !allowed {
                 nav_preview.data.lock().notice("navigation", cut(url.as_str(), 600));
                 LivePreview::changed(&nav_app, &nav_space);
@@ -657,18 +717,28 @@ async fn create(app: &AppHandle, space: &str, bounds: &Bounds) -> Result<Arc<Pre
         });
 
     let webview = window.add_child(builder, position, size)?;
+    let mut pending = PendingWebview(Some((webview.clone(), preview.clone())));
     // Nace oculta: solo la muestra la interfaz cuando su hueco está a la vista. Si mientras tanto se
     // cambió de pestaña o de worktree, o se abrió un diálogo, no aparece encima de nada.
-    let _ = webview.hide();
+    webview.hide()?;
     let zoom = page_zoom(app, bounds);
     if (zoom - 1.0).abs() > 0.001 {
         let _ = webview.set_zoom(zoom);
     }
-    if let Err(e) = attach_devtools(app, space, &preview, &webview).await {
-        let _ = webview.close();
+    let registration = attach_devtools(app, space, &preview, &webview).await.and_then(|_| {
+        preview.security.compare_exchange(SECURITY_PENDING, SECURITY_READY, Ordering::SeqCst, Ordering::SeqCst)
+            .map(|_| ()).map_err(|_| anyhow!("La protección de Live Preview ha fallado."))
+    });
+    if let Err(e) = registration {
+        preview.security.store(SECURITY_FAILED, Ordering::SeqCst);
+        if let Err(close) = webview.close() {
+            return Err(anyhow!("{e}; no se pudo cerrar la vista provisional: {close}"));
+        }
+        pending.0 = None;
         return Err(e);
     }
     lp.previews.lock().insert(space.to_string(), preview.clone());
+    pending.0 = None;
     Ok(preview)
 }
 
@@ -676,7 +746,7 @@ async fn attach_devtools(app: &AppHandle, space: &str, preview: &Arc<Preview>, w
     let sink_app = app.clone();
     let sink_space = space.to_string();
     let sink_preview = preview.clone();
-    cdp::subscribe(webview, EVENTS, Arc::new(move |name, params| on_event(&sink_app, &sink_space, &sink_preview, name, params)))?;
+    cdp::subscribe(webview, EVENTS, Arc::new(move |name, params| on_event(&sink_app, &sink_space, &sink_preview, name, params))).await?;
     for (method, params) in [
         ("Runtime.enable", json!({})),
         ("Log.enable", json!({})),
@@ -687,14 +757,18 @@ async fn attach_devtools(app: &AppHandle, space: &str, preview: &Arc<Preview>, w
         cdp::call(webview, method, params).await?;
     }
     let tree = cdp::call(webview, "Page.getFrameTree", json!({})).await?;
-    let frame = tree.get("frameTree").and_then(|t| t.get("frame")).and_then(|f| f.get("id")).and_then(Value::as_str).map(str::to_string);
-    preview.data.lock().main_frame = frame;
+    let frame = tree.get("frameTree").and_then(|t| t.get("frame")).and_then(|f| f.get("id")).and_then(Value::as_str)
+        .filter(|id| !id.is_empty()).ok_or_else(|| anyhow!("No se pudo identificar el marco principal de Live Preview."))?;
+    preview.data.lock().main_frame = Some(frame.to_string());
     Ok(())
 }
 
 fn destroy(app: &AppHandle, space: &str) {
     let lp = app.state::<LivePreview>();
     let Some(preview) = lp.previews.lock().remove(space) else { return };
+    // Incluso si el cierre nativo tarda o falla, la vista retirada no admite
+    // navegación nueva ni eventos que puedan confundirse con su sustituta.
+    preview.security.store(SECURITY_FAILED, Ordering::SeqCst);
     lp.order.lock().retain(|s| s != space);
     if let Some(webview) = app.get_webview(&preview.label) {
         let _ = webview.close();
@@ -716,10 +790,11 @@ async fn ensure(app: &AppHandle, space: &str, bounds: &Bounds) -> Result<Arc<Pre
     let lp = app.state::<LivePreview>();
     lp.touch(space);
     if let Some(p) = lp.get(space) {
-        if app.get_webview(&p.label).is_some() {
+        if p.security.load(Ordering::SeqCst) == SECURITY_READY && app.get_webview(&p.label).is_some() {
             return Ok(p);
         }
-        lp.previews.lock().remove(space);
+        destroy(app, space);
+        lp.touch(space);
     }
     create(app, space, bounds).await
 }
@@ -884,15 +959,16 @@ async fn describe(webview: &Webview, node: i64) -> Result<Value> {
         .ok_or_else(|| anyhow!("El elemento ya no existe en la página."))?.to_string();
     let result = cdp::call(webview, "Runtime.callFunctionOn", json!({
         "objectId": object_id, "functionDeclaration": INSPECTOR_FN, "returnByValue": true, "silent": true,
-    })).await?;
+    })).await;
+    let _ = cdp::call(webview, "Runtime.releaseObject", json!({ "objectId": object_id })).await;
+    let result = result?;
     let value = result.get("result").and_then(|r| r.get("value")).cloned().unwrap_or(Value::Null);
-    if value.is_null() {
+    if result.get("exceptionDetails").is_some() || !value.is_object() {
         return Err(anyhow!("No se pudo leer el elemento."));
     }
     if value.to_string().len() > 96 * 1024 {
         return Err(anyhow!("El resumen del elemento es demasiado grande."));
     }
-    let _ = cdp::call(webview, "Runtime.releaseObject", json!({ "objectId": object_id })).await;
     Ok(value)
 }
 
@@ -912,18 +988,43 @@ async fn select_node(app: &AppHandle, space: &str, node: i64) -> Result<()> {
 pub async fn live_preview_select_relative(app: AppHandle, space: String, direction: String) -> Res<()> {
     let (preview, webview) = preview_of(&app, &space).map_err(err)?;
     let node = preview.selected.lock().ok_or("No hay ningún elemento seleccionado.")?;
-    let object = cdp::call(&webview, "DOM.resolveNode", json!({ "backendNodeId": node })).await.map_err(err)?;
-    let object_id = object.get("object").and_then(|o| o.get("objectId")).and_then(Value::as_str).ok_or("El elemento ya no existe en la página.")?;
+    let backend = relative_backend(&webview_call(&webview), node, &direction).await;
+    select_node(&app, &space, backend.map_err(err)?).await.map_err(err)
+}
+
+type CdpFuture<'a> = std::pin::Pin<Box<dyn std::future::Future<Output = Result<Value>> + Send + 'a>>;
+
+fn webview_call<'a>(webview: &'a Webview) -> impl Fn(&'static str, Value) -> CdpFuture<'a> + Sync + 'a {
+    move |method: &'static str, params: Value| -> CdpFuture<'a> { Box::pin(cdp::call(webview, method, params)) }
+}
+
+/// DUO-AUD-0085: cada referencia remota creada se libera en todos los caminos, también si falla.
+async fn relative_backend<'a>(call: &(dyn Fn(&'static str, Value) -> CdpFuture<'a> + Sync), node: i64, direction: &str) -> Result<i64> {
+    let mut handles: Vec<String> = Vec::new();
+    let backend = relative_node(call, node, direction, &mut handles).await;
+    for object_id in handles {
+        let _ = call("Runtime.releaseObject", json!({ "objectId": object_id })).await;
+    }
+    backend
+}
+
+async fn relative_node<'a>(call: &(dyn Fn(&'static str, Value) -> CdpFuture<'a> + Sync), node: i64, direction: &str, handles: &mut Vec<String>) -> Result<i64> {
+    let object = call("DOM.resolveNode", json!({ "backendNodeId": node })).await?;
+    let object_id = object.get("object").and_then(|o| o.get("objectId")).and_then(Value::as_str)
+        .ok_or_else(|| anyhow!("El elemento ya no existe en la página."))?.to_owned();
+    handles.push(object_id.clone());
     let function = if direction == "parent" {
         "function(){const p=this.parentElement;return p&&p.tagName!=='HTML'?p:null}"
     } else {
         "function(){return this.firstElementChild}"
     };
-    let next = cdp::call(&webview, "Runtime.callFunctionOn", json!({ "objectId": object_id, "functionDeclaration": function, "silent": true })).await.map_err(err)?;
-    let next_id = next.get("result").and_then(|r| r.get("objectId")).and_then(Value::as_str).ok_or("No hay más elementos en esa dirección.")?;
-    let described = cdp::call(&webview, "DOM.describeNode", json!({ "objectId": next_id })).await.map_err(err)?;
-    let backend = described.get("node").and_then(|n| n.get("backendNodeId")).and_then(Value::as_i64).ok_or("No se pudo seleccionar el elemento.")?;
-    select_node(&app, &space, backend).await.map_err(err)
+    let next = call("Runtime.callFunctionOn", json!({ "objectId": object_id, "functionDeclaration": function, "silent": true })).await?;
+    let next_id = next.get("result").and_then(|r| r.get("objectId")).and_then(Value::as_str)
+        .ok_or_else(|| anyhow!("No hay más elementos en esa dirección."))?.to_owned();
+    handles.push(next_id.clone());
+    let described = call("DOM.describeNode", json!({ "objectId": next_id })).await?;
+    described.get("node").and_then(|n| n.get("backendNodeId")).and_then(Value::as_i64)
+        .ok_or_else(|| anyhow!("No se pudo seleccionar el elemento."))
 }
 
 fn captures_dir(app: &AppHandle, space: &str) -> Result<std::path::PathBuf> {
@@ -1215,6 +1316,63 @@ pub fn live_preview_server_stop(app: AppHandle, space: String) -> Res<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn el_limite_de_vistas_nunca_expulsa_ventanas_desacopladas() {
+        let order: Vec<String> = ["a", "b", "c"].map(String::from).to_vec();
+        let all = |detached: [bool; 3]| -> HashMap<&'static str, bool> { ["a", "b", "c"].into_iter().zip(detached).collect() };
+        // Las tres desacopladas: abrir una cuarta se rechaza y no se cierra ninguna.
+        let err = evictions(&order, &all([true, true, true]), "d", MAX_ALIVE).unwrap_err();
+        assert!(err.to_string().contains("demasiadas vistas"), "{err}");
+        // Solo se expulsa la integrada menos reciente, nunca una desacoplada.
+        assert_eq!(evictions(&order, &all([true, false, true]), "d", MAX_ALIVE).unwrap(), vec!["b".to_string()]);
+        assert_eq!(evictions(&order, &all([false, false, true]), "d", MAX_ALIVE).unwrap(), vec!["a".to_string()]);
+        // Bajo el máximo no se cierra nada; el propio espacio nunca es candidato.
+        let two: HashMap<&str, bool> = [("a", false), ("b", true)].into_iter().collect();
+        assert!(evictions(&order, &two, "c", MAX_ALIVE).unwrap().is_empty());
+        let one_free: HashMap<&str, bool> = [("a", true), ("b", true), ("c", false)].into_iter().collect();
+        assert!(evictions(&order, &one_free, "c", MAX_ALIVE).is_err(), "la vista que se reabre no puede expulsarse a sí misma");
+    }
+
+    /// Simulador CDP: cada `resolveNode`/`callFunctionOn` crea una referencia remota y `fail` hace
+    /// fallar (o devolver sin elemento) el método indicado. Comprueba que `relative_backend`
+    /// libera todas las referencias creadas, en éxito y en cada error (DUO-AUD-0085).
+    fn simulated_cdp(fail: Option<&'static str>) -> (std::sync::Arc<parking_lot::Mutex<(Vec<String>, Vec<String>)>>, impl Fn(&'static str, Value) -> CdpFuture<'static> + Sync) {
+        let log = std::sync::Arc::new(parking_lot::Mutex::new((Vec::<String>::new(), Vec::<String>::new())));
+        let state = log.clone();
+        let call = move |method: &'static str, params: Value| -> CdpFuture<'static> {
+            // El guardián de parking_lot no es Send: la respuesta se calcula antes del futuro.
+            let result = {
+                let mut s = state.lock();
+                let created = |s: &mut (Vec<String>, Vec<String>)| { let id = format!("obj-{}", s.0.len() + 1); s.0.push(id.clone()); id };
+                match (method, fail) {
+                    ("Runtime.releaseObject", _) => { s.1.push(params["objectId"].as_str().unwrap().to_owned()); Ok(json!({})) }
+                    (m, Some(f)) if m == f && f != "Runtime.callFunctionOn:null" => Err(anyhow!("{m}: fallo simulado")),
+                    ("DOM.resolveNode", _) => Ok(json!({ "object": { "objectId": created(&mut s) } })),
+                    ("Runtime.callFunctionOn", Some("Runtime.callFunctionOn:null")) => Ok(json!({ "result": { "type": "object", "subtype": "null" } })),
+                    ("Runtime.callFunctionOn", _) => Ok(json!({ "result": { "objectId": created(&mut s) } })),
+                    ("DOM.describeNode", _) => Ok(json!({ "node": { "backendNodeId": 42 } })),
+                    (m, _) => Err(anyhow!("método inesperado {m}")),
+                }
+            };
+            Box::pin(async move { result })
+        };
+        (log, call)
+    }
+
+    #[test]
+    fn navegar_por_el_inspector_libera_todas_las_referencias_remotas() {
+        for (fail, ok, created) in [(None, true, 2), (Some("DOM.resolveNode"), false, 0), (Some("Runtime.callFunctionOn"), false, 1),
+            (Some("Runtime.callFunctionOn:null"), false, 1), (Some("DOM.describeNode"), false, 2)] {
+            let (log, call) = simulated_cdp(fail);
+            let result = tauri::async_runtime::block_on(relative_backend(&call, 7, "parent"));
+            assert_eq!(result.is_ok(), ok, "{fail:?}: {result:?}");
+            if ok { assert_eq!(result.unwrap(), 42); }
+            let (made, released) = log.lock().clone();
+            assert_eq!(made.len(), created, "{fail:?}");
+            assert_eq!(released, made, "{fail:?}: referencias remotas sin liberar");
+        }
+    }
 
     #[test]
     fn navigation_policy_blocks_internal_and_non_http() {

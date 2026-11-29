@@ -63,9 +63,26 @@ CREATE TABLE IF NOT EXISTS memory_deliveries (
   state TEXT NOT NULL,
   message_id TEXT,
   updated_at INTEGER NOT NULL,
-  PRIMARY KEY (conversation_id, agent, session_id, memory_id)
+  account_key TEXT GENERATED ALWAYS AS (CASE WHEN account_id IS NULL THEN '0' ELSE '1' || account_id END) STORED,
+  UNIQUE (conversation_id, agent, session_id, account_key, memory_id)
 );
 "#;
+
+/// Se ejecuta dentro de la transacción de esquema. Conserva la cuenta registrada,
+/// incluso NULL; nunca deduce una identidad a partir de la cuenta activa.
+pub(super) fn migrate_delivery_identity(conn: &Connection) -> Result<()> {
+    let migrated: bool = conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM pragma_table_xinfo('memory_deliveries') WHERE name='account_key')",
+        [], |r| r.get(0))?;
+    if migrated { return Ok(()); }
+    conn.execute_batch("ALTER TABLE memory_deliveries RENAME TO memory_deliveries_legacy;")?;
+    conn.execute_batch(SCHEMA)?;
+    conn.execute_batch(
+        "INSERT INTO memory_deliveries(conversation_id,agent,session_id,account_id,memory_id,revision,state,message_id,updated_at)
+         SELECT conversation_id,agent,session_id,account_id,memory_id,revision,state,message_id,updated_at FROM memory_deliveries_legacy;
+         DROP TABLE memory_deliveries_legacy;")?;
+    Ok(())
+}
 
 /// Categorías admitidas. `instruction` solo puede escribirla el usuario.
 pub const CATEGORIES: [&str; 10] = ["instruction", "goal", "decision", "constraint", "status", "task", "file", "result", "issue", "note"];
@@ -311,22 +328,47 @@ impl Db {
     /// Define o edita el objetivo de la conversación. Es un recuerdo normal (revisiones, entrega a cada
     /// sesión, bifurcación y exportación) con la prioridad reservada. Definirlo nunca inicia un turno.
     pub fn set_goal(&self, conversation_id: &str, content: &str) -> Result<Memory> {
-        let existing = self.active_goal(conversation_id)?;
-        let saved = self.save_memory(&MemoryInput {
-            id: existing.map(|m| m.id), conversation_id: conversation_id.to_owned(), content: content.to_owned(),
-            category: "goal".into(), priority: 1, origin: None, source_messages: vec![],
-        })?;
-        if saved.priority < GOAL_PRIORITY {
-            let c = self.conn.lock();
-            c.execute("UPDATE memories SET priority=?2 WHERE id=?1", params![saved.id, GOAL_PRIORITY])?;
-            c.execute("UPDATE memory_revisions SET priority=?2 WHERE memory_id=?1 AND revision=?3", params![saved.id, GOAL_PRIORITY, saved.revision])?;
-        }
-        self.get_memory(&saved.id)
+        let content = validate(content, "goal", "user")?;
+        let mut c = self.conn.lock();
+        let tx = c.transaction()?;
+        let existing = tx.query_row(
+            "SELECT * FROM memories WHERE conversation_id=?1 AND category='goal' AND priority>=?2 AND author='user'
+             AND archived=0 AND deleted_at IS NULL ORDER BY updated_at DESC LIMIT 1",
+            params![conversation_id, GOAL_PRIORITY], map_memory,
+        ).optional()?;
+        let anchor = max_seq(&tx, conversation_id)?;
+        let now = now_ms();
+        let id = if let Some(current) = existing {
+            if current.content == content { return Ok(current); }
+            tx.execute("UPDATE memories SET content=?2,revision=revision+1,anchor_seq=?3,updated_at=?4 WHERE id=?1",
+                params![current.id, content, anchor, now])?;
+            current.id
+        } else {
+            let id = new_id();
+            tx.execute("INSERT INTO memories(id,conversation_id,category,content,priority,author,origin,anchor_seq,created_at,updated_at)
+                VALUES(?1,?2,'goal',?3,?4,'user','manual',?5,?6,?6)",
+                params![id, conversation_id, content, GOAL_PRIORITY, anchor, now])?;
+            id
+        };
+        snapshot(&tx, &id)?;
+        let saved = tx.query_row("SELECT * FROM memories WHERE id=?1", [&id], map_memory)?;
+        tx.commit()?;
+        Ok(saved)
     }
 
     pub fn set_memory_archived(&self, id: &str, archived: bool) -> Result<Memory> {
         let mut c = self.conn.lock();
         let tx = c.transaction()?;
+        if !archived {
+            let conflict: bool = tx.query_row(
+                "SELECT EXISTS(SELECT 1 FROM memories old JOIN memories active ON active.conversation_id=old.conversation_id
+                 WHERE old.id=?1 AND old.category='goal' AND old.priority>=?2 AND old.author='user' AND old.archived=1
+                 AND old.deleted_at IS NULL AND active.id<>old.id AND active.category='goal' AND active.priority>=?2
+                 AND active.author='user' AND active.archived=0 AND active.deleted_at IS NULL)",
+                params![id, GOAL_PRIORITY], |r| r.get(0),
+            )?;
+            if conflict { bail!("Completa el objetivo activo antes de restaurar otro."); }
+        }
         let changed = tx.execute(
             // La revisión se ancla al punto actual de la conversación: una bifurcación anterior al
             // archivado (fase 3) debe reconstruir el recuerdo todavía activo.
@@ -346,13 +388,21 @@ impl Db {
     /// versionada: se oculta, pierde sus revisiones y conserva solo un extracto breve para comunicar
     /// a esas sesiones que ya no aplica. Se purga en cuanto todas las sesiones vigentes lo confirman.
     /// No borra retroactivamente nada del contexto nativo del proveedor.
+    #[cfg(test)]
     pub fn delete_memory(&self, id: &str) -> Result<()> {
+        self.delete_memory_keeping(id, false)
+    }
+
+    /// Retira un recuerdo. `in_flight` indica que un turno en curso lo lleva en su contexto
+    /// (DUO-AUD-0005): aunque aún no conste ninguna entrega, se conserva la retirada para poder
+    /// avisar a esa sesión en el turno siguiente; la purga habitual la elimina cuando ya no hace falta.
+    pub fn delete_memory_keeping(&self, id: &str, in_flight: bool) -> Result<()> {
         let mut c = self.conn.lock();
         let tx = c.transaction()?;
         let delivered: bool = tx.query_row(
             "SELECT EXISTS(SELECT 1 FROM memory_deliveries WHERE memory_id=?1 AND state<>'retracted')", [id], |r| r.get(0),
         )?;
-        if delivered {
+        if delivered || in_flight {
             let excerpt: Option<String> = tx.query_row("SELECT content FROM memories WHERE id=?1", [id], |r| r.get(0)).optional()?;
             let excerpt = excerpt.map(|t| crate::util::clip_middle(&t.replace('\n', " "), 160)).unwrap_or_default();
             tx.execute(
@@ -464,9 +514,9 @@ impl Db {
             tx.execute(
                 "INSERT INTO memory_deliveries(conversation_id,agent,session_id,account_id,memory_id,revision,state,message_id,updated_at)
                  SELECT ?1,?2,?3,?4,?5,?6,?7,?8,?9 WHERE EXISTS(SELECT 1 FROM memories WHERE id=?5)
-                 ON CONFLICT(conversation_id,agent,session_id,memory_id) DO UPDATE SET
+                 ON CONFLICT(conversation_id,agent,session_id,account_key,memory_id) DO UPDATE SET
                    revision=excluded.revision, state=excluded.state, message_id=excluded.message_id,
-                   account_id=excluded.account_id, updated_at=excluded.updated_at
+                   updated_at=excluded.updated_at
                  WHERE excluded.state<>'uncertain' OR memory_deliveries.state='uncertain' OR memory_deliveries.revision<excluded.revision",
                 params![conversation_id, agent, session_id, account_id, memory, revision, state, message_id, now],
             )?;
@@ -485,10 +535,10 @@ impl Db {
 
     /// Tras una compactación nativa, el resumen del proveedor puede haber perdido detalles: los
     /// recuerdos vuelven a enviarse a esa sesión en el siguiente turno.
-    pub fn invalidate_memory_deliveries(&self, conversation_id: &str, agent: &str, session_id: &str) -> Result<()> {
+    pub fn invalidate_memory_deliveries(&self, conversation_id: &str, agent: &str, session_id: &str, account_id: Option<&str>) -> Result<()> {
         self.conn.lock().execute(
-            "DELETE FROM memory_deliveries WHERE conversation_id=?1 AND agent=?2 AND session_id=?3 AND state<>'retracted'",
-            params![conversation_id, agent, session_id],
+            "DELETE FROM memory_deliveries WHERE conversation_id=?1 AND agent=?2 AND session_id=?3 AND account_id IS ?4 AND state<>'retracted'",
+            params![conversation_id, agent, session_id, account_id],
         )?;
         Ok(())
     }
@@ -520,6 +570,11 @@ mod goal_tests {
         assert!(db.active_goal("c").unwrap().is_none());
         let fresh = db.set_goal("c", "Nuevo objetivo").unwrap();
         assert_ne!(fresh.id, g.id);
+        assert!(db.set_memory_archived(&g.id, false).is_err());
+        assert!(db.get_memory(&g.id).unwrap().archived);
+        assert_eq!(db.active_goal("c").unwrap().unwrap().id, fresh.id);
+        db.set_memory_archived(&fresh.id, true).unwrap();
+        assert!(!db.set_memory_archived(&g.id, false).unwrap().archived);
     }
 }
 
@@ -604,6 +659,21 @@ mod tests {
     }
 
     #[test]
+    fn retirar_durante_la_primera_entrega_conserva_el_aviso() {
+        // DUO-AUD-0005: el turno en curso lleva el recuerdo, sin entrega registrada todavía.
+        let db = setup();
+        let m = db.save_memory(&input("Usar la API v1", "decision")).unwrap();
+        db.record_session_known("c", "codex", "t1", None).unwrap();
+        db.delete_memory_keeping(&m.id, true).unwrap();
+        let tomb = db.memories_for_context("c").unwrap().into_iter().find(|x| x.id == m.id).unwrap();
+        assert!(tomb.deleted);
+        // Al cerrar el turno se registra la entrega de la revisión enviada y la retirada queda pendiente.
+        db.record_memory_deliveries("c", "codex", "t1", None, "a1", &[(m.id.clone(), 1)], &[], true).unwrap();
+        assert_eq!(db.purge_memory_tombstones("c").unwrap(), 0);
+        assert!(db.memories_for_context("c").unwrap().iter().any(|x| x.id == m.id && x.deleted));
+    }
+
+    #[test]
     fn eliminar_un_recuerdo_entregado_deja_una_retirada_versionada() {
         let db = setup();
         let m = db.save_memory(&input("Usar la API v1", "decision")).unwrap();
@@ -654,6 +724,32 @@ mod tests {
     }
 
     #[test]
+    fn migracion_entregas_historicas_conserva_cuenta_y_es_idempotente() {
+        let db = setup();
+        let m = db.save_memory(&input("dato histórico", "decision")).unwrap();
+        db.record_memory_deliveries("c", "codex", "s1", Some("A"), "a1", &[(m.id.clone(), 1)], &[], true).unwrap();
+        {
+            let mut conn = db.conn.lock();
+            let tx = conn.transaction().unwrap();
+            tx.execute_batch("ALTER TABLE memory_deliveries RENAME TO deliveries_new;
+                CREATE TABLE memory_deliveries(conversation_id TEXT NOT NULL REFERENCES conversations(id) ON DELETE CASCADE,
+                agent TEXT NOT NULL,session_id TEXT NOT NULL,account_id TEXT,memory_id TEXT NOT NULL REFERENCES memories(id) ON DELETE CASCADE,
+                revision INTEGER NOT NULL,state TEXT NOT NULL,message_id TEXT,updated_at INTEGER NOT NULL,
+                PRIMARY KEY(conversation_id,agent,session_id,memory_id));
+                INSERT INTO memory_deliveries SELECT conversation_id,agent,session_id,account_id,memory_id,revision,state,message_id,updated_at FROM deliveries_new;
+                DROP TABLE deliveries_new;").unwrap();
+            migrate_delivery_identity(&tx).unwrap();
+            migrate_delivery_identity(&tx).unwrap();
+            tx.commit().unwrap();
+        }
+        assert_eq!(db.memory_deliveries("c", "codex", "s1", Some("A")).unwrap()[&m.id].state, "confirmed");
+        assert!(db.memory_deliveries("c", "codex", "s1", None).unwrap().is_empty());
+        db.record_memory_deliveries("c", "codex", "s1", Some("B"), "a1", &[(m.id.clone(), 2)], &[], true).unwrap();
+        assert_eq!(db.memory_deliveries("c", "codex", "s1", Some("A")).unwrap()[&m.id].revision, 1);
+        assert_eq!(db.memory_deliveries("c", "codex", "s1", Some("B")).unwrap()[&m.id].revision, 2);
+    }
+
+    #[test]
     fn entregas_confirmadas_inciertas_e_invalidadas() {
         let db = setup();
         let m = db.save_memory(&input("dato", "decision")).unwrap();
@@ -668,7 +764,17 @@ mod tests {
         assert!(db.memory_deliveries("c", "claude", "s1", Some("acc")).unwrap().is_empty());
         assert!(db.memory_deliveries("c", "claude", "s2", None).unwrap().is_empty());
         assert!(db.memory_deliveries("c", "codex", "s1", None).unwrap().is_empty());
-        db.invalidate_memory_deliveries("c", "claude", "s1").unwrap();
+        for account in [Some("acc"), Some(""), Some("0")] {
+            db.record_memory_deliveries("c", "claude", "s1", account, "a1", &[(m.id.clone(), 1)], &[], true).unwrap();
+        }
+        db.record_memory_deliveries("c", "claude", "s2", None, "a1", &[(m.id.clone(), 1)], &[], true).unwrap();
+        db.record_memory_deliveries("c", "codex", "s1", None, "a1", &[(m.id.clone(), 1)], &[], true).unwrap();
+        db.invalidate_memory_deliveries("c", "claude", "s1", None).unwrap();
         assert!(db.memory_deliveries("c", "claude", "s1", None).unwrap().is_empty());
+        for account in [Some("acc"), Some(""), Some("0")] {
+            assert_eq!(db.memory_deliveries("c", "claude", "s1", account).unwrap()[&m.id].state, "confirmed");
+        }
+        assert_eq!(db.memory_deliveries("c", "claude", "s2", None).unwrap()[&m.id].state, "confirmed");
+        assert_eq!(db.memory_deliveries("c", "codex", "s1", None).unwrap()[&m.id].state, "confirmed");
     }
 }

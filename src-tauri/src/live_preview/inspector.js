@@ -4,6 +4,28 @@ function () {
   const el = this;
   if (!el || el.nodeType !== 1) return null;
   const cut = (s, n) => { s = String(s ?? ''); return s.length > n ? s.slice(0, n) + '…' : s; };
+  const safeUrl = (raw) => {
+    try {
+      const url = new URL(raw, el.ownerDocument.baseURI);
+      if (!/^https?:$/.test(url.protocol)) return '[omitido]';
+      url.username = ''; url.password = ''; url.search = ''; url.hash = '';
+      return url.href;
+    } catch (_) { return '[omitido]'; }
+  };
+  const safeText = (s) => String(s ?? '').replace(/https?:\/\/[^\s<>"']+/gi, safeUrl);
+  const allowedAttrs = new Set(['id', 'class', 'role', 'aria-label', 'name', 'type', 'href', 'src', 'alt',
+    'placeholder', 'title', 'for', 'contenteditable', 'width', 'height', 'colspan', 'rowspan']);
+  const fieldTags = new Set(['input', 'textarea', 'select', 'option', 'optgroup', 'datalist', 'output']);
+  const privateContent = (node) => fieldTags.has(node.tagName.toLowerCase()) ||
+    (node.hasAttribute('contenteditable') && node.getAttribute('contenteditable')?.toLowerCase() !== 'false');
+  const discardTags = new Set(['script', 'style', 'template', 'iframe', 'object', 'embed', 'noscript']);
+  const safeAttr = (name, value, field) => {
+    if (!allowedAttrs.has(name)) return null;
+    if (name === 'contenteditable') return value.toLowerCase() === 'false' ? 'false' : 'true';
+    if (field && !['id', 'class', 'role', 'name', 'type'].includes(name)) return null;
+    if (name === 'href' || name === 'src') return cut(safeUrl(value), 300);
+    return cut(safeText(value), 300);
+  };
   const esc = (s) => (window.CSS && CSS.escape ? CSS.escape(s) : String(s).replace(/[^\w-]/g, '\\$&'));
   const generated = /^(css|sc|jsx|svelte|astro|emotion|chakra)-[a-z0-9]{4,}$|^_[a-z0-9]{5,}$/i;
   const step = (n) => {
@@ -38,31 +60,45 @@ function () {
   const styles = {};
   for (const k of keys) {
     const v = cs.getPropertyValue(k);
-    if (v && !/^(none|normal|auto|0px|rgba\(0, 0, 0, 0\)|all 0s ease 0s|visible|static)$/.test(v)) styles[k] = cut(v, 160);
+    if (v && !/^(none|normal|auto|0px|rgba\(0, 0, 0, 0\)|all 0s ease 0s|visible|static)$/.test(v)
+      && !/url\s*\(|image-set\s*\(|https?:|data:|blob:/i.test(v)) styles[k] = cut(v, 160);
   }
 
-  // Copia saneada del HTML: sin valores de campos ni atributos que puedan contener secretos.
+  // Copia saneada: no se conservan valores, estado ni texto de controles; se usa una lista
+  // positiva de atributos y el mismo contenido saneado para el resumen y el HTML.
+  let field = false;
+  for (let n = el; n && n.nodeType === 1; n = n.parentElement) {
+    if (privateContent(n)) { field = true; break; }
+  }
   const clone = el.cloneNode(true);
-  const scrub = (node) => {
-    if (node.nodeType !== 1) return;
+  const scrub = (node, inField) => {
+    const tag = node.tagName.toLowerCase();
+    const hidden = inField || privateContent(node);
     for (const a of Array.from(node.attributes)) {
-      if (a.name === 'value' || /token|secret|password|passwd|auth|session|csrf|nonce|api[-_]?key/i.test(a.name)) node.setAttribute(a.name, '[omitido]');
-      else if (a.value.length > 300) node.setAttribute(a.name, cut(a.value, 300));
+      const value = safeAttr(a.name.toLowerCase(), a.value, hidden);
+      if (value === null || a.namespaceURI) node.removeAttributeNode(a);
+      else node.setAttribute(a.name, value);
     }
-    if (node.tagName === 'INPUT' || node.tagName === 'TEXTAREA') node.removeAttribute('value');
-    if (node.tagName === 'SCRIPT' || node.tagName === 'STYLE') node.textContent = '…';
-    for (const c of Array.from(node.children)) scrub(c);
+    if (hidden || discardTags.has(tag)) {
+      node.textContent = '';
+      if (tag === 'template' && node.content) node.content.replaceChildren();
+      return;
+    }
+    for (const c of Array.from(node.childNodes)) {
+      if (c.nodeType === 1) scrub(c, false);
+      else if (c.nodeType === 3) c.textContent = safeText(c.textContent);
+      else c.remove();
+    }
   };
-  scrub(clone);
+  scrub(clone, field);
   const html = cut(clone.outerHTML.replace(/\s{2,}/g, ' '), 2400);
 
   const attrs = {};
   for (const name of ['role', 'aria-label', 'name', 'type', 'href', 'src', 'alt', 'placeholder', 'title', 'for']) {
-    const v = el.getAttribute(name);
+    const v = clone.getAttribute(name);
     if (v) attrs[name] = cut(v, 200);
   }
-  const field = el.tagName === 'INPUT' || el.tagName === 'TEXTAREA' || el.tagName === 'SELECT';
-  const text = field ? '' : cut((el.innerText || el.textContent || '').replace(/\s+/g, ' ').trim(), 400);
+  const text = field ? '' : cut((clone.textContent || '').replace(/\s+/g, ' ').trim(), 400);
 
   // Origen del componente: solo cuando el propio framework lo declara en desarrollo. Nunca se deduce.
   const frameworks = [];
@@ -107,6 +143,6 @@ function () {
     frameworks: frameworks.slice(0, 3),
     component: component ? cut(component, 80) : null,
     source: source ? cut(source, 300) : null,
-    url: cut(el.ownerDocument.location.href, 600),
+    url: cut(safeUrl(el.ownerDocument.location.href), 600),
   };
 }

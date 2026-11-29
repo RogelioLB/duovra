@@ -143,8 +143,8 @@ impl Studio {
             None => self.db.get_project(&project_id)?.path,
         };
         let mut created = vec![];
-        let mut failed = vec![];
-        for session in sessions.iter().take(50) {
+        let (sessions, mut failed) = import_batch(&sessions);
+        for session in sessions {
             let result = async {
                 if self.db.session_owner(&target.agent, session)?.is_some() {
                     bail!("Esta sesión ya está en Duovra.");
@@ -297,7 +297,10 @@ fn claude_text(message: &Value, role: &str) -> String {
     };
     let trimmed = text.trim();
     // Comandos locales y avisos internos de la CLI no son mensajes de la conversación.
-    if role == "user" && (trimmed.starts_with('<') || trimmed.starts_with("Caveat:")) {
+    // Solo envoltorios de protocolo conocidos; HTML/XML/JSX y texto libre son mensajes válidos.
+    let local_wrapper = ["command-name", "command-message", "command-args", "local-command-stdout", "local-command-stderr", "local-command-caveat"]
+        .iter().any(|tag| trimmed.starts_with(&format!("<{tag}>")) && trimmed.contains(&format!("</{tag}>")));
+    if role == "user" && local_wrapper {
         return String::new();
     }
     trimmed.to_owned()
@@ -430,8 +433,30 @@ fn claude_read(path: &Path, limit: Option<usize>) -> Result<(Vec<ImportedMessage
     Ok((out, json!({ "cwd": cwd, "title": title.or(summary), "cliVersion": version, "createdAt": created })))
 }
 
+/// DUO-AUD-0057: como máximo 50 sesiones por lote; cada omitida consta como fallo explícito.
+const MAX_IMPORT_BATCH: usize = 50;
+fn import_batch(sessions: &[String]) -> (&[String], Vec<Value>) {
+    let cut = sessions.len().min(MAX_IMPORT_BATCH);
+    let failed = sessions[cut..].iter()
+        .map(|session| json!({ "sessionId": session, "error": "El máximo de importación es de 50 sesiones por lote." }))
+        .collect();
+    (&sessions[..cut], failed)
+}
+
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn lote_de_51_sesiones_informa_la_omitida() {
+        let sessions: Vec<String> = (0..51).map(|i| format!("s{i}")).collect();
+        let (accepted, failed) = super::import_batch(&sessions);
+        assert_eq!(accepted.len(), 50);
+        assert_eq!(accepted.last().map(String::as_str), Some("s49"));
+        assert_eq!(failed.len(), 1);
+        assert_eq!(failed[0]["sessionId"], "s50");
+        assert!(failed[0]["error"].as_str().unwrap().contains("50"));
+        let (accepted, failed) = super::import_batch(&sessions[..50]);
+        assert_eq!((accepted.len(), failed.len()), (50, 0));
+    }
     use super::*;
 
     #[test]
@@ -498,5 +523,15 @@ mod tests {
         assert_eq!((out[0].created_at, out[0].attachments[0]["name"].as_str()), (10_000, Some("a.png")));
         assert_eq!((out[1].content.as_str(), out[1].completed_at), ("uno\n\ndos", Some(12_000)));
         assert_eq!((out[3].role.as_str(), out[3].status.as_str(), out[3].content.as_str()), ("assistant", "interrupted", ""));
+    }
+
+    #[test]
+    fn conserva_prompts_con_marcado_y_excluye_envoltorios_locales() {
+        for text in ["<html>Corrige esto</html>", "<request>Hazlo</request>", "Caveat: revisa este caso", "< 5", "<command-name>sin cierre"] {
+            assert_eq!(claude_text(&json!({"content": text}), "user"), text);
+        }
+        for text in ["<command-name>/clear</command-name>", "<local-command-stdout>interno</local-command-stdout>"] {
+            assert!(claude_text(&json!({"content": text}), "user").is_empty());
+        }
     }
 }

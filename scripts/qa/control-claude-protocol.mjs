@@ -1,3 +1,4 @@
+import './native-qa-blocked.mjs';
 // QA 1.0.11 · fase 5: comandos rápidos y mensajes durante la ejecución de Claude Code SIN invocar modelos.
 //
 // Lanza la CLI instalada con los argumentos de Duovra (`claude -p` + stream-json) contra una API de

@@ -85,13 +85,16 @@ impl Db {
     pub fn insert_worktree(&self, w: NewWorktree) -> Result<Worktree> {
         let c = self.conn.lock();
         // Volver a registrar una ruta retirada la reactiva en lugar de duplicarla.
-        let existing: Option<String> = c.query_row(
-            "SELECT id FROM worktrees WHERE project_id=?1 AND lower(path)=lower(?2)", params![w.project_id, w.path], |r| r.get(0),
-        ).optional()?;
+        let existing: Option<String> = {
+            let mut st = c.prepare("SELECT id,path FROM worktrees WHERE project_id=?1")?;
+            let rows = st.query_map([w.project_id], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?
+                .collect::<rusqlite::Result<Vec<_>>>()?;
+            rows.into_iter().find(|(_, path)| crate::worktrees::same_path(path, w.path)).map(|(id, _)| id)
+        };
         let id = if let Some(id) = existing {
             c.execute(
-                "UPDATE worktrees SET retired=0, branch=?2, label=?3 WHERE id=?1",
-                params![id, w.branch, w.label],
+                "UPDATE worktrees SET retired=0, branch=?2, label=?3, managed=?4, base_ref=?5 WHERE id=?1",
+                params![id, w.branch, w.label, w.managed, w.base_ref],
             )?;
             id
         } else {
@@ -111,7 +114,14 @@ impl Db {
     }
 
     pub fn update_worktree_location(&self, id: &str, path: &str, branch: Option<&str>) -> Result<()> {
-        self.conn.lock().execute("UPDATE worktrees SET path=?2, branch=?3 WHERE id=?1", params![id, path, branch])?;
+        let c = self.conn.lock();
+        let mut st = c.prepare("SELECT path FROM worktrees WHERE id<>?1")?;
+        let paths = st.query_map([id], |r| r.get::<_, String>(0))?.collect::<rusqlite::Result<Vec<_>>>()?;
+        if paths.iter().any(|other| crate::worktrees::same_path(other, path)) {
+            return Err(anyhow!("La ruta ya pertenece a otro worktree registrado."));
+        }
+        let changed = c.execute("UPDATE worktrees SET path=?2, branch=?3 WHERE id=?1", params![id, path, branch])?;
+        if changed != 1 { return Err(anyhow!("Worktree no encontrado")); }
         Ok(())
     }
 
@@ -210,6 +220,7 @@ mod tests {
         }).unwrap();
         assert_eq!(again.id, "w");
         assert!(!again.retired);
+        assert!(!again.managed && again.base_ref.is_none());
 
         // Sin conversaciones, retirar borra la referencia.
         db.insert_worktree(NewWorktree { id: "v", project_id: "p", path: "C:/no/existe", branch: None, label: "v", managed: false, base_ref: None }).unwrap();

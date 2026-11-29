@@ -1,6 +1,7 @@
 import { Component, type ErrorInfo, type ReactNode } from 'react';
 import { RotateCcw, TriangleAlert } from 'lucide-react';
 import { tr } from '../../i18n';
+import { recordTelemetryInternalError } from '../../lib/telemetry';
 
 interface Props {
   /** Nombre legible de la zona protegida («Modelos», «Conversación»…). */
@@ -29,6 +30,7 @@ export class ErrorBoundary extends Component<Props, State> {
   componentDidCatch(error: Error, info: ErrorInfo) {
     // Queda en la consola de WebView2 para diagnóstico; no se envía a ningún servicio.
     console.error(`[${this.props.area}]`, error, info.componentStack);
+    recordTelemetryInternalError();
   }
 
   componentDidUpdate(prev: Props) {
@@ -46,7 +48,7 @@ export class ErrorBoundary extends Component<Props, State> {
           </span>
           <div className="min-w-0 flex-1">
             <div className="text-[14px] font-medium" style={{ color: 'var(--text-strong)' }}>
-              No se pudo mostrar {this.props.area}
+              {tr('No se pudo mostrar {area}', { area: this.props.area })}
             </div>
             <p className="mb-0 mt-1 text-[12.5px] leading-relaxed muted">
               {tr('El resto de la aplicación sigue disponible. Tus conversaciones y ajustes no se han modificado.')}

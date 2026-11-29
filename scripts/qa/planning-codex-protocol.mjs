@@ -1,3 +1,4 @@
+import './native-qa-blocked.mjs';
 // QA 1.0.11 · fase 4: modo plan y preguntas de Codex App Server SIN invocar modelos.
 //
 // Lanza el `codex app-server` instalado con un CODEX_HOME temporal cuyo proveedor de modelos apunta a
