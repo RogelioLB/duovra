@@ -159,13 +159,17 @@ process.exit(0);
 "#, child = child.to_string_lossy()));
     let started = sim.send("claude", "hola");
     let msg_id = started["assistantMessage"]["id"].as_str().unwrap().to_owned();
-    let since = Instant::now();
+    // Se comprueba el ORDEN, no el reloj: el Run debe estar cerrado antes de que el descendiente
+    // escriba su marca (8 s después de nacer). Medir «< 8 s» desde el envío fallaba de forma
+    // intermitente con la suite en paralelo, porque la carga retrasa el arranque de Node, no el cierre.
+    // Si el cierre esperase al fin de la tubería, la marca ya existiría al cerrarse.
     let closed = sim.until("cierre del Run", Duration::from_secs(15), |s| {
         let m = s.message(&msg_id);
-        (m.status != "running").then_some(m)
+        (m.status != "running").then(|| (m, s.marker("late.written").exists()))
     }).await;
+    let (closed, late_already) = closed;
     assert_eq!(closed.status, "failed", "sin resultado el turno debe fallar: {:?}", closed.error);
-    assert!(since.elapsed() < Duration::from_secs(8), "el cierre esperó al descendiente: {:?}", since.elapsed());
+    assert!(!late_already, "el cierre esperó al descendiente");
     sim.until("escritura tardía del descendiente", Duration::from_secs(20), |s| s.marker("late.written").exists().then_some(())).await;
     tokio::time::sleep(Duration::from_millis(800)).await;
     let after = sim.message(&msg_id);
@@ -276,7 +280,7 @@ await sleep(20000);
 }
 
 impl Sim {
-    fn request(&self, conversation: &str, agent: &str, text: &str) -> SendRequest {
+    pub(crate) fn request(&self, conversation: &str, agent: &str, text: &str) -> SendRequest {
         serde_json::from_value(json!({
             "conversationId": conversation, "agent": agent,
             "model": if agent == "claude" { "haiku" } else { "gpt-6-luna" }, "effort": null, "text": text,

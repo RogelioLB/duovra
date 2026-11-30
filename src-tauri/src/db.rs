@@ -17,6 +17,7 @@ mod background_images;
 pub(crate) use background_images::parse_image_id as background_image_id;
 pub mod queue;
 pub(crate) mod pending_result;
+pub mod duo;
 pub mod insights;
 pub mod instructions;
 pub mod interactions;
@@ -370,7 +371,8 @@ const EMPTY_CONVERSATION: &str = "trim(conversations.draft, char(9, 10, 13, 32))
     AND NOT EXISTS(SELECT 1 FROM steer_attempts WHERE conversation_id=conversations.id)
     AND NOT EXISTS(SELECT 1 FROM provider_sessions WHERE conversation_id=conversations.id)
     AND NOT EXISTS(SELECT 1 FROM memories WHERE conversation_id=conversations.id)
-    AND NOT EXISTS(SELECT 1 FROM instructions WHERE conversation_id=conversations.id)";
+    AND NOT EXISTS(SELECT 1 FROM instructions WHERE conversation_id=conversations.id)
+    AND NOT EXISTS(SELECT 1 FROM duo_runs WHERE conversation_id=conversations.id)";
 
 pub(crate) const SCHEMA_VERSION: i64 = 2;
 
@@ -394,6 +396,8 @@ fn init_schema(conn: &mut Connection) -> Result<()> {
     )?;
     tx.execute_batch(instructions::SCHEMA)?;
     tx.execute_batch(prompts::SCHEMA)?;
+    // 1.0.13 · Duo Mode: tablas nuevas, sin cambiar user_version (una versión anterior las ignora).
+    tx.execute_batch(duo::SCHEMA)?;
     migrate(&tx)?;
     if !had_retirements {
         instructions::migrate_retirements(&tx)?;
@@ -484,6 +488,10 @@ impl Db {
         db.recover_pending_results()?;
         db.recover_interrupted()?;
         db.recover_interactions()?;
+        // Una ejecución Duo que no se pueda recuperar no impide abrir los datos: queda como estaba.
+        if let Err(err) = db.recover_duo() {
+            eprintln!("No se pudo recuperar Duo Mode: {err}");
+        }
         let _ = db.recover_background_images();
         Ok(db)
     }
@@ -748,6 +756,16 @@ impl Db {
         self.conn.lock().execute(
             "UPDATE conversations SET work_modes=json_set(CASE WHEN json_valid(work_modes) THEN work_modes ELSE '{}' END, '$.' || ?2, ?3) WHERE id=?1",
             params![id, agent, mode],
+        )?;
+        Ok(())
+    }
+
+    /// Duo Mode activado en el compositor de esta conversación (1.0.13). Se guarda junto a los modos de
+    /// trabajo por agente con la clave `duo`, que ninguna versión anterior interpreta.
+    pub fn set_conversation_duo(&self, id: &str, enabled: bool) -> Result<()> {
+        self.conn.lock().execute(
+            "UPDATE conversations SET work_modes=json_set(CASE WHEN json_valid(work_modes) THEN work_modes ELSE '{}' END, '$.duo', ?2) WHERE id=?1",
+            params![id, if enabled { "on" } else { "off" }],
         )?;
         Ok(())
     }

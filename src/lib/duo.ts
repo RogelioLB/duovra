@@ -1,0 +1,428 @@
+/**
+ * Duo Mode (1.0.13): tipos, resolución de modelos y textos compartidos por el compositor, la
+ * conversación, Activity Center y Ajustes.
+ *
+ * La fuente de verdad es el backend (máquina de estados en SQLite). Esta capa solo interpreta lo que
+ * llega y prepara la configuración de una ejecución nueva a partir de los catálogos reales.
+ */
+import { tr } from '../i18n';
+import type { ModelInfo, Settings } from './types';
+import type { Permissions } from './permissions';
+
+export type DuoModality = 'quick' | 'verified' | 'autonomous';
+export type DuoRole = 'architect' | 'builder' | 'reviewer';
+export type DuoPhaseKind = 'plan' | 'build' | 'review' | 'fix';
+export type DuoState =
+  | 'created' | 'planning' | 'awaitingApproval' | 'preparingHandoff' | 'building' | 'validating' | 'reviewing' | 'fixing'
+  | 'awaitingIntervention' | 'paused' | 'cancelling' | 'cancelled' | 'completed' | 'completedWithNotes' | 'incomplete' | 'failed';
+
+export const DUO_MODALITIES: DuoModality[] = ['quick', 'verified', 'autonomous'];
+export const DUO_TERMINAL: DuoState[] = ['cancelled', 'completed', 'completedWithNotes', 'incomplete', 'failed'];
+export const DUO_RUNNING: DuoState[] = ['planning', 'building', 'reviewing', 'fixing'];
+
+export interface RoleConfig { model: string; effort: string | null }
+
+export interface DuoConfig {
+  architect: RoleConfig;
+  builder: RoleConfig;
+  reviewer: RoleConfig;
+  approval: 'manual' | 'auto';
+  maxCycles: number;
+  maxMinutes: number;
+  maxRetries: number;
+  tokenBudget: number | null;
+  builderPermissions?: Permissions;
+}
+
+export interface DuoPhase {
+  id: string;
+  duoId: string;
+  seq: number;
+  kind: DuoPhaseKind;
+  cycle: number;
+  attempt: number;
+  agent: 'claude' | 'codex';
+  model: string;
+  effort: string | null;
+  status: 'starting' | 'running' | 'done' | 'failed' | 'cancelled' | 'interrupted';
+  runId: string | null;
+  userMessageId: string | null;
+  messageId: string | null;
+  contract: unknown;
+  problems: { path: string; message: string }[] | null;
+  warnings: string[] | null;
+  evidence: DuoEvidence | null;
+  instructions: unknown[] | null;
+  error: string | null;
+  startedAt: number;
+  finishedAt: number | null;
+}
+
+export interface DuoEvidence {
+  before?: string | null;
+  after?: string | null;
+  readOnlyViolation?: boolean;
+  changes?: { git: boolean; changed?: { code: string; path: string }[]; stat?: string; truncated?: boolean; hidden?: string[] };
+  commands?: { command: string; exitCode: number | null; status: string }[];
+  tests?: { command: string; declared: string; level: EvidenceLevel; exitCode: number | null }[];
+  files?: { path: string; declared: string | null; level: EvidenceLevel }[];
+  reportValid?: boolean;
+  preExistingChanges?: number;
+}
+
+export type EvidenceLevel = 'declared' | 'observed' | 'verified' | 'contradicted' | 'pending';
+
+export interface DuoInstruction { id: string; text: string; at: number; deliveredTo: string | null }
+
+export interface DuoPlan {
+  contract: string;
+  objective: string;
+  scope?: { in?: string[]; out?: string[] };
+  functionalRequirements?: { id: string; text: string }[];
+  technicalRequirements?: { id: string; text: string }[];
+  constraints?: string[];
+  architectureDecisions?: { decision: string; rationale?: string }[];
+  relevantFiles?: { path: string; reason?: string }[];
+  phases: { id: string; title: string; tasks: { id: string; title: string; detail?: string; dependsOn?: string[]; files?: string[] }[] }[];
+  acceptanceCriteria: { id: string; text: string }[];
+  tests?: { id: string; description: string; command?: string }[];
+  risks?: { text: string; mitigation?: string }[];
+  edgeCases?: string[];
+  forbiddenOperations?: string[];
+  pendingDecisions?: { question: string; blocking?: boolean; options?: string[] }[];
+  completionConditions?: string[];
+}
+
+export interface DuoFinding {
+  id: string;
+  severity: 'blocking' | 'major' | 'minor' | 'suggestion' | 'disagreement';
+  file?: string | null;
+  line?: number | null;
+  description: string;
+  impact?: string;
+  evidence?: string;
+  fix?: string;
+}
+
+export interface DuoReview {
+  contract: string;
+  verdict: 'approved' | 'approved_with_notes' | 'changes_required' | 'blocked' | 'incomplete';
+  scopeReviewed?: string[];
+  requirements?: { id: string; status: 'met' | 'unmet' | 'partial' | 'unverified'; evidence?: string }[];
+  findings?: DuoFinding[];
+  testsAssessment?: string;
+  notReviewed?: string[];
+}
+
+export interface DuoSummary {
+  outcome: DuoState;
+  objective: string;
+  modality: DuoModality;
+  phases: { kind: DuoPhaseKind; agent: string; model: string; status: string; cycle: number; durationMs: number | null }[];
+  changes: DuoEvidence['files'] | null;
+  tests: DuoEvidence['tests'] | null;
+  requirements: { id: string; status: string; evidence?: string }[];
+  detected: number;
+  fixed: number;
+  pending: { id: string; severity: string; description: string; file?: string | null; line?: number | null }[];
+  cycles: number;
+  durationMs: number;
+  usage: { phase: DuoPhaseKind; agent: string; model: string; cycle: number; inputTokens?: number | null; outputTokens?: number | null; cachedInputTokens?: number | null }[];
+  verification: 'reviewed' | 'reviewedWithNotes' | 'reviewedWithIssues' | 'observed' | 'declared' | 'unverified';
+}
+
+export interface DuoRun {
+  id: string;
+  conversationId: string;
+  projectId: string;
+  worktreeId: string | null;
+  root: string;
+  modality: DuoModality;
+  state: DuoState;
+  config: DuoConfig & { claudeAccount?: string | null; codexAccount?: string | null };
+  request: string;
+  anchorMessageId: string | null;
+  plan: DuoPlan | null;
+  planVersion: number;
+  planWarnings: string[] | null;
+  approval: { required: boolean; reasons: string[]; blocking: string[]; sensitive: string[]; decision: { by: 'user' | 'auto'; at: number; planVersion: number; changes?: string } | null } | null;
+  instructions: DuoInstruction[];
+  cycles: number;
+  retries: number;
+  currentPhase: string | null;
+  resume: string | null;
+  detail: string | null;
+  pauseRequested: boolean;
+  limitReached: 'duration' | 'cycles' | 'tokens' | null;
+  baseline: unknown;
+  summary: DuoSummary | null;
+  revision: number;
+  createdAt: number;
+  updatedAt: number;
+  deadline: number | null;
+  finishedAt: number | null;
+}
+
+export interface DuoView { run: DuoRun; phases: DuoPhase[] }
+
+export type DuoAction =
+  | { kind: 'approve' } | { kind: 'requestChanges'; feedback: string } | { kind: 'instruct'; text: string }
+  | { kind: 'cancel' } | { kind: 'pause' } | { kind: 'resume'; confirmEffects?: boolean } | { kind: 'finish' } | { kind: 'rerunReview' };
+
+export const isTerminal = (s: DuoState) => DUO_TERMINAL.includes(s);
+export const isRunning = (s: DuoState) => DUO_RUNNING.includes(s);
+
+// ---------- Ajustes ----------
+
+export const DUO_KEYS = {
+  modality: 'duo.modality',
+  approval: 'duo.approval',
+  maxCycles: 'duo.maxCycles',
+  maxMinutes: 'duo.maxMinutes',
+  maxRetries: 'duo.maxRetries',
+  tokenBudget: 'duo.tokenBudget',
+  architect: 'duo.architect',
+  builder: 'duo.builder',
+  reviewer: 'duo.reviewer',
+  fallback: 'duo.fallback',
+} as const;
+
+export const DUO_DEFAULTS = { modality: 'verified' as DuoModality, approval: 'manual' as const, maxCycles: 3, maxMinutes: 60, maxRetries: 1 };
+
+export function duoModality(settings: Settings): DuoModality {
+  const v = settings[DUO_KEYS.modality];
+  return DUO_MODALITIES.includes(v as DuoModality) ? (v as DuoModality) : DUO_DEFAULTS.modality;
+}
+
+function num(v: unknown, fallback: number, min: number, max: number) {
+  return typeof v === 'number' && Number.isFinite(v) && v >= min && v <= max ? Math.round(v) : fallback;
+}
+
+export function duoLimits(settings: Settings) {
+  const budget = settings[DUO_KEYS.tokenBudget];
+  return {
+    approval: settings[DUO_KEYS.approval] === 'auto' ? 'auto' as const : 'manual' as const,
+    maxCycles: num(settings[DUO_KEYS.maxCycles], DUO_DEFAULTS.maxCycles, 0, 10),
+    maxMinutes: num(settings[DUO_KEYS.maxMinutes], DUO_DEFAULTS.maxMinutes, 5, 480),
+    maxRetries: num(settings[DUO_KEYS.maxRetries], DUO_DEFAULTS.maxRetries, 0, 3),
+    tokenBudget: typeof budget === 'number' && budget >= 10_000 ? Math.round(budget) : null,
+  };
+}
+
+// ---------- Modelos preferidos ----------
+
+/** Preferencia de cada papel: Claude Opus para pensar y revisar, Codex Sol para construir. */
+const PREFERRED: Record<DuoRole, { agent: 'claude' | 'codex'; family: string; effort: string | null }> = {
+  architect: { agent: 'claude', family: 'opus', effort: 'high' },
+  builder: { agent: 'codex', family: 'sol', effort: null },
+  reviewer: { agent: 'claude', family: 'opus', effort: 'high' },
+};
+
+export const ROLE_AGENT: Record<DuoRole, 'claude' | 'codex'> = { architect: 'claude', builder: 'codex', reviewer: 'claude' };
+
+/** El nombre de familia aparece como palabra en el identificador o la etiqueta del catálogo. */
+function isFamily(m: ModelInfo, family: string): boolean {
+  const words = `${m.id} ${m.label}`.toLowerCase().split(/[^a-z0-9]+/);
+  return words.includes(family);
+}
+
+/**
+ * Modelo preferido según el catálogo real de la cuenta. No fija versiones: elige el alias exacto
+ * (`opus`) si existe; si no, el predeterminado del catálogo cuando es de la familia; si no, el
+ * primero de la familia en el orden del proveedor (los catálogos listan primero los recientes).
+ */
+export function preferredModel(role: DuoRole, models: ModelInfo[]): ModelInfo | null {
+  const { family } = PREFERRED[role];
+  const exact = models.find((m) => m.id.toLowerCase() === family);
+  if (exact) return exact;
+  const def = models.find((m) => m.isDefault && isFamily(m, family));
+  if (def) return def;
+  return models.find((m) => isFamily(m, family)) ?? null;
+}
+
+export function preferredEffort(role: DuoRole, model: ModelInfo | null | undefined): string | null {
+  if (!model || !model.efforts.length) return null;
+  const wanted = PREFERRED[role].effort;
+  if (wanted && model.efforts.includes(wanted)) return wanted;
+  if (model.defaultEffort && model.efforts.includes(model.defaultEffort)) return model.defaultEffort;
+  return null;
+}
+
+export const FAMILY_LABEL: Record<DuoRole, string> = { architect: 'Claude Opus', builder: 'Sol', reviewer: 'Claude Opus' };
+
+export type RoleResolution =
+  | { status: 'ok'; model: ModelInfo; effort: string | null; source: 'setting' | 'preferred' | 'fallback'; note?: string }
+  | { status: 'unavailable'; reason: string; alternatives: ModelInfo[] }
+  | { status: 'loading' };
+
+function readRole(settings: Settings, key: string): RoleConfig | null {
+  const v = settings[key] as Partial<RoleConfig> | undefined;
+  return v && typeof v.model === 'string' && v.model ? { model: v.model, effort: typeof v.effort === 'string' ? v.effort : null } : null;
+}
+
+/**
+ * Configuración efectiva de un papel. Nunca sustituye en silencio: si el modelo elegido o el preferido
+ * no está en el catálogo, solo se usa el modelo alternativo que el usuario autorizó en Ajustes, y se
+ * indica; sin él, el papel queda «no disponible» con su motivo y alternativas compatibles.
+ */
+export function resolveRole(role: DuoRole, models: ModelInfo[] | null, settings: Settings): RoleResolution {
+  if (!models) return { status: 'loading' };
+  const chosen = readRole(settings, DUO_KEYS[role]);
+  const fallback = ((settings[DUO_KEYS.fallback] ?? {}) as Partial<Record<DuoRole, RoleConfig>>)[role];
+  const fit = (cfg: RoleConfig, m: ModelInfo) => (cfg.effort && m.efforts.includes(cfg.effort) ? cfg.effort : preferredEffort(role, m));
+  if (chosen) {
+    const m = models.find((x) => x.id === chosen.model);
+    if (m) return { status: 'ok', model: m, effort: fit(chosen, m), source: 'setting' };
+  } else {
+    const m = preferredModel(role, models);
+    if (m) return { status: 'ok', model: m, effort: preferredEffort(role, m), source: 'preferred' };
+  }
+  const wanted = chosen?.model ?? FAMILY_LABEL[role];
+  if (fallback?.model) {
+    const m = models.find((x) => x.id === fallback.model);
+    if (m) return { status: 'ok', model: m, effort: fit(fallback, m), source: 'fallback', note: tr('«{wanted}» no está disponible en esta cuenta: se usa el modelo alternativo que autorizaste.', { wanted }) };
+  }
+  return {
+    status: 'unavailable',
+    reason: tr('«{wanted}» no figura en el catálogo de esta cuenta.', { wanted }),
+    alternatives: models.slice(0, 6),
+  };
+}
+
+/** Nombre corto de un modelo para la cadena del compositor («Opus → Sol → Opus»). */
+export function shortModel(m: ModelInfo | null | undefined): string {
+  if (!m) return '—';
+  const label = (m.label || m.id).replace(/^(claude|gpt)[-\s]*/i, '');
+  for (const family of ['opus', 'sonnet', 'haiku', 'fable', 'sol', 'luna', 'terra', 'astra']) {
+    if (label.toLowerCase().split(/[^a-z0-9]+/).includes(family)) return family[0].toUpperCase() + family.slice(1);
+  }
+  return label.length > 14 ? `${label.slice(0, 13)}…` : label;
+}
+
+export function modalityLabel(m: DuoModality): string {
+  return m === 'quick' ? tr('Planificar y construir') : m === 'verified' ? tr('Verificado') : tr('Autónomo');
+}
+
+export function modalityHint(m: DuoModality): string {
+  return m === 'quick'
+    ? tr('Claude planifica y Codex construye. Más rápido, sin revisión independiente.')
+    : m === 'verified'
+      ? tr('Claude planifica, Codex construye y Claude revisa los cambios efectivos.')
+      : tr('Además, Codex corrige lo que encuentre Claude hasta cumplir los criterios o agotar los límites.');
+}
+
+export function stateLabel(s: DuoState): string {
+  switch (s) {
+    case 'created': return tr('Preparando');
+    case 'planning': return tr('Planificando');
+    case 'awaitingApproval': return tr('Esperando aprobación');
+    case 'preparingHandoff': return tr('Preparando la transferencia');
+    case 'building': return tr('Construyendo');
+    case 'validating': return tr('Validando');
+    case 'reviewing': return tr('Revisando');
+    case 'fixing': return tr('Corrigiendo');
+    case 'awaitingIntervention': return tr('Necesita tu decisión');
+    case 'paused': return tr('En pausa');
+    case 'cancelling': return tr('Cancelando…');
+    case 'cancelled': return tr('Cancelado');
+    case 'completed': return tr('Completado');
+    case 'completedWithNotes': return tr('Completado con observaciones');
+    case 'incomplete': return tr('Incompleto');
+    case 'failed': return tr('Fallido');
+  }
+}
+
+export function stateTone(s: DuoState): 'active' | 'wait' | 'ok' | 'warn' | 'error' | 'muted' {
+  if (isRunning(s) || s === 'created' || s === 'preparingHandoff' || s === 'validating' || s === 'cancelling') return 'active';
+  if (s === 'awaitingApproval' || s === 'awaitingIntervention' || s === 'paused') return 'wait';
+  if (s === 'completed') return 'ok';
+  if (s === 'completedWithNotes' || s === 'incomplete') return 'warn';
+  if (s === 'failed') return 'error';
+  return 'muted';
+}
+
+export function phaseLabel(kind: DuoPhaseKind, cycle = 0): string {
+  switch (kind) {
+    case 'plan': return tr('Planificación');
+    case 'build': return tr('Construcción');
+    // «Revisión {n}» ya existe con el sentido de versión: aquí es la fase de revisión número n.
+    case 'review': return cycle > 0 ? `${tr('Revisión')} ${cycle + 1}` : tr('Revisión');
+    case 'fix': return tr('Corrección {n}', { n: cycle });
+  }
+}
+
+export function roleLabel(kind: DuoPhaseKind): string {
+  return kind === 'plan' ? tr('Arquitecto') : kind === 'review' ? tr('Revisor') : tr('Constructor');
+}
+
+export function verificationLabel(v: DuoSummary['verification']): string {
+  switch (v) {
+    case 'reviewed': return tr('Revisado por Claude dentro del alcance revisado');
+    case 'reviewedWithNotes': return tr('Revisado con observaciones');
+    case 'reviewedWithIssues': return tr('Revisado: quedan problemas');
+    case 'observed': return tr('Cambios observados por Duovra, sin revisión independiente');
+    case 'declared': return tr('Solo declarado por el agente');
+    case 'unverified': return tr('Sin verificar');
+  }
+}
+
+export function levelLabel(l: EvidenceLevel): string {
+  switch (l) {
+    case 'verified': return tr('Verificado');
+    case 'observed': return tr('Observado por Duovra');
+    case 'declared': return tr('Declarado por el agente');
+    case 'contradicted': return tr('Contradicho por lo observado');
+    case 'pending': return tr('Pendiente de comprobación');
+  }
+}
+
+/** Resultado que declaró el constructor para una prueba (no implica que se haya verificado). */
+export function testResultLabel(result: string): string {
+  switch (result) {
+    case 'passed': return tr('superada');
+    case 'failed': return tr('fallida');
+    case 'skipped': return tr('omitida');
+    case 'not_run': return tr('no ejecutada');
+    default: return result;
+  }
+}
+
+export function severityLabel(s: DuoFinding['severity']): string {
+  switch (s) {
+    case 'blocking': return tr('Bloqueante');
+    case 'major': return tr('Relevante');
+    case 'minor': return tr('Menor');
+    case 'suggestion': return tr('Sugerencia');
+    case 'disagreement': return tr('Desacuerdo de criterio');
+  }
+}
+
+/** Etapas que muestra la pista de progreso (sin porcentajes inventados). */
+export function stages(view: DuoView): { key: string; kind: DuoPhaseKind | 'result'; label: string; status: 'pending' | 'active' | 'done' | 'failed' | 'skipped'; phase?: DuoPhase }[] {
+  const { run, phases } = view;
+  const latest = (kind: DuoPhaseKind) => [...phases].reverse().find((p) => p.kind === kind);
+  const status = (p?: DuoPhase): 'pending' | 'active' | 'done' | 'failed' =>
+    !p ? 'pending' : p.status === 'done' ? 'done' : p.status === 'running' || p.status === 'starting' ? 'active' : 'failed';
+  const out: ReturnType<typeof stages> = [];
+  out.push({ key: 'plan', kind: 'plan', label: phaseLabel('plan'), status: status(latest('plan')), phase: latest('plan') });
+  const builds = phases.filter((p) => p.kind === 'build');
+  out.push({ key: 'build', kind: 'build', label: phaseLabel('build'), status: status(builds.at(-1)), phase: builds.at(-1) });
+  if (run.modality !== 'quick') {
+    out.push({ key: 'review', kind: 'review', label: phaseLabel('review'), status: status(latest('review')), phase: latest('review') });
+    const fix = latest('fix');
+    if (fix || run.modality === 'autonomous') {
+      out.push({ key: 'fix', kind: 'fix', label: fix ? phaseLabel('fix', fix.cycle) : tr('Corrección'), status: fix ? status(fix) : isTerminal(run.state) ? 'skipped' : 'pending', phase: fix });
+    }
+  }
+  const outcome = isTerminal(run.state) ? (run.state === 'completed' ? 'done' : run.state === 'completedWithNotes' ? 'done' : 'failed') : 'pending';
+  out.push({ key: 'result', kind: 'result', label: tr('Resultado'), status: outcome });
+  // Una fase de revisión posterior a una corrección cuenta como activa en su etapa.
+  return out;
+}
+
+/** Fase Duo de un mensaje del historial (por su nota de contexto o el mensaje de usuario anterior). */
+export function phaseOfNote(note: unknown): { duoId: string; phaseId: string; kind: DuoPhaseKind; display: string } | null {
+  const duo = (note as { duo?: { duoId?: string; phaseId?: string; kind?: string; display?: string } } | null)?.duo;
+  if (!duo?.duoId || !duo.phaseId || !duo.kind) return null;
+  return { duoId: duo.duoId, phaseId: duo.phaseId, kind: duo.kind as DuoPhaseKind, display: duo.display ?? '' };
+}

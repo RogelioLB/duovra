@@ -53,8 +53,8 @@ export interface SendOptions {
   providerCommand?: boolean;
 }
 
-export type SettingsSection = 'appearance' | 'conversations' | 'agents' | 'context' | 'accounts' | 'statistics' | 'updates' | 'data';
-export const SETTINGS_SECTIONS: readonly SettingsSection[] = ['appearance', 'conversations', 'agents', 'context', 'accounts', 'statistics', 'updates', 'data'];
+export type SettingsSection = 'appearance' | 'conversations' | 'agents' | 'duo' | 'context' | 'accounts' | 'statistics' | 'updates' | 'data';
+export const SETTINGS_SECTIONS: readonly SettingsSection[] = ['appearance', 'conversations', 'agents', 'duo', 'context', 'accounts', 'statistics', 'updates', 'data'];
 /** Secciones de 0.5.1 que se fusionaron: los enlaces antiguos llevan a su nueva sección. */
 const LEGACY_SECTION: Record<string, SettingsSection> = { general: 'conversations', models: 'agents', usage: 'accounts', background: 'appearance' };
 

@@ -6,6 +6,7 @@ import { mockIPC, mockWindows } from '@tauri-apps/api/mocks';
 import { invoke } from '@tauri-apps/api/core';
 import { emitFixture, installFixtureTransport } from '../lib/tauriTransport';
 import claudeRaw from '../test/fixtures/claude-catalog-2.1.316.json';
+import { DUO_SCENE, duoCommand, duoMessages } from './mockDuo';
 
 const QS = new URLSearchParams(location.search);
 const now = Date.now();
@@ -258,6 +259,9 @@ export function install(native = false) {
       if (inDatabase && localCommands.has(cmd)) return invoke(cmd, args);
       if (inDatabase && cmd === 'send_message') throw new Error('Los envíos están deshabilitados en la comprobación de persistencia.');
       const a = (args ?? {}) as Record<string, unknown>;
+      // Duo Mode (1.0.13): escenas con ?duo=… (solo interfaz).
+      const duo = duoCommand(cmd, a);
+      if (duo !== undefined) return duo;
       switch (cmd) {
         case 'distribution_info':
           return { version: '0.1.1', platform: 'Windows (x86_64)', reportingEnabled: false, updaterEnabled: MOCK_UPDATE };
@@ -286,7 +290,7 @@ export function install(native = false) {
           if (QS.get('escena') === 'cola') seedQueue('c1', Number(QS.get('pendientes') ?? 10));
           return {
             projects: projects.map((project) => ({ ...project })),
-            conversations: conversations.map((conversation) => ({ ...conversation })),
+            conversations: conversations.map((conversation) => ({ ...conversation, ...(DUO_SCENE !== null && conversation.id === 'c1' ? { title: 'Validación de correo con Duo', workModes: { duo: 'on' } } : QS.has('duoon') && conversation.id === 'c1' ? { workModes: { duo: 'on' } } : {}) })),
             worktrees: worktrees.map((worktree) => ({ ...worktree })),
             gitProjects: ['p1'],
             settings: { ...settings, 'ui.lastProjectId': 'p1', 'ui.lastConversationId': QS.get('escena') === 'inicio' ? 'c3' : QS.get('escena') === 'pregunta' ? 'c2' : 'c1' },
@@ -294,6 +298,12 @@ export function install(native = false) {
             activeRuns: [],
             appVersion: '0.1.0-dev',
           };
+        // Listas que el arnés no simulaba y el store recorre (antes provocaban un error en consola).
+        case 'pending_interactions':
+        case 'list_interactions':
+          return [];
+        case 'queue_overview':
+          return Object.keys(queues).map((cid) => ({ conversationId: cid, pending: queueOf(cid).entries.length, pauseReason: queueOf(cid).pauseReason }));
         case 'message_queue':
           return view(String(a.conversationId));
         case 'submit_message': {
@@ -361,7 +371,7 @@ export function install(native = false) {
           return index >= 0;
         }
         case 'list_messages':
-          return { messages: [...(a.conversationId === 'c1' ? messages : a.conversationId === 'c2' ? question : []), ...(extra[a.conversationId as string] ?? [])], sessions: [] };
+          return { messages: [...(a.conversationId === 'c1' ? DUO_SCENE ? duoMessages() : messages : a.conversationId === 'c2' ? question : []), ...(extra[a.conversationId as string] ?? [])], sessions: [] };
         case 'create_project': {
           const path = String(a.path);
           const project = { id: `p${++seq}`, name: String(a.name || path.split(/[\\/]/).pop()), path, createdAt: Date.now(), updatedAt: Date.now() };

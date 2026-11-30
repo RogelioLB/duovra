@@ -869,3 +869,59 @@ pub async fn import_sessions(
 pub fn queue_overview(studio: S<'_>) -> Res<Vec<Value>> {
     studio.db.queue_overview().map_err(e)
 }
+
+// ---------- Duo Mode (1.0.13) ----------
+
+#[tauri::command]
+pub async fn duo_start(studio: S<'_>, request: crate::duo::StartRequest) -> Res<Value> {
+    crate::duo::start(studio.inner(), request).await.map_err(e)
+}
+
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase", tag = "kind")]
+pub enum DuoActionInput {
+    Approve,
+    RequestChanges { feedback: String },
+    Instruct { text: String },
+    Cancel,
+    Pause,
+    Resume { #[serde(default)] confirm_effects: bool },
+    Finish,
+    RerunReview,
+}
+
+#[tauri::command]
+pub async fn duo_action(studio: S<'_>, duo_id: String, action: DuoActionInput) -> Res<Value> {
+    use crate::duo::Action;
+    let action = match action {
+        DuoActionInput::Approve => Action::Approve,
+        DuoActionInput::RequestChanges { feedback } => Action::RequestChanges(feedback),
+        DuoActionInput::Instruct { text } => Action::Instruct(text),
+        DuoActionInput::Cancel => Action::Cancel,
+        DuoActionInput::Pause => Action::Pause,
+        DuoActionInput::Resume { confirm_effects } => Action::Resume { confirm_effects },
+        DuoActionInput::Finish => Action::Finish,
+        DuoActionInput::RerunReview => Action::RerunReview,
+    };
+    crate::duo::act(studio.inner(), &duo_id, action).await.map_err(e)
+}
+
+/// Ejecuciones Duo de una conversación, con sus fases.
+#[tauri::command]
+pub fn duo_list(studio: S<'_>, conversation_id: String) -> Res<Vec<Value>> {
+    let runs = studio.db.duo_list(&conversation_id).map_err(e)?;
+    runs.iter().map(|r| crate::duo::view(&studio, r).map_err(e)).collect()
+}
+
+/// Ejecuciones activas o recientes de todas las conversaciones (Activity Center).
+#[tauri::command]
+pub fn duo_recent(studio: S<'_>) -> Res<Vec<Value>> {
+    let runs = studio.db.duo_recent(now_ms() - 24 * 3600 * 1000).map_err(e)?;
+    runs.iter().map(|r| crate::duo::view(&studio, r).map_err(e)).collect()
+}
+
+/// Duo activado en el compositor de esta conversación (se guarda con los modos de trabajo).
+#[tauri::command]
+pub fn set_conversation_duo(studio: S<'_>, conversation_id: String, enabled: bool) -> Res<()> {
+    studio.db.set_conversation_duo(&conversation_id, enabled).map_err(e)
+}

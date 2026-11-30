@@ -2,6 +2,7 @@ import { AnimatePresence, LayoutGroup, motion, MotionConfig } from 'motion/react
 import { lazy, Suspense, useEffect, useState, type CSSProperties } from 'react';
 import { useStore } from './state/store';
 import { subscribeNotificationOpen, subscribeRunEvents } from './lib/events';
+import { subscribeDuoEvents } from './state/duo';
 import { useAppearance } from './hooks/useAppearance';
 import { useLayout } from './hooks/useLayout';
 import { usePreferences } from './hooks/usePreferences';
@@ -64,11 +65,17 @@ export default function App() {
       if (cancelled) f();
       else unOpen = f;
     });
+    let unDuo: (() => void) | undefined;
+    void subscribeDuoEvents().then((f) => {
+      if (cancelled) f();
+      else unDuo = f;
+    });
     void useStore.getState().init();
     return () => {
       cancelled = true;
       un?.();
       unOpen?.();
+      unDuo?.();
     };
   }, []);
 

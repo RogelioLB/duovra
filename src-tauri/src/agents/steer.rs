@@ -40,6 +40,7 @@ impl Studio {
                 review: None,
                 provider_command: false,
                 ahead_of_queue: false,
+                duo: None,
             };
             req.validate()?;
             let conv = self.db.get_conversation(&run.conversation_id)?;

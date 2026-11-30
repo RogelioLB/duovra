@@ -19,7 +19,7 @@ Nombre: **Duovra**. Proyecto open source con licencia MIT en `yagues1/duovra`; r
 - Completa cada release estable sincronizando y verificando la web oficial en ES/EN. Sigue [el procedimiento de publicación y sincronización](docs/RELEASE-WEB-SYNC.md).
 - No inventes resultados de pruebas, compatibilidad ni rendimiento: informa solo de lo que has ejecutado y verificado.
 - No copies credenciales, tokens ni archivos `.env` de otros proyectos.
-- No introduzcas servicios ni MCP de coordinación automática entre Claude y Codex: está descartado.
+- No introduzcas servicios, servidores ni MCP de coordinación entre Claude y Codex: está descartado. Duo Mode (1.0.13) coordina dentro de la aplicación, con las CLI oficiales del usuario y sin infraestructura externa; ver `docs/duo-mode-1.0.13.md`.
 - Documentación y comunicación en español; términos técnicos e identificadores en su forma original.
 
 ## Pruebas con proveedores reales (política permanente)

@@ -89,7 +89,21 @@ detección y tabla real de compatibilidad: [agent-capabilities.md](agent-capabil
 
 Una «cuenta» es un directorio de configuración de la CLI: `CODEX_HOME` para Codex y `CLAUDE_CONFIG_DIR` para Claude Code. La elegida se pasa como variable de entorno al lanzar la CLI; el inicio de sesión lo hace siempre la CLI oficial. SQLite solo guarda la etiqueta y la ruta.
 
+## Duo Mode (1.0.13)
+
+Duo Mode usa los mismos mecanismos oficiales descritos arriba; no añade protocolos:
+
+| Uso | Mecanismo | Estado |
+|---|---|---|
+| Planificación y revisión de solo lectura | `claude -p … --permission-mode manual --restricted --tools Read,Grep,Glob --strict-mcp-config --disallowedTools Edit,Write,NotebookEdit,MultiEdit,Bash,PowerShell,Agent,Task,WebFetch,WebSearch,KillShell,BashOutput`; si llega `can_use_tool` de cualquier herramienta fuera de `Read`/`Grep`/`Glob`, Duovra responde `deny` | Medido con la CLI 2.1.325 real contra una API simulada (`scripts/qa/duo-readonly-claude-protocol.mjs`, sin inferencia): Write, Edit, Bash, PowerShell, Agent, Task, MCP y WebFetch no están disponibles aunque el usuario tenga reglas que los permitan y el host lo apruebe todo; `Read` fuera de la carpeta de trabajo se rechaza. Argumentos y denegación también en el simulador de Duo. Sin prueba con un modelo real. |
+| Construcción y corrección | `thread/start` / `turn/start` de Codex App Server con el sandbox y la aprobación de la conversación | Probado con el simulador de App Server. Sin prueba real. |
+| Cancelación | `turn/interrupt` (Codex) e `interrupt` + cierre forzado (Claude Code), igual que un turno normal | Probado con el simulador de App Server. |
+| Catálogos para elegir Opus y Sol | `initialize` (Claude Code) y `model/list` (Codex), sin coste | Consultados en este equipo el 30-11-2026: `opus` → `claude-opus-5-5`; `gpt-6.2-sol` predeterminado. |
+| Salida estructurada nativa | `--json-schema` (Claude Code) y `outputSchema` (Codex) | **No usada**: su comportamiento en streaming no está acreditado. Duo valida bloques cercados con contratos estrictos. |
+
+Detalle: [duo-mode-1.0.13.md](duo-mode-1.0.13.md).
+
 ## Lo que no hace
 
-- No hay coordinación automática ni delegación entre agentes. El contexto compartido solo se envía al agente que el usuario eligió para ese mensaje.
+- No hay coordinación externa: ni servicios, ni MCP, ni API de Duovra. Duo Mode solo encadena turnos de las CLI oficiales dentro de la aplicación y, fuera de Duo, el contexto compartido solo se envía al agente que el usuario eligió para ese mensaje.
 - No se simulan respuestas: si un agente falla, se muestra su error.

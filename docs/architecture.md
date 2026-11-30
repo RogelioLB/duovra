@@ -1,6 +1,6 @@
 # Arquitectura
 
-Aplicación de escritorio local para Windows: **Tauri 2** (backend Rust) + **React 19 / TypeScript** (WebView2). No hay servidor remoto ni servicio de coordinación entre agentes: el usuario elige a mano qué agente responde cada mensaje.
+Aplicación de escritorio local para Windows: **Tauri 2** (backend Rust) + **React 19 / TypeScript** (WebView2). No hay servidor remoto ni servicio de coordinación entre agentes: el usuario elige qué agente responde cada mensaje o activa Duo Mode (1.0.13), que encadena Claude Code y Codex dentro de la propia aplicación.
 
 ```
 ┌──────────────────────────── Interfaz (src/) ─────────────────────────────┐
@@ -25,6 +25,8 @@ Aplicación de escritorio local para Windows: **Tauri 2** (backend Rust) + **Rea
 │ agents/context.rs  Contexto compartido entre agentes                     │
 │ agents/codex.rs    Adaptador Codex App Server (JSON-RPC por stdio)       │
 │ agents/claude.rs   Adaptador Claude Code (`claude -p`, stream-json)      │
+│ duo/            Duo Mode (1.0.13): estados, contratos, transferencias,   │
+│                 evidencias y coordinador; tablas en db/duo.rs            │
 │ detect.rs       Detección de las CLIs instaladas                         │
 └──────────────────────────────────────────────────────────────────────────┘
 ```
@@ -37,6 +39,10 @@ Aplicación de escritorio local para Windows: **Tauri 2** (backend Rust) + **Rea
 4. La interfaz agrupa los deltas por fotograma (`lib/events.ts`) para no renderizar por token.
 5. Al terminar, el backend guarda el contenido, la cronología, el estado, el consumo y la referencia de sesión del proveedor. El progreso se guarda cada 1,5 s durante la ejecución.
 6. Si la aplicación se cierra con una ejecución activa, al abrirla se marca como interrumpida (el proceso del agente terminó con ella). La sesión del proveedor se conserva y el siguiente mensaje la reanuda.
+
+## Duo Mode (1.0.13)
+
+Una ejecución Duo encadena turnos ordinarios en la misma conversación: Claude Code planifica (solo lectura), Codex construye, Duovra valida con Git y los comandos observados, Claude revisa y Codex corrige. El estado vive en SQLite (`duo_runs`, `duo_phases`) con compare-and-set y una tabla de transiciones; `persist_finished` avisa al coordinador cuando una fase termina y este decide el siguiente paso o espera al usuario. No hay servicios ni procesos adicionales. Detalle completo: [duo-mode-1.0.13.md](duo-mode-1.0.13.md).
 
 ## Contexto compartido entre agentes
 

@@ -132,6 +132,13 @@ export const api = {
     invoke<void>('respond_approval', { approvalId, decision }),
   setConversationWorkMode: (conversationId: string, agent: AgentId, mode: WorkMode) =>
     invoke<void>('set_conversation_work_mode', { conversationId, agent, mode }),
+  // Duo Mode (1.0.13). Sin telemetría propia: cada fase es un turno normal y ya cuenta como tal.
+  duoStart: (request: { conversationId: string; text: string; modality: import('./duo').DuoModality; config: import('./duo').DuoConfig; attachments?: string[] }) =>
+    invoke<import('./duo').DuoView>('duo_start', { request }),
+  duoAction: (duoId: string, action: import('./duo').DuoAction) => invoke<import('./duo').DuoView>('duo_action', { duoId, action }),
+  duoList: (conversationId: string) => invoke<import('./duo').DuoView[]>('duo_list', { conversationId }),
+  duoRecent: () => invoke<import('./duo').DuoView[]>('duo_recent'),
+  setConversationDuo: (conversationId: string, enabled: boolean) => invoke<void>('set_conversation_duo', { conversationId, enabled }),
   listInteractions: (conversationId: string) => invoke<Interaction[]>('list_interactions', { conversationId }),
   pendingInteractions: () => invoke<Array<{ conversationId: string; count: number }>>('pending_interactions'),
   answerQuestion: (interactionId: string, answers: Answer[]) => trackOperation(invoke<void>('answer_question', { interactionId, answers }), 'questions', undefined),

@@ -45,11 +45,45 @@ async function catalogGate() {
   writeFileSync(join(root, 'catalog-' + agent + '.requested'), '');
   while (!existsSync(join(root, 'catalog-' + agent + '.release'))) await wait(20);
 }
+// ---- Duo Mode (1.0.13): contratos de plan, informe y revisión para el build QA. Etiquetas:
+// DUO-OK (aprueba), DUO-CYCLE (la 1.ª revisión pide corregir), DUO-ALWAYS (siempre pide corregir),
+// DUO-HOLD (la construcción espera `DUO-HOLD-BUILD.release`), DUO-BLOCK (decisión bloqueante) y
+// DUO-BADPLAN (plan sin bloque). La fase se deduce del último marcador de Duovra en el mensaje.
+const duoCount = (name) => { const f = join(root, 'duo-' + name + '.count'); const n = (existsSync(f) ? Number(readFileSync(f, 'utf8')) : 0) + 1; writeFileSync(f, String(n)); return n; };
+const duoPhase = (text) => [['format', 'Corrección de formato'], ['plan', 'Fase de planificación'], ['build', 'Fase de construcción'],
+  ['review', 'Fase de revisión'], ['fix', 'Ciclo de corrección']].map(([k, m]) => [k, text.lastIndexOf(m)]).sort((a, b) => b[1] - a[1]).find(([, i]) => i >= 0)?.[0] ?? null;
+const duoFence = (name, value) => '```' + name + '\n' + JSON.stringify(value) + '\n```';
+const duoPlan = (tag) => ({
+  contract: 'duovra.duo.plan/1', objective: 'Crear hola.txt con un saludo', scope: { in: ['hola.txt'], out: ['Cualquier otro archivo'] },
+  functionalRequirements: [{ id: 'FR1', text: 'hola.txt contiene un saludo con signo de exclamación' }], technicalRequirements: [],
+  constraints: ['Sin dependencias nuevas'], architectureDecisions: [], relevantFiles: [{ path: 'hola.txt', reason: 'archivo nuevo' }],
+  phases: [{ id: 'P1', title: 'Archivo', tasks: [{ id: 'T1', title: 'Crear hola.txt', files: ['hola.txt'] }] }],
+  acceptanceCriteria: [{ id: 'AC1', text: 'Existe hola.txt con «hola!»' }], tests: [{ id: 'X1', description: 'Comprobar el contenido', command: 'npm test' }],
+  risks: [], edgeCases: [], forbiddenOperations: ['git push'], completionConditions: ['AC1 cumplido'],
+  pendingDecisions: tag === 'DUO-BLOCK' ? [{ question: '¿Saludo en español o en inglés?', blocking: true }] : [],
+});
+const duoReview = (verdict, findings) => ({ contract: 'duovra.duo.review/1', verdict, scopeReviewed: ['hola.txt'],
+  requirements: [{ id: 'AC1', status: verdict === 'approved' ? 'met' : 'partial', evidence: 'hola.txt:1' }], findings, testsAssessment: 'npm test observado con código 0', notReviewed: [] });
+const duoMajor = [{ id: 'F1', severity: 'major', file: 'hola.txt', line: 1, description: 'Falta el signo de exclamación', impact: 'Incumple FR1', evidence: 'hola.txt:1', fix: 'Escribir «hola!»' }];
+function duoClaude(tag, text) {
+  const phase = duoPhase(text);
+  log({ type: 'duo', agent: 'claude', tag, phase });
+  if (phase === 'format') return text.slice(text.lastIndexOf('Corrección de formato')).includes('revisión') ? duoFence('duo-review', duoReview('approved', [])) : duoFence('duo-plan', duoPlan(tag));
+  if (phase === 'plan') return tag === 'DUO-BADPLAN' && duoCount(tag + '-plan') === 1 ? 'Este plan no trae el bloque del contrato.' : 'Plan listo.\n\n' + duoFence('duo-plan', duoPlan(tag));
+  if (phase === 'review') {
+    const n = duoCount(tag + '-review');
+    const v = tag === 'DUO-ALWAYS' || (tag === 'DUO-CYCLE' && n === 1) ? duoReview('changes_required', duoMajor) : duoReview('approved', []);
+    return 'Revisión hecha.\n\n' + duoFence('duo-review', v);
+  }
+  return 'Claude completó ' + tag;
+}
 const claudeTokens = { input_tokens: 120, cache_read_input_tokens: 1500, cache_creation_input_tokens: 300, output_tokens: 84 };
 const codexKeys = ['inputTokens', 'cachedInputTokens', 'cacheWriteInputTokens', 'outputTokens', 'reasoningOutputTokens', 'totalTokens'];
 const codexRequest = { inputTokens: 500, cachedInputTokens: 320, cacheWriteInputTokens: 0, outputTokens: 70, reasoningOutputTokens: 17, totalTokens: 570 };
 const profiles = [
   { value: 'haiku', displayName: 'Haiku 5.5', resolvedModel: 'claude-haiku-5-5', supportedEffortLevels: ['medium'] },
+  // Duo Mode (1.0.13): el arquitecto y el revisor preferidos usan el alias `opus`.
+  { value: 'opus', displayName: 'Opus 5.5', resolvedModel: 'claude-opus-5-5', supportedEffortLevels: ['medium', 'high'] },
 ];
 if (mode === '--version') {
   console.log(agent === 'claude' ? '2.1.325 (Claude Code)' : 'codex-cli 0.169.0');
@@ -127,7 +161,10 @@ if (mode === '--version') {
       log({ type: 'start', tag, model, effort: getFlag('--effort'), settings: getFlag('--settings'), cwd: process.cwd(), prompt: markers(prompt), sessionId });
       const insights = tag.startsWith('INSIGHTS-CLAUDE');
       emit({ type: 'system', subtype: 'init', session_id: sessionId, model: insights ? 'claude-haiku-5-5' : model });
-      if (insights) {
+      if (tag.startsWith('DUO-')) {
+        const body = duoClaude(tag, prompt);
+        setTimeout(() => finish(body), 220);
+      } else if (insights) {
         reportInsights();
         setTimeout(() => finish('Claude completó la comprobación de los eventos.'), 280);
       } else if (tag === 'CHAT-CLAUDE') {
@@ -182,6 +219,7 @@ if (mode === '--version') {
 } else if (agent === 'codex' && mode === 'app-server') {
   const active = new Map();
   const previous = new Map();
+  const threadCwd = new Map();
   const notify = (method, params) => emit({ method, params });
   const tokenPath = (threadId) => join(profile, threadId + '.tokens.json');
   const reportTokens = (run, times, repeat = true) => {
@@ -275,6 +313,7 @@ if (mode === '--version') {
       // La política del hilo viaja aquí; turn/start solo la repite si cambia (prepare_turn_policy).
       const id = randomUUID();
       log({ type: 'thread', threadId: id, sandbox: params.sandbox, approvalPolicy: params.approvalPolicy });
+      threadCwd.set(id, params.cwd ?? process.cwd());
       reply({ thread: { id }, model: params.model });
     }
     else if (method === 'thread/resume') reply({ thread: { id: params.threadId }, model: 'gpt-6-luna' });
@@ -305,6 +344,24 @@ if (mode === '--version') {
       if (old) {
         notify('turn/completed', old);
         log({ type: 'duplicate', tag, oldTurn: old.turn.id });
+      }
+      if (tag.startsWith('DUO-')) {
+        const phase = duoPhase(prompt);
+        const n = duoCount(tag + '-build');
+        const cwd = threadCwd.get(threadId) ?? process.cwd();
+        log({ type: 'duo', agent: 'codex', tag, phase, cwd });
+        const itemId = run.id + '-text';
+        notify('item/agentMessage/delta', { threadId, turnId: run.id, itemId, delta: 'Implemento el plan aprobado' });
+        const done = () => {
+          writeFileSync(join(cwd, 'hola.txt'), phase === 'fix' || tag === 'DUO-OK' || tag === 'DUO-HOLD' ? 'hola!\n' : 'hola\n');
+          notify('item/completed', { threadId, turnId: run.id, item: { id: 'duo-c' + n, type: 'commandExecution', command: 'npm test', cwd, status: 'completed', aggregatedOutput: '1 test ok', exitCode: 0, durationMs: 40, commandActions: [] } });
+          const report = { contract: 'duovra.duo.report/1', completedTasks: ['T1'], filesModified: n > 1 ? ['hola.txt'] : [], filesCreated: n > 1 ? [] : ['hola.txt'],
+            testsRun: [{ command: 'npm test', result: 'passed' }], deviations: [], needsAuthorization: [] };
+          finish(run, 'completed', 'Hecho.\n\n' + duoFence('duo-report', report));
+        };
+        if (tag === 'DUO-HOLD' && phase === 'build') run.timer = setInterval(() => { if (released('DUO-HOLD-BUILD')) { clearInterval(run.timer); done(); } }, 40);
+        else setTimeout(done, 400);
+        continue;
       }
       if (tag === 'MASCOT-CODEX') {
         const at = (it, done) => notify(done ? 'item/completed' : 'item/started', { threadId, turnId: run.id, item: it });
