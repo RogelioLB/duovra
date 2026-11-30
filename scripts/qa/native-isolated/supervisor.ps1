@@ -3,7 +3,8 @@ $script:qaSupervisorDir=$PSScriptRoot
 function Invoke-QaSupervised {
   param([string]$NodeScript,[string[]]$NodeArgs,[string]$Evidence,[string]$Root)
   $ErrorActionPreference='Stop'
-  $node=(Get-Command node.exe -CommandType Application -ErrorAction Stop).Source
+  # El primero del PATH, como lo resolvería la shell (un runner puede tener varios node.exe).
+  $node=(Get-Command node.exe -CommandType Application -ErrorAction Stop | Select-Object -First 1).Source
   $scratch="$Evidence.scratch"
   $sample="$Evidence.job.json"
   if ((Test-Path -LiteralPath $Evidence) -or (Test-Path -LiteralPath $scratch) -or (Test-Path -LiteralPath $sample)) { throw 'QA: session path already exists' }
