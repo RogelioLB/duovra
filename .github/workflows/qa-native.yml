@@ -38,6 +38,8 @@ jobs:
           workspaces: src-tauri
           key: qa-native
       - run: npm ci
+      # `generate_context!` exige la interfaz compilada (frontendDist) también para calentar Cargo.
+      - run: npm run build
       # Calienta las dependencias con el mismo perfil que el build supervisado (sin depuración y con la
       # característica qa-isolation). El binario acreditado lo compila después el propio lanzador.
       - name: Dependencias de Rust del build QA
