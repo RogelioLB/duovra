@@ -105,6 +105,11 @@ export const useDuo = create<DuoStore>((set, get) => ({
     try {
       const view = await api.duoStart({ conversationId, text, modality, config });
       get().upsert(view);
+      // Igual que un envío normal: el chat provisional pasa a definitivo. Sin esto no aparecía en la
+      // lista y «Nueva conversación» lo reutilizaba como vacío (QA nativa, 30-11-2026).
+      useStore.setState((s) => ({
+        conversations: s.conversations.map((c) => (c.id === conversationId ? { ...c, started: true, updatedAt: Date.now() } : c)),
+      }));
       return true;
     } catch (err) {
       state.toast(errorText(err), 'error');

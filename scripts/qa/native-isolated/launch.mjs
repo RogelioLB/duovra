@@ -391,6 +391,8 @@ try {
       await typeComposer('[QA:DUO-OK] Crea hola.txt con un saludo · '+marker);
       await sendComposer();
       const cid=await until(async()=>(await invoke('search_conversations',{query:marker})).find(r=>r.conversationId)?.conversationId,'conversación Duo',15000);
+      // Regresión: un chat iniciado con Duo deja de ser provisional y aparece en la barra lateral.
+      await until(()=>page.evaluate(()=>[...document.querySelectorAll('aside, nav, [role="navigation"]')].some(e=>e.textContent.includes('[QA:DUO-OK]'))),'chat Duo en la barra lateral',8000);
       const waiting=await duoUntil(cid,FINAL,'plan para aprobar');
       assert.equal(waiting.run.state,'awaitingApproval','sin aprobación manual: '+waiting.run.state);
       await until(()=>page.evaluate(()=>!!document.querySelector('.duo-card .duo-plan')),'plan visible en la tarjeta',8000);
