@@ -368,6 +368,9 @@ try {
       writeFileSync(join(projectDir,'README.md'),'# Proyecto QA de Duo\n');g(['add','.']);g(['commit','-q','-m','inicio']);
     });
     await step('Duo · compositor, modelos y aprobación manual desde la interfaz',async()=>{
+      // El Workbench del paso anterior es un diálogo abierto: se cierra antes de usar atajos.
+      await until(async()=>{if(!await page.evaluate(()=>!!document.querySelector('#workbench[open]')))return true;
+        await page.keyboard.press('Escape');await page.evaluate(()=>{if(document.querySelector('#workbench[open]'))document.querySelector('#workbench-toggle')?.click();});return false;},'cierre del Workbench',8000);
       // El runner usa el idioma de Windows (inglés): el recorrido fija el español desde Ajustes y al final
       // comprueba el cambio a inglés. Así también se ejercita el cambio de idioma en ambos sentidos.
       await page.keyboard.press('Control+Comma');
