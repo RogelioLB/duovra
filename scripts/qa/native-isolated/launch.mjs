@@ -56,7 +56,7 @@ assert(evidence===join(out,basename(ticket,'.json')+'-session.json'),'QA: eviden
 const result={mode,preflight:basename(ticket),supervisedPid:process.pid,startedAt:new Date().toISOString(),status:'starting',checks:[],cleanup:[]};
 const persist=()=>writeFileSync(evidence,JSON.stringify({...result,status:'awaiting-supervisor',provisionalStatus:result.status},null,2));
 persist();
-let spawnedAt=0, child, monitor, monitorReader, browser, watchdog, cdpPort, trustedBrowser=false, lastSample=0, pressure=null, stopped=false;
+let failPage=null, spawnedAt=0, child, monitor, monitorReader, browser, watchdog, cdpPort, trustedBrowser=false, lastSample=0, pressure=null, stopped=false;
 const resourceLog=join(out,basename(evidence,'.json')+'-resources.jsonl');
 function killOwned(proc) {
   if(!proc?.pid||proc.exitCode!==null||proc.signalCode!==null)return;
@@ -187,6 +187,7 @@ try {
       },spec.nonce);
       return blocked;
     }));
+    failPage=page;
     const invoke=async(command,args={})=>{
       safe();await browser.refresh();assert.equal(await authorizePage(browser,{...expected,activated:true}),page);safe();
       return page.evaluate(([c,a])=>window.__TAURI_INTERNALS__.invoke(c,a),[command,args]);
@@ -479,6 +480,15 @@ try {
 } catch(error) {
   result.status=error.code==='QA_RESOURCE_STOP'||pressure?'blocked-resource':'failed';
   result.error=String(error);
+  // Diagnóstico de interfaz: captura y estado del compositor y de Duo en el momento del fallo.
+  if(failPage&&trustedBrowser&&!pressure){
+    try{
+      await failPage.screenshot({path:join(out,basename(evidence,'.json')+'-fallo.png')});
+      result.failureDom=await failPage.evaluate(()=>({duoBtn:document.querySelector('.duo-btn')?.outerHTML?.slice(0,1500)??null,
+        composer:document.querySelector('.composer')?.innerText?.slice(0,800)??null,cards:document.querySelectorAll('.duo-card').length,
+        dialog:!!document.querySelector('dialog[open]'),toasts:[...document.querySelectorAll('[role="status"],[role="alert"]')].map(e=>e.textContent.trim()).filter(Boolean).slice(0,6)}));
+    }catch(e){result.failureDom={error:String(e)};}
+  }
   // Diagnóstico: si un fixture de proveedor no arranca, se reproduce con el mismo Node y el mismo entorno
   // mínimo que usa la aplicación (qa_isolation::Session::command) y se guarda su salida.
   if(/initialize/.test(result.error)&&result.root&&existsSync(join(result.root,'codex-fixture.mjs'))){
