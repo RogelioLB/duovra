@@ -35,6 +35,15 @@ fn clean_path(path: &Path) -> Result<PathBuf> {
     Ok(path.canonicalize()?)
 }
 
+/// Ruta sin el prefijo verbatim de Windows (`\\?\C:\…` → `C:\…`) cuando es una unidad local.
+fn plain_path(path: &Path) -> PathBuf {
+    let text = path.to_string_lossy();
+    match text.strip_prefix(r"\\?\") {
+        Some(rest) if rest.as_bytes().get(1) == Some(&b':') => PathBuf::from(rest),
+        _ => path.to_path_buf(),
+    }
+}
+
 fn exact(path: &Path, expected: &Path) -> Result<()> {
     ensure!(clean_path(path)? == expected, "QA: ruta no autorizada");
     Ok(())
@@ -222,7 +231,9 @@ impl Session {
         let mut cmd = match agent.filter(|_| exact(&self.node, &self.node).is_ok()) {
             Some(agent) => {
                 let mut cmd = tokio::process::Command::new(&self.node);
-                cmd.arg(program).arg(agent);
+                // La raíz está canonicalizada (`\\?\D:\…`). Node 22.23 no resuelve esa forma como script
+                // principal (`EISDIR: lstat 'D:'`, medido en el runner de CI): se pasa sin el prefijo.
+                cmd.arg(plain_path(program)).arg(agent);
                 cmd
             }
             None => tokio::process::Command::new(""),
@@ -595,6 +606,12 @@ mod tests {
         server.join().unwrap();
         assert!(closed(second), "la segunda conexión nunca se sirvió");
         assert!(TcpListener::bind(("127.0.0.1", port)).is_ok(), "el puerto queda libre al terminar");
+    }
+    #[test]
+    fn la_ruta_del_fixture_se_pasa_sin_prefijo_verbatim() {
+        assert_eq!(plain_path(Path::new(r"\\?\D:\a\qa\codex-fixture.mjs")), PathBuf::from(r"D:\a\qa\codex-fixture.mjs"));
+        assert_eq!(plain_path(Path::new(r"C:\qa\x.mjs")), PathBuf::from(r"C:\qa\x.mjs"));
+        assert_eq!(plain_path(Path::new(r"\\?\UNC\srv\x.mjs")), PathBuf::from(r"\\?\UNC\srv\x.mjs"));
     }
     #[test]
     fn identidad_feature_y_ventanas_deben_coincidir_antes_de_arrancar() {
