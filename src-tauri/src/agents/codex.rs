@@ -128,6 +128,7 @@ impl CodexServer {
 
         // stderr: se descarta salvo las últimas líneas, útiles para diagnosticar.
         let last_err = Arc::new(Mutex::new(Vec::<String>::new()));
+        let init_err_tail = last_err.clone();
         {
             let last_err = last_err.clone();
             tauri::async_runtime::spawn(async move {
@@ -176,8 +177,18 @@ impl CodexServer {
                     "capabilities": { "experimentalApi": true, "requestAttestation": false }
                 }),
             )
-            .await
-            .context("Codex App Server no respondió a initialize")?;
+            .await;
+        let init = match init {
+            Ok(v) => v,
+            Err(e) => {
+                // Si el proceso terminó, sus últimas líneas de stderr explican por qué (se leen en otra tarea).
+                tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+                let tail = init_err_tail.lock().join("\n");
+                let tail = tail.trim();
+                return Err(if tail.is_empty() { e.context("Codex App Server no respondió a initialize") }
+                    else { e.context(format!("Codex App Server no respondió a initialize. Salida de error: {}", tail.chars().rev().take(1500).collect::<String>().chars().rev().collect::<String>())) });
+            }
+        };
         *server.info.lock() = init;
         server.notify("initialized", Value::Null).await?;
         // Consulta de capacidad local: IDs inexistentes. El servidor nunca puede enrutar

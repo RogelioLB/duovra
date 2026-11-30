@@ -21,6 +21,11 @@ import { setTimeout as wait } from 'node:timers/promises';
 import { createInterface } from 'node:readline';
 
 const [agent, mode] = process.argv.slice(2);
+// Diagnóstico: el código de salida llega a la salida de error que Duovra conserva.
+process.on('exit', (code) => { if (code) process.stderr.write(`fixture ${agent} ${mode}: salida ${code}
+`); });
+process.on('uncaughtException', (e) => { process.stderr.write(`fixture ${agent} ${mode}: ${e?.stack ?? e}
+`); process.exit(70); });
 const root = process.env.DUOVRA_QUEUE_FIXTURE;
 if (!root) process.exit(2);
 const profile = (agent === 'codex' ? process.env.CODEX_HOME : process.env.CLAUDE_CONFIG_DIR);
