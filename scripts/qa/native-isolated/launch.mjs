@@ -5,6 +5,8 @@ import { createHash } from 'node:crypto';
 import { createReadStream, existsSync, mkdirSync, readFileSync, writeFileSync, realpathSync, unlinkSync, copyFileSync } from 'node:fs';
 import { resolve, dirname, join, basename } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { createRequire } from 'node:module';
+const require=createRequire(import.meta.url);
 import { freemem, tmpdir, homedir } from 'node:os';
 import { createServer } from 'node:net';
 import { createInterface } from 'node:readline';
@@ -475,6 +477,17 @@ try {
 } catch(error) {
   result.status=error.code==='QA_RESOURCE_STOP'||pressure?'blocked-resource':'failed';
   result.error=String(error);
+  // Diagnóstico: si un fixture de proveedor no arranca, se reproduce con el mismo Node y el mismo entorno
+  // mínimo que usa la aplicación (qa_isolation::Session::command) y se guarda su salida.
+  if(/initialize/.test(result.error)&&result.root&&existsSync(join(result.root,'codex-fixture.mjs'))){
+    try{
+      const env={SystemRoot:process.env.SystemRoot,WINDIR:process.env.WINDIR,DUOVRA_QUEUE_FIXTURE:result.root,CODEX_HOME:join(result.root,'profiles','codex-default'),
+        CLAUDE_CONFIG_DIR:join(result.root,'profiles','claude-default'),HOME:result.root,USERPROFILE:result.root,TMP:join(result.root,'tmp'),TEMP:join(result.root,'tmp')};
+      const probe=require('node:child_process').spawnSync(realpathSync(process.execPath),[join(result.root,'codex-fixture.mjs'),'codex','app-server'],
+        {cwd:join(result.root,'project'),env,input:'{"id":1,"method":"initialize","params":{}}\n',encoding:'utf8',timeout:10000,windowsHide:true});
+      result.fixtureProbe={status:probe.status,signal:probe.signal,stdout:String(probe.stdout).slice(0,2000),stderr:String(probe.stderr).slice(-4000),error:probe.error?String(probe.error):null};
+    }catch(e){result.fixtureProbe={error:String(e)};}
+  }
 } finally {
   stopped=true;
   clearInterval(watchdog);
