@@ -344,6 +344,13 @@ try {
     const clickText=(selector,re)=>page.evaluate(([s,r])=>{const el=[...document.querySelectorAll(s)].find(e=>new RegExp(r).test(e.textContent.trim())&&!e.disabled);if(!el)return false;el.click();return true;},[selector,re.source]);
     const typeComposer=text=>page.evaluate(t=>{const ta=document.querySelector('.composer-input');ta.focus();Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype,'value').set.call(ta,t);ta.dispatchEvent(new Event('input',{bubbles:true}));},text);
     const sendComposer=async()=>{await until(()=>page.evaluate(()=>{const b=document.querySelector('.send-btn');return !!b&&!b.disabled;}),'envío disponible',8000);await page.evaluate(()=>document.querySelector('.send-btn').click());};
+    // Chat nuevo y vacío (Ctrl+N es asíncrono) y Duo activado en ESE chat: se reintenta el clic hasta verlo encendido.
+    const newDuoChat=async()=>{
+      await page.keyboard.press('Escape');
+      await page.keyboard.press('Control+n');
+      await until(()=>page.evaluate(()=>!!document.querySelector('.composer-input')&&!!document.querySelector('.duo-btn')&&!document.querySelector('.msg-user')&&!document.querySelector('.duo-card')),'chat nuevo vacío',10000);
+      await until(()=>page.evaluate(()=>{const b=document.querySelector('.duo-btn');if(b.dataset.on)return true;b.click();return false;}),'Duo activado en el chat nuevo',10000);
+    };
     const roles={architect:{model:'opus',effort:'high'},builder:{model:'gpt-6.2-sol',effort:'high'},reviewer:{model:'opus',effort:'high'}};
     const ipcDuo=async(tag,modality,extra={})=>{
       const c=await invoke('create_conversation',{projectId:'qa-project',title:'QA Duo '+tag,worktreeId:null});
@@ -361,10 +368,16 @@ try {
       writeFileSync(join(projectDir,'README.md'),'# Proyecto QA de Duo\n');g(['add','.']);g(['commit','-q','-m','inicio']);
     });
     await step('Duo · compositor, modelos y aprobación manual desde la interfaz',async()=>{
+      // El runner usa el idioma de Windows (inglés): el recorrido fija el español desde Ajustes y al final
+      // comprueba el cambio a inglés. Así también se ejercita el cambio de idioma en ambos sentidos.
+      await page.keyboard.press('Control+Comma');
+      await until(()=>page.evaluate(()=>!!document.querySelector('.settings-dialog[open]')),'ajustes',8000);
+      await until(()=>clickText('.settings-dialog button, .settings-dialog [role="tab"], .settings-dialog a',/^(Apariencia|Appearance)$/),'Apariencia',5000);
+      await until(()=>clickText('.settings-dialog [role="radio"]',/^Español$/),'Español',5000);
+      await until(()=>page.evaluate(()=>/Idioma de la interfaz/.test(document.querySelector('.settings-dialog').innerText)),'interfaz en español',5000);
       await page.keyboard.press('Escape');
-      await page.keyboard.press('Control+n');
-      await until(()=>page.evaluate(()=>!!document.querySelector('.composer-input')&&!!document.querySelector('.duo-btn')),'botón Duo',8000);
-      await page.evaluate(()=>document.querySelector('.duo-btn').click());
+      await until(()=>page.evaluate(()=>!document.querySelector('.settings-dialog[open]')),'cierre de ajustes',5000);
+      await newDuoChat();
       const chain=await until(()=>page.evaluate(()=>{const b=document.querySelector('.duo-btn[data-on]');const t=b?.querySelector('.duo-btn-chain')?.textContent??'';return b&&t&&!t.includes('…')?t:null;}),'cadena de modelos',15000);
       assert.match(chain,/Opus.*Sol.*Opus/,'cadena: '+chain);
       await shotDuo('compositor');
@@ -404,9 +417,7 @@ try {
       result.duo.ui={chain,roles:menu.map(r=>r.text),phases:done.phases.map(p=>p.kind+':'+p.agent+':'+p.model),verification:done.run.summary.verification};
     });
     await step('Duo · construcción retenida: streaming, instrucción, Activity Center y detención desde la interfaz',async()=>{
-      await page.keyboard.press('Control+n');
-      await until(()=>page.evaluate(()=>!!document.querySelector('.duo-btn')),'compositor',8000);
-      if(!await page.evaluate(()=>!!document.querySelector('.duo-btn[data-on]')))await page.evaluate(()=>document.querySelector('.duo-btn').click());
+      await newDuoChat();
       const marker='QA-DUO-HOLD-'+crypto.randomUUID();
       await typeComposer('[QA:DUO-HOLD] Crea hola.txt · '+marker);
       await sendComposer();
