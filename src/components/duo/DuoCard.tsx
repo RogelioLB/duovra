@@ -253,7 +253,11 @@ function ResultSummary({ view }: { view: DuoView }) {
   const measured = s.usage.some((u) => u.inputTokens != null || u.outputTokens != null);
   return (
     <div className="duo-result">
-      <p className="duo-verification" data-level={s.verification}><Check size={13} aria-hidden />{verificationLabel(s.verification)}</p>
+      <p className="duo-verification" data-level={s.verification}>
+        {/* La marca solo acompaña a un resultado acreditado; los demás llevan el aviso (QA nativa). */}
+        {['reviewed', 'reviewedWithNotes', 'observed'].includes(s.verification) ? <Check size={13} aria-hidden /> : <CircleAlert size={13} aria-hidden />}
+        {verificationLabel(s.verification)}
+      </p>
       <dl className="duo-facts">
         <div><dt>{tr('Requisitos')}</dt><dd>{s.requirements.length ? tr('{met} de {n} cumplidos', { met, n: s.requirements.length }) : '—'}</dd></div>
         <div><dt>{tr('Problemas')}</dt><dd>{tr('Detectados: {d} · corregidos: {f} · pendientes: {p}', { d: s.detected, f: s.fixed, p: s.pending.length })}</dd></div>

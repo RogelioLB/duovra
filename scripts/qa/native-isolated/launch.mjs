@@ -457,7 +457,9 @@ try {
       assert.equal(b.run.state,'incomplete');assert.equal(b.run.limitReached,'cycles');assert.equal(b.run.summary.pending.length,1);
       const q=await ipcDuo('DUO-OK','quick');
       const c=await duoUntil(q.cid,end,'rápido');
-      assert.equal(c.run.state,'completed');assert.deepEqual(c.phases.map(p=>p.kind),['plan','build']);assert.equal(c.run.summary.verification,'observed');
+      assert.equal(c.run.state,'completed');assert.deepEqual(c.phases.map(p=>p.kind),['plan','build']);
+      // Sin Git (el build aislado no lo deja ejecutar), Planificar y construir solo puede ser «declarado».
+      assert.equal(c.run.summary.verification,'declared');
       const blk=await ipcDuo('DUO-BLOCK','verified');
       const d=await duoUntil(blk.cid,FINAL,'decisión bloqueante');
       assert.equal(d.run.state,'awaitingApproval','la continuación automática debe detenerse');
