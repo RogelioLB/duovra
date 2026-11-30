@@ -350,7 +350,9 @@ try {
       return {cid:c.id,id:v.run.id};
     };
     result.duo={};
-    const projectDir=boot.projects[0].path;
+    // La raíz QA está canonicalizada (`\\?\D:\…`); Node 22.23 no la resuelve con realpath.
+    const plain=p=>p.replace(/^\\\\\?\\(?=[A-Za-z]:)/,'');
+    const projectDir=plain(boot.projects[0].path);
     await step('Duo · proyecto sintético con Git',async()=>{
       assert(realpathSync(projectDir).startsWith(realpathSync(spec.root)),'QA: proyecto fuera de la raíz sintética');
       const g=args=>execFileSync('git',args,{cwd:projectDir,encoding:'utf8',windowsHide:true,env:{...process.env,GIT_CEILING_DIRECTORIES:dirname(projectDir)}});
