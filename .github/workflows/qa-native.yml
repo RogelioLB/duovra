@@ -60,11 +60,13 @@ jobs:
       - name: Recorrido nativo (humo 1.0.12 y Duo Mode)
         shell: pwsh
         run: |
-          for ($i = 1; $i -le 3; $i++) {
+          # Tras el build, la E/S del disco del runner puede dar lecturas de página puntuales que el
+          # preflight (política sin cambios) bloquea; se espera a que se calme antes de cada intento.
+          $code = 2
+          for ($i = 1; $i -le 6 -and $code -eq 2; $i++) {
+            Start-Sleep -Seconds 45
             powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts/qa/native-isolated/launch.ps1 -Mode Run
             $code = $LASTEXITCODE
-            if ($code -ne 2) { break }
-            Start-Sleep -Seconds 20
           }
           exit $code
       - name: Evidencias
