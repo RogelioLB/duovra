@@ -132,7 +132,9 @@ try {
     safe();assert.equal(exit,0,'QA: build fallido');
     assert(existsSync(built)&&before===await sourceDigest(),'QA: fuente cambió durante build');
     mkdirSync(dirname(exe),{recursive:true});
-    copyFileSync(built,exe);copyFileSync(join(target,'debug','WebView2Loader.dll'),join(dirname(exe),'WebView2Loader.dll'));
+    copyFileSync(built,exe);
+    // Toolchain GNU: WebView2Loader.dll acompaña al ejecutable. Con MSVC (CI) el cargador va enlazado estáticamente.
+    const loader=join(target,'debug','WebView2Loader.dll');if(existsSync(loader))copyFileSync(loader,join(dirname(exe),'WebView2Loader.dll'));
     result.buildCandidate={schema:1,feature:'qa-isolation',source:before,sha256:await hashFile(exe)};
     result.status='build-passed';
   } else {
