@@ -21,7 +21,8 @@ const here=dirname(fileURLToPath(import.meta.url)), root=resolve(here,'../../..'
 // Rust); el binario acreditado se copia a una ruta propia que ninguna otra compilación escribe.
 // Sin caché propia en el worktree se reutiliza la de 1.0.12 (mismas dependencias; nunca `cargo clean`).
 const out=join(root,'output','qa','native-isolated'), ownTarget=join(root,'src-tauri','target');
-const target=existsSync(ownTarget)?ownTarget:resolve(root,'..','Duovra-1.0.12','src-tauri','target');
+const sharedTarget=resolve(root,'..','Duovra-1.0.12','src-tauri','target');
+const target=!existsSync(ownTarget)&&existsSync(sharedTarget)?sharedTarget:ownTarget;
 const built=join(target,'debug','duovra.exe'), exe=join(out,'bin','duovra-qa.exe'), buildProof=join(out,'build-proof.json');
 const get=name=>process.argv.find(a=>a.startsWith('--'+name+'='))?.slice(name.length+3);
 const ticket=resolve(get('preflight')??'missing'), mode=get('mode');
