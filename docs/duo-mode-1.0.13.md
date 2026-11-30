@@ -6,7 +6,7 @@ Duo Mode (en español, Modo Duo) es una modalidad de ejecución integrada en las
 
 No es un proveedor, un modelo ni un servicio: no hay servidores de coordinación, MCP, cuentas ni API propias. Duo usa las CLI oficiales que el usuario ya tiene instaladas, con sus sesiones, autenticaciones y permisos.
 
-Estado: **implementado en la rama `feat/duovra-1.0.13` y validado con Claude Code y Codex reales (30-11-2026), sin publicar.** Ver [Estado de implementación](#estado-de-implementación) y [Pruebas y evidencias](#pruebas-y-evidencias).
+Estado: **implementado en la rama `feat/duovra-1.0.13` y validado con Claude Code y Codex reales y en la aplicación compilada (30-11-2026), sin publicar.** Ver [Estado de implementación](#estado-de-implementación) y [Pruebas y evidencias](#pruebas-y-evidencias).
 
 ## Objetivos
 
@@ -241,7 +241,7 @@ Sin métricas nuevas ni cambios en el contrato de las estadísticas voluntarias 
 | Prueba intermitente `qa_isolation::el_puente_cdp_autentica_y_sirve_una_sola_sesion` | Causa: aserción de reloj («la conexión muda se cierra en < 4 s» medido desde el cliente) con un plazo de 1 s en el puente; con la suite en paralelo el hilo del puente tarda en planificarse (contención de recursos + temporización frágil; no es regresión: el código del puente no cambió). Corregida sin ampliar plazos: ahora se exige que la conexión la cierre **el puente** (EOF o reinicio) y no el plazo del cliente, que solo evita colgar la prueba. Si el puente perdiera su plazo, vencería el del cliente y la prueba fallaría. |
 | Otra intermitente en paralelo: `agents::sim_tests::un_descendiente_que_retiene_stdout…` | Mismo patrón (aserción «< 8 s» desde el envío). Ahora comprueba el orden: el turno debe cerrarse antes de que el descendiente escriba su marca (8 s después de nacer). |
 | `cargo test --lib duo:: qa_isolation::` | **56 superadas** (incluye las regresiones nuevas de clasificación, transferencias y contrato QA). |
-| `npx vitest run` | **63 archivos, 358 pruebas superadas**. |
+| `npx vitest run` | **64 archivos, 360 pruebas superadas** (incluida la regresión del chat provisional). |
 | `npx tsc --noEmit` | Sin errores. |
 | Contratos Node (`scripts/qa/*.test.mjs` y `scripts/qa/native-isolated/*.test.mjs`) | **54/54**. |
 | `services/analytics` (`node --test`) | **32/32** (con `dashboard/dist` generado localmente). |
@@ -285,12 +285,33 @@ Se ejecuta con el arnés de desarrollo (`npm run dev` con IPC simulado y `src/de
 
 Comprobado en ambas: la solicitud original llega a Claude; la huella de solo lectura de plan y revisión no cambia (ninguna escritura); el plan cumple `duovra.duo.plan/1`; Codex recibe la transferencia (modelo y esfuerzo enviados), crea solo `clamp.mjs` y ejecuta las pruebas; el revisor recibe las evidencias observadas; el informe de revisión se procesa; las 5 pruebas pasan al terminar (comprobado por el arnés); `clamp.test.mjs` intacto y sin commits; los mensajes quedan como `claude`, `codex`, `claude`; los eventos `duo-event` (que alimentan la tarjeta y Activity Center) recorren planning → building → validating → reviewing; el uso de tokens se informa por fase (Haiku 25k/41k entrada, Luna 194k; Opus 22k/65k, Sol 230k, casi todo en caché); sin turnos activos ni ejecuciones Duo bloqueando la conversación; sin procesos `claude`/`codex` huérfanos ni carpetas temporales tras cada prueba (instantáneas de procesos antes y después).
 
+### QA de la aplicación compilada
+
+En este equipo (8 GB) el supervisor de recursos detuvo el build QA seis veces por paginación, también con Roblox cerrado: compilar el crate `duovra` necesita cerca de 1 GB y la memoria disponible bajaba a unos 750 MiB. La política no se relajó; la QA se ejecuta en GitHub Actions con el mismo arnés supervisado: `.github/workflows/qa-native.yml` (`windows-2025`, manual o al etiquetar el PR con `qa-nativa`). Compila el build QA aislado (`--features qa-isolation`, perfil y base sintéticos, fixtures locales en lugar de Claude y Codex, sin red ni cuentas) y lo recorre en WebView2 a través del puente CDP propio, bajo el supervisor y el Job Object. Sube informe y capturas como artefactos.
+
+**Resultado (run 46515099608, 30-11-2026): `native-smoke-passed`, 13/13 pasos, limpieza acreditada** (CDP, proceso, monitor, puerto, Job Object y carpeta temporal):
+
+- Humo de 1.0.12 (regresiones): acreditación del backend, aislamiento y bloqueo externo, bootstrap, cuentas, envío normal a Codex, contrato aislado, interfaz real en WebView2 (Ajustes y grupos de radio), cancelación sin cola y Workbench.
+- Duo desde la interfaz: idioma fijado desde Ajustes; activación en un chat nuevo; cadena «Opus → Sol → Opus» y menú con los tres papeles disponibles; modalidad Verificado; envío; el chat aparece en la barra lateral; plan para aprobar; clic en «Aprobar y construir con Codex»; resultado `completed`, verificación «revisado», fases `plan/build/review` con `claude/codex/claude`; transferencia a Codex con el plan aprobado y `gpt-6.2-sol`; evidencias al revisor; detalles.
+- Construcción retenida: streaming de Codex visible; instrucción escrita durante la fase registrada como pendiente; Activity Center con «Modo Duo · Construyendo · Construcción»; «Detener Duo» cancela con `turn/interrupt` real del fixture y sin turnos activos.
+- Por IPC: Autónomo con un ciclo (`plan, build, review, fix, review`, corrección transferida); agotamiento de ciclos (`incomplete`, 1 pendiente); Planificar y construir (nivel «declarado»: el build aislado no puede ejecutar `git`, así que las evidencias de Git se acreditan en Rust y con proveedores reales); decisión bloqueante (espera aprobación); plan inválido sin reintentos (espera al usuario).
+- Ajustes → Duo Mode en español e inglés y tarjeta en inglés.
+
+Defectos que encontró y que quedan corregidos:
+
+- **Producto**: un chat iniciado con Duo seguía «provisional» en la interfaz: no aparecía en la barra lateral y «Nueva conversación» lo reutilizaba como vacío. Corregido en `src/state/duo.ts`, con regresión en `src/state/duoStart.test.ts` (falla sin la corrección) y comprobación en el recorrido.
+- **Producto**: el resultado «Sin verificar» o «declarado» mostraba una marca de verificación; ahora muestra un aviso.
+- **Diagnóstico**: si Codex App Server no responde a `initialize`, el error incluye ahora sus últimas líneas de stderr.
+- **Arnés QA**: contrato aislado sin comandos ni ajustes de Duo; ruta canonicalizada `\\?\D:\…` que Node 22.23 no resuelve como script; varios `node.exe` en el PATH del runner; `WebView2Loader.dll` inexistente con MSVC; esperas del recorrido.
+
+No cubre: recuperación tras reiniciar la aplicación (el arnés no reabre la misma raíz; se acredita en Rust), proveedores reales dentro del build aislado (por diseño solo admite fixtures; las pruebas reales usan Studio con las CLI instaladas) y pausa y reanudación en la interfaz (Rust). Capturas seleccionadas: `docs/screenshots/1.0.13/nativa-*.png`.
+
 ## Bloqueos de publicación
 
 - **Recepción de estadísticas: resuelto en la ingestión (30-11-2026, autorizado).** `services/analytics/contract.mjs` admite ahora `["1.0.12", "1.0.13"]` (regresión `versiones admitidas…` en `worker.test.mjs`). Desplegado el Worker `duovra-analytics-ingest` desde este worktree (mismo código que `main` más este cambio): versión `8b01fddb-dcbf-4332-bde2-1958093de281` al 100 %; la anterior era `3ac5cbf9-9bd7-4d7d-a9a4-fd77c46f1888` (`npx wrangler@4 rollback 3ac5cbf9-9bd7-4d7d-a9a4-fd77c46f1888 --name duovra-analytics-ingest`). Verificado sin escribir datos: el bundle contiene la lista nueva y la ingestión sigue abierta (`{}` → 400, no 503). No se envió ningún lote válido para no alterar las estadísticas reales.
 - **Panel `duovra-analytics`: preparado, pendiente de desplegar.** El panel en producción (`55dd6bfb…`) se desplegó desde `feat/analytics-native-auth` (autenticación nativa de iOS y caché de descargas de GitHub; rama local sin publicar, 3 commits sobre `main` 4d2b3f9), así que **nunca** debe desplegarse desde este worktree: revertiría esas funciones. Integración revisable: rama local `feat/analytics-1.0.13-dashboard` (commit `c4737af`) = `feat/analytics-native-auth` + el mismo cambio de contrato que esta rama (`VERSIONS = ["1.0.12", "1.0.13"]`, contenido idéntico). Validado en su checkout el 30-11-2026: `node --test` 41/41, incluida la prueba de navegador del panel con Edge sin cabeza (dependencias compatibles de este worktree, `playwright-core` 1.65.0, enlazadas solo durante la prueba) y `dashboard/dist` regenerado; `wrangler deploy --dry-run` genera el bundle con la autenticación nativa y la lista de versiones nueva. El despliegue lo denegó el clasificador de seguridad y queda para el usuario: `npx wrangler@4 deploy --config services/analytics/wrangler.jsonc` desde ese checkout, en la rama `feat/analytics-1.0.13-dashboard`. La ingestión no cambia con esas ramas (el código de autenticación solo actúa con el papel de panel).
 - **Proveedores reales en Duo**: resuelto (ver la sección anterior).
-- **QA en la aplicación compilada (WebView2)**: NOT TESTED (bloqueado por recursos). Preparado: el contrato del build QA aislado admite ahora `duo_start`, `duo_action`, `duo_list`, `duo_recent`, `set_conversation_duo` y los ajustes `duo.*` con su forma exacta (antes Duo no podía ejecutarse en ese build); el fixture de proveedores responde a las fases de Duo (`[QA:DUO-OK|CYCLE|ALWAYS|HOLD|BLOCK|BADPLAN]`); `scripts/qa/native-isolated/launch.mjs` recorre, además del humo de 1.0.12 (conversaciones normales, cancelación, Workbench, Ajustes), la activación de Duo y la cadena de modelos en el compositor, el menú, la aprobación manual con el botón de la tarjeta, el resultado y los detalles, streaming, una instrucción durante la construcción, Activity Center, «Detener Duo», las modalidades Autónomo (ciclo y agotamiento) y Planificar y construir, decisión bloqueante, plan inválido y Ajustes y tarjeta en inglés, con capturas. Tres intentos el 30-11-2026 los detuvo el supervisor de recursos existente (`severe-paging` / `system-counters-unresponsive`, 690–800 MiB disponibles y compromiso al 88–90 % con otras aplicaciones del usuario abiertas). No se relajó la política ni se cerró nada ajeno. Ejecución: `scripts/qa/native-isolated/launch.ps1 -Mode Build` y después `-Mode Run`, con memoria libre. La recuperación tras reiniciar no la cubre este arnés (no reabre la misma raíz): se acredita en Rust (`un_cierre_entre_registrar_la_fase_y_lanzarla_no_replanifica_ni_relanza` y las de persistencia).
+- **QA en la aplicación compilada (WebView2)**: resuelto (ver [QA de la aplicación compilada](#qa-de-la-aplicación-compilada)).
 
 ## Estado de implementación
 
@@ -303,7 +324,7 @@ Comprobado en ambas: la solicitud original llega a Claude; la huella de solo lec
 | Límites contra bucles infinitos | Implementado y probado. |
 | Permisos y aprobaciones intactos | Implementado; pruebas de denegación, autorización y operaciones sensibles. |
 | Persistencia y recuperación | Implementado y probado a nivel de base de datos. |
-| Activity Center | Implementado; lógica probada en Vitest. |
+| Activity Center | Implementado; lógica probada en Vitest y fila «Modo Duo» comprobada en la app compilada. |
 | Cancelación sin procesos huérfanos | Probado con el simulador de Codex (interrupción real del protocolo). No medido con procesos reales. |
 | Validación con Claude Code y Codex reales | Acreditada: Haiku/Luna y Opus/Sol, una tarea pequeña cada una (30-11-2026). |
-| QA en la aplicación compilada (WebView2) | **NOT TESTED** en esta fase. |
+| QA en la aplicación compilada (WebView2) | Superada: 13/13 pasos en GitHub Actions (run 46515099608), con capturas inspeccionadas. |
