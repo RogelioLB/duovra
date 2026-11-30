@@ -308,6 +308,8 @@ fn setting_allowed(key: &str, value: &Value) -> bool {
         "defaults.agent" | "ui.lastProjectId" | "ui.lastConversationId" | "ui.lastWorktreeId" |
         "ui.sidebarCollapsed" | "ui.language" | "ui.textScale" | "appearance.animations" |
         "appearance.intensity" | "appearance.hue" | "appearance.backdrop" |
+        // Preferencias visuales de Ajustes → Apariencia (el recorrido nativo usa el grupo de densidad).
+        "ui.density" | "ui.contrast" | "ui.readingSize" | "appearance.mascots" |
         "composer.fast" => value.is_null() || value.is_string() || value.is_boolean() || value.is_number(),
         // Duo Mode (1.0.13): solo la forma que escribe Ajustes → Duo Mode. Los modelos se validan
         // después contra el catálogo de los fixtures; ninguna clave toca rutas, cuentas ni permisos.
@@ -638,6 +640,7 @@ mod tests {
         assert!(setting_allowed("duo.architect", &json!({ "model": "haiku", "effort": "medium" })));
         assert!(setting_allowed("duo.builder", &json!({ "model": "gpt-6-luna", "effort": null })));
         assert!(setting_allowed("duo.fallback", &json!({ "reviewer": { "model": "haiku" } })));
+        assert!(setting_allowed("ui.density", &json!("compact")) && !setting_allowed("ui.density", &json!({ "x": 1 })));
         assert!(setting_allowed("duo.maxCycles", &json!(3)) && setting_allowed("duo.modality", &json!("autonomous")));
         for (key, value) in [("duo.architect", json!({ "model": "haiku", "path": "x.exe" })), ("duo.architect", json!("haiku")),
             ("duo.builder", json!({ "effort": "high" })), ("duo.fallback", json!({ "other": { "model": "x" } })),

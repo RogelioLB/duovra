@@ -347,8 +347,10 @@ try {
     // Chat nuevo y vacío (Ctrl+N es asíncrono) y Duo activado en ESE chat: se reintenta el clic hasta verlo encendido.
     const newDuoChat=async()=>{
       await page.keyboard.press('Escape');
-      await page.keyboard.press('Control+n');
-      await until(()=>page.evaluate(()=>!!document.querySelector('.composer-input')&&!!document.querySelector('.duo-btn')&&!document.querySelector('.msg-user')&&!document.querySelector('.duo-card')),'chat nuevo vacío',10000);
+      await until(async()=>{
+        if(await page.evaluate(()=>!!document.querySelector('.composer-input')&&!!document.querySelector('.duo-btn')&&!document.querySelector('.msg-user')&&!document.querySelector('.duo-card')))return true;
+        await clickText('button',/^(Nueva conversación|New conversation)$/);return false;
+      },'chat nuevo vacío',12000);
       await until(()=>page.evaluate(()=>{const b=document.querySelector('.duo-btn');if(b.dataset.on)return true;b.click();return false;}),'Duo activado en el chat nuevo',10000);
     };
     const roles={architect:{model:'opus',effort:'high'},builder:{model:'gpt-6.2-sol',effort:'high'},reviewer:{model:'opus',effort:'high'}};
@@ -358,15 +360,8 @@ try {
       return {cid:c.id,id:v.run.id};
     };
     result.duo={};
-    // La raíz QA está canonicalizada (`\\?\D:\…`); Node 22.23 no la resuelve con realpath.
-    const plain=p=>p.replace(/^\\\\\?\\(?=[A-Za-z]:)/,'');
-    const projectDir=plain(boot.projects[0].path);
-    await step('Duo · proyecto sintético con Git',async()=>{
-      assert(realpathSync(projectDir).startsWith(realpathSync(spec.root)),'QA: proyecto fuera de la raíz sintética');
-      const g=args=>execFileSync('git',args,{cwd:projectDir,encoding:'utf8',windowsHide:true,env:{...process.env,GIT_CEILING_DIRECTORIES:dirname(projectDir)}});
-      g(['init','-q']);g(['config','user.email','qa@qa.invalid']);g(['config','user.name','QA']);
-      writeFileSync(join(projectDir,'README.md'),'# Proyecto QA de Duo\n');g(['add','.']);g(['commit','-q','-m','inicio']);
-    });
+    // El build aislado solo permite ejecutar los fixtures (qa_isolation::Session::command): Duovra no puede
+    // lanzar `git`, así que las evidencias de Git se acreditan en Rust (sim_tests) y con proveedores reales.
     await step('Duo · compositor, modelos y aprobación manual desde la interfaz',async()=>{
       // El Workbench del paso anterior es un diálogo abierto: se cierra antes de usar atajos.
       await until(async()=>{if(!await page.evaluate(()=>!!document.querySelector('#workbench[open]')))return true;
