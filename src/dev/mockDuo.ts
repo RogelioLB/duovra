@@ -102,7 +102,7 @@ function build(name: string) {
   const terminal = ['completed', 'completedWithNotes', 'incomplete', 'cancelled', 'failed'].includes(s.state);
   const run = {
     id: 'duo1', conversationId: CID, projectId: 'p1', worktreeId: null, root: 'C:\\Users\\Demo\\Proyectos\\Demo', modality, state: s.state,
-    config: { architect: { model: 'opus', effort: 'high' }, builder: { model: 'gpt-6.1-sol', effort: 'medium' }, reviewer: { model: 'opus', effort: 'high' }, approval: 'manual', maxCycles: 3, maxMinutes: 60, maxRetries: 1, tokenBudget: null },
+    config: { architect: { model: 'opus', effort: 'high' }, builder: { model: 'gpt-6.1-sol', effort: 'medium' }, reviewer: { model: 'opus', effort: 'high' }, approval: 'manual', maxCycles: 3, maxMinutes: null, maxRetries: 1, tokenBudget: null },
     request: 'Añade validación de correo al formulario de registro y asegúrate de que el error sea accesible.',
     anchorMessageId: 'dup1', plan: PLAN, planVersion: 1,
     planWarnings: QS.has('sensibles') ? ['El plan propone operaciones que no pediste: publicar commits en un remoto. Revisa antes de aprobar.'] : [],

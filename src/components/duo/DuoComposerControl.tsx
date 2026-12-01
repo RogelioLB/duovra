@@ -1,10 +1,11 @@
 /**
- * Duo Mode en el compositor (1.0.13): un único botón. Apagado, muestra «Duo»; encendido, la cadena
- * de modelos («Duo · Opus → Sol → Opus») y abre un desplegable compacto con la modalidad, los
- * modelos de cada papel y la aprobación del plan. Los ajustes completos viven en Ajustes → Duo Mode.
+ * Duo Mode en el compositor (1.0.13, simplificado en 1.0.14): un único botón. Apagado, muestra «Duo»;
+ * encendido, la cadena de modelos y abre un menú con lo esencial: cómo trabaja (tres modalidades en
+ * lenguaje llano), si Codex empieza sin esperar tu aprobación del plan y los permisos de Codex, que se
+ * cambian aquí mismo con las mismas confirmaciones que en el compositor. Modelos y límites, en Ajustes.
  */
 import { useId, useRef, useState } from 'react';
-import { ChevronDown, Settings2, TriangleAlert } from 'lucide-react';
+import { ChevronDown, ChevronLeft, Settings2, ShieldCheck, TriangleAlert } from 'lucide-react';
 import { Popover, MenuItem, MenuLabel, MenuSeparator } from '../ui/Popover';
 import { DuoGlyph } from './DuoGlyph';
 import { tr, useTr } from '../../i18n';
@@ -12,10 +13,10 @@ import { useStore } from '../../state/store';
 import { api } from '../../lib/ipc';
 import { duoRoles, useDuo } from '../../state/duo';
 import { useAgentCatalog } from '../../hooks/useAgentCatalog';
-import { permissionSummary, permissionsFor } from '../../lib/permissions';
-import { effortLabel } from '../../lib/format';
+import { permissionSummary, permissionsFor, samePermissions } from '../../lib/permissions';
+import { PermissionMenu } from '../composer/PermissionMenu';
 import {
-  DUO_KEYS, DUO_MODALITIES, duoLimits, duoModality, modalityHint, modalityLabel, roleLabel, shortModel,
+  DUO_KEYS, DUO_MODALITIES, duoLimits, duoModality, modalityHint, modalityLabel, shortModel,
   type DuoModality, type DuoRole, type RoleResolution,
 } from '../../lib/duo';
 import type { Conversation } from '../../lib/types';
@@ -44,6 +45,9 @@ export function DuoComposerControl({ conv, onFocus }: { conv: Conversation; onFo
   const settings = useStore((s) => s.settings);
   // Los catálogos se cargan solo cuando Duo está activo o se abre el menú.
   const [open, setOpen] = useState(false);
+  const [view, setView] = useState<'main' | 'perm'>('main');
+  const setSetting = useStore((s) => s.setSetting);
+  const setPermissions = useStore((s) => s.setPermissions);
   useAgentCatalog('claude', enabled || open);
   useAgentCatalog('codex', enabled || open);
   useStore((s) => s.catalogs);
@@ -58,22 +62,6 @@ export function DuoComposerControl({ conv, onFocus }: { conv: Conversation; onFo
   const limits = duoLimits(settings);
   const codexPerms = permissionsFor(conv, 'codex', settings);
 
-  const roleRow = (role: DuoRole) => {
-    if (modality === 'quick' && role === 'reviewer') return null;
-    const r = roles[role];
-    const kind = role === 'architect' ? 'plan' : role === 'builder' ? 'build' : 'review';
-    return (
-      <div key={role} className="duo-role-row" data-status={r.status}>
-        <span className="duo-role-name">{roleLabel(kind)}</span>
-        <span className="duo-role-agent">{role === 'builder' ? 'Codex' : 'Claude Code'}</span>
-        <span className="duo-role-model" data-tip={r.status === 'unavailable' ? r.reason : r.status === 'ok' && r.note ? r.note : undefined}>
-          {r.status === 'ok' ? <>{r.model.label || r.model.id}{r.effort && <span className="faint"> · {effortLabel(r.effort).toLowerCase()}</span>}</>
-            : r.status === 'loading' ? tr('Consultando…') : <><TriangleAlert size={12} aria-hidden /> {tr('No disponible')}</>}
-        </span>
-      </div>
-    );
-  };
-
   return (
     <>
       <button
@@ -82,7 +70,7 @@ export function DuoComposerControl({ conv, onFocus }: { conv: Conversation; onFo
         className="duo-btn composer-picker"
         data-on={enabled || undefined}
         data-warn={(enabled && unavailable) || undefined}
-        onClick={() => (enabled ? setOpen(!open) : (setDuoEnabled(conv, true), onFocus()))}
+        onClick={() => (enabled ? (setView('main'), setOpen(!open)) : (setDuoEnabled(conv, true), onFocus()))}
         aria-haspopup={enabled ? 'menu' : undefined}
         aria-expanded={enabled ? open : undefined}
         aria-controls={enabled && open ? menuId : undefined}
@@ -97,25 +85,40 @@ export function DuoComposerControl({ conv, onFocus }: { conv: Conversation; onFo
       </button>
       <Popover composerMotion open={enabled && open} onClose={() => setOpen(false)} anchor={button.current} placement="top-start" width={340}
         menuId={menuId} ariaLabel={tr('Duo Mode')} className="composer-popup duo-menu">
-        <MenuLabel>{tr('Modalidad')}</MenuLabel>
+        {view === 'perm' ? (
+          <>
+            <MenuItem icon={<ChevronLeft size={14} strokeWidth={1.7} />} label={tr('Permisos de Codex en Duo')} onSelect={() => setView('main')} />
+            <MenuSeparator />
+            <PermissionMenu agent="codex" value={codexPerms} busy={false} open={view === 'perm'} onChange={(next) => {
+              if (!samePermissions(next, codexPerms)) setPermissions(conv.id, 'codex', next);
+              setView('main');
+            }} />
+          </>
+        ) : (<>
+        <MenuLabel>{tr('Cómo trabaja Duo')}</MenuLabel>
         {DUO_MODALITIES.map((m) => (
           <MenuItem key={m} selected={m === modality} label={<span className="send-option"><span>{modalityLabel(m)}{m === 'verified' ? ` · ${tr('recomendada')}` : ''}</span><small>{modalityHint(m)}</small></span>}
             onSelect={() => { setModality(conv.id, m); }} />
         ))}
         <MenuSeparator />
-        <MenuLabel>{tr('Modelos')}</MenuLabel>
-        <div className="duo-roles" role="presentation">
-          {(['architect', 'builder', 'reviewer'] as DuoRole[]).map(roleRow)}
-        </div>
-        <div className="perm-foot" role="note">
-          {limits.approval === 'manual' ? tr('Revisarás el plan antes de que Codex empiece.') : tr('Codex empieza si el plan es válido y no hay decisiones pendientes.')}
-          {' '}{tr('Permisos de Codex: {summary}.', { summary: permissionSummary('codex', codexPerms) })}
-          {modality === 'autonomous' && ` ${tr('Máximo {n} ciclos de corrección.', { n: limits.maxCycles })}`}
-          {' '}{tr('Duo comparte con ambos proveedores el contexto necesario de esta conversación.')}
+        <MenuItem selected={limits.approval === 'auto'}
+          label={<span className="send-option"><span>{tr('Empezar sin esperar mi aprobación')}</span><small>{limits.approval === 'auto'
+            ? tr('Codex empieza en cuanto el plan es válido. Se detiene si hay decisiones pendientes u operaciones que no pediste.')
+            : tr('Ahora revisas el plan antes de que Codex empiece.')}</small></span>}
+          onSelect={() => void setSetting(DUO_KEYS.approval, limits.approval === 'auto' ? 'manual' : 'auto')} />
+        <MenuItem icon={<ShieldCheck size={14} strokeWidth={1.7} />}
+          label={<span className="send-option"><span>{tr('Permisos de Codex')}</span><small>{permissionSummary('codex', codexPerms)}{tr(' · las autorizaciones se siguen pidiendo')}</small></span>}
+          onSelect={() => setView('perm')} />
+        <MenuSeparator />
+        <div className="duo-roles duo-roles-compact" role="note">
+          <span className="duo-chain-line">{chain}</span>
+          {unavailable && <span className="duo-warn"><TriangleAlert size={12} aria-hidden /> {tr('Hay un modelo no disponible')}</span>}
+          <span className="faint">{modality === 'autonomous' ? tr('Hasta {n} ciclos de corrección.', { n: limits.maxCycles }) + ' ' : ''}{tr('Duo comparte el contexto necesario con ambos agentes.')}</span>
         </div>
         <MenuSeparator />
         <MenuItem icon={<Settings2 size={14} strokeWidth={1.7} />} label={tr('Ajustes de Duo Mode…')} onSelect={() => { setOpen(false); useStore.getState().setView('settings', 'duo'); }} />
         <MenuItem icon={<DuoGlyph size={14} />} label={tr('Desactivar Duo Mode')} onSelect={() => { setOpen(false); setDuoEnabled(conv, false); onFocus(); }} />
+        </>)}
       </Popover>
     </>
   );

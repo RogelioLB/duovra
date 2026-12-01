@@ -5,6 +5,11 @@ import { getLocale } from './index';
  * completo y conservan los detalles variables, como rutas, modelos y errores de las CLIs.
  */
 const BACKEND_EN: Record<string, string> = {
+  // 1.0.14
+  'Revisión aprobada, pero quedan requisitos sin verificar. Puedes continuar para comprobarlos.': 'Review approved, but some requirements are still unverified. You can continue to check them.',
+  'Objetivo parcialmente cumplido: hay requisitos parciales o incumplidos. Puedes continuar desde el trabajo hecho.': 'Goal partially met: some requirements are partial or unmet. You can continue from the work done.',
+  'Solo se puede continuar una ejecución terminada con trabajo pendiente.': 'Only a finished run with pending work can be continued.',
+  'No hay una construcción terminada desde la que continuar.': 'There is no finished build to continue from.',
   // 1.0.12 (estabilidad)
   'Hay demasiadas vistas de Live Preview abiertas. Cierra o vuelve a integrar una ventana para abrir otra.': 'Too many Live Preview views are open. Close or re-attach a window to open another.',
   // 1.0.12 (estabilidad)
@@ -259,6 +264,8 @@ const BACKEND_EN: Record<string, string> = {
 };
 
 const BACKEND_PATTERNS: ReadonlyArray<readonly [RegExp, string]> = [
+  // 1.0.14
+  [/^La fase no tuvo actividad del proveedor durante (\d+) min y Duovra la detuvo\. Se conservan todos los avances: puedes repetirla o terminar aquí\.$/, 'The phase had no provider activity for $1 min and Duovra stopped it. All progress is kept: you can repeat it or finish here.'],
   // Duo Mode (1.0.13)
   [/^La fase falló: ([\s\S]+)$/, 'The phase failed: $1'],
   [/^No se pudo iniciar la fase: ([\s\S]+)$/, 'The phase could not start: $1'],

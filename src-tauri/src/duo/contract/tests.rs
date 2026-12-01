@@ -235,3 +235,23 @@ fn revision_malformada() {
     let outside = json!([{ "id": "F1", "severity": "minor", "file": "../x", "description": "x" }]);
     assert!(parse_review(&fenced(REVIEW_FENCE, &review_json("approved_with_notes", outside))).value.is_none());
 }
+
+
+#[test]
+fn el_objetivo_depende_de_los_requisitos_y_no_solo_del_veredicto() {
+    // Caso real de 1.0.13: «aprobado con observaciones» con requisitos parciales y sin verificar.
+    let review: Review = serde_json::from_value(json!({
+        "contract": "duovra.duo.review/1", "verdict": "approved_with_notes",
+        "requirements": [
+            { "id": "AC1", "status": "partial" }, { "id": "AC2", "status": "met" },
+            { "id": "AC3", "status": "unverified" }, { "id": "AC4", "status": "met" }
+        ]
+    })).unwrap();
+    let c = goal_counts(&review);
+    assert_eq!((c.met, c.partial, c.unmet, c.unverified), (2, 1, 0, 1));
+    assert_eq!(c.status(false), "partial");
+    assert_eq!(c.status(true), "blocked");
+    assert_eq!(GoalCounts { met: 3, unverified: 1, ..Default::default() }.status(false), "pending");
+    assert_eq!(GoalCounts { met: 3, ..Default::default() }.status(false), "met");
+    assert_eq!(GoalCounts::default().status(false), "pending");
+}

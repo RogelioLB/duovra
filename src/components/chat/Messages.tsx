@@ -21,7 +21,7 @@ import { normalizeError, type ErrorAction } from '../../lib/agentErrors';
 import { trBackend } from '../../i18n/backend';
 import { openSessionDialog } from '../sessions/SessionDialogHost';
 import { DuoGlyph } from '../duo/DuoGlyph';
-import { phaseLabel, roleLabel } from '../../lib/duo';
+import { duoExcerpt, duoProse, phaseLabel, roleLabel } from '../../lib/duo';
 import { useDuo } from '../../state/duo';
 
 /**
@@ -104,8 +104,12 @@ function DuoTransfer({ m, root }: { m: Message; root: string }) {
   const duo = m.contextNote!.duo!;
   const enter = useEnter(m.createdAt);
   const [open, setOpen] = useState(false);
+  const shown = useDuo((s) => !!s.showTransfers[duo.duoId]);
   const id = `duo-sent-${m.id}`;
   const original = duo.kind === 'plan' && duo.display && !duo.display.startsWith('Duovra ');
+  // 1.0.14: las transferencias internas entre agentes se ocultan; «Mostrar transferencias» en la
+  // tarjeta de Duo las recupera. La solicitud del usuario siempre se ve.
+  if (!original && !shown) return null;
   const to = m.agent === 'codex' ? 'Codex' : 'Claude Code';
   const sent = (
     <>
@@ -148,6 +152,7 @@ function duoDisplay(text: string): string {
   if (cycle) return tr('Duovra transfiere a Codex los hallazgos de la revisión (ciclo {n})', { n: cycle[1] });
   switch (text) {
     case 'Duovra transfiere el plan a Codex': return tr('Duovra transfiere el plan a Codex');
+    case 'Duovra pide a Codex completar lo pendiente': return tr('Duovra pide a Codex completar lo pendiente');
     case 'Duovra transfiere los cambios a Claude para revisarlos': return tr('Duovra transfiere los cambios a Claude para revisarlos');
     case 'Duovra transfiere a Claude los cambios pedidos al plan': return tr('Duovra transfiere a Claude los cambios pedidos al plan');
     case 'Duovra pide a Claude que corrija el formato del plan': return tr('Duovra pide a Claude que corrija el formato del plan');
@@ -435,6 +440,11 @@ export const AssistantMessage = memo(function AssistantMessage({ m, run }: { m: 
   const enter = useEnter(m.createdAt);
   const phase = run ? turnPhase(run) : null;
   const duoPhase = useDuoPhase(m);
+  const transfersShown = useDuo((s) => !!duoPhase && !!s.showTransfers[duoPhase.duoId]);
+  const [expanded, setExpanded] = useState(false);
+  // 1.0.14: una fase Duo terminada se lee como un resumen de una línea; la respuesta completa (sin los
+  // bloques de contrato, que resume la tarjeta) se despliega bajo demanda. Errores y cortes, siempre visibles.
+  const compact = !!duoPhase && !live && m.status === 'done' && !expanded && !transfersShown;
   return (
     <motion.article id={'turn-' + m.id} tabIndex={-1} aria-label={tr('Turno de {agent}', { agent: AGENT_NAME[agent] })}
       className="turn" data-agent={agent} data-status={status} {...enter} onContextMenu={(event) => openMessageMenu(event, m)}>
@@ -469,7 +479,18 @@ export const AssistantMessage = memo(function AssistantMessage({ m, run }: { m: 
         </span>
       </header>
 
+      {compact ? (
+        <div className="turn-body">
+          <div className="duo-phase-summary">
+            <span className="duo-phase-excerpt">{duoExcerpt(m.content) || tr('Fase terminada.')}</span>
+            <button type="button" className="duo-link" onClick={() => setExpanded(true)} aria-expanded={false}>{tr('Ver respuesta completa')}</button>
+          </div>
+        </div>
+      ) : (
       <div className="turn-body">
+        {duoPhase && !live && expanded && (
+          <button type="button" className="duo-link duo-phase-collapse" onClick={() => setExpanded(false)} aria-expanded>{tr('Contraer respuesta')}</button>
+        )}
         {live && !turn.segments.length && (
           <TurnActivity items={[]} run={run} messageId={m.id} />
         )}
@@ -486,7 +507,7 @@ export const AssistantMessage = memo(function AssistantMessage({ m, run }: { m: 
           // Notas de progreso y respuesta comparten componente: si un texto que se estaba escribiendo
           // pasa a ser nota porque llega otra operación, conserva su nodo y no parpadea.
           <div key={segment.key} data-find-id={findId(m.id, segment.item.id)} className="turn-prose" data-role={segment.kind}>
-            <Markdown text={segment.item.text ?? ''} streaming={live && segment.item.status === 'running'} />
+            <Markdown text={duoPhase ? duoProse(segment.item.text ?? '') : segment.item.text ?? ''} streaming={live && segment.item.status === 'running'} />
           </div>
         ))}
 
@@ -532,6 +553,7 @@ export const AssistantMessage = memo(function AssistantMessage({ m, run }: { m: 
           </footer>
         )}
       </div>
+      )}
     </motion.article>
   );
 });

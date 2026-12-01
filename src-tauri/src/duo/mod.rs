@@ -49,6 +49,9 @@ pub struct Binding {
     pub read_only: bool,
     /// Texto visible del mensaje de la fase (el título automático y la vista compacta lo usan).
     pub display: String,
+    /// Sesión nueva del proveedor (1.0.14): la revisión no reanuda la sesión de planificación, que
+    /// arrastra en cada turno todo lo que el arquitecto leyó. Los reintentos de formato sí la reanudan.
+    pub fresh_session: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Deserialize, Serialize)]
@@ -61,7 +64,6 @@ pub struct RoleConfig {
 
 fn default_approval() -> String { "manual".into() }
 fn default_cycles() -> i64 { 3 }
-fn default_minutes() -> i64 { 60 }
 fn default_retries() -> i64 { 1 }
 
 #[derive(Debug, Clone, PartialEq, Deserialize, Serialize)]
@@ -76,8 +78,10 @@ pub struct DuoConfig {
     pub approval: String,
     #[serde(default = "default_cycles")]
     pub max_cycles: i64,
-    #[serde(default = "default_minutes")]
-    pub max_minutes: i64,
+    /// Duración máxima opcional (1.0.14: sin límite por defecto). La protección frente a fases
+    /// bloqueadas es la vigilancia de inactividad (`STALL_MS`), no un límite de duración total.
+    #[serde(default)]
+    pub max_minutes: Option<i64>,
     /// Reintentos técnicos de formato (contrato no válido) por fase.
     #[serde(default = "default_retries")]
     pub max_retries: i64,
@@ -102,7 +106,7 @@ impl DuoConfig {
         if !(0..=10).contains(&self.max_cycles) {
             bail!("El máximo de ciclos debe estar entre 0 y 10.");
         }
-        if !(5..=480).contains(&self.max_minutes) {
+        if self.max_minutes.is_some_and(|m| !(5..=480).contains(&m)) {
             bail!("La duración máxima debe estar entre 5 y 480 minutos.");
         }
         if !(0..=3).contains(&self.max_retries) {
@@ -138,6 +142,8 @@ pub struct StartRequest {
 #[derive(Default)]
 pub struct Coordinator {
     locks: Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
+    /// Ejecuciones con vigilancia de inactividad activa (una tarea por ejecución).
+    guarded: Mutex<std::collections::HashSet<String>>,
 }
 
 impl Coordinator {
@@ -147,6 +153,15 @@ impl Coordinator {
 
     fn forget(&self, duo_id: &str) {
         self.locks.lock().remove(duo_id);
+    }
+
+    /// Registra la vigilancia de inactividad de una ejecución. `false` si ya tenía una.
+    fn guard(&self, duo_id: &str) -> bool {
+        self.guarded.lock().insert(duo_id.to_owned())
+    }
+
+    fn unguard(&self, duo_id: &str) {
+        self.guarded.lock().remove(duo_id);
     }
 }
 
@@ -174,6 +189,11 @@ fn step_of(kind: &str) -> &'static str {
 
 fn agent_of(kind: &str) -> &'static str {
     if kind == state::PHASE_BUILD || kind == state::PHASE_FIX { "codex" } else { "claude" }
+}
+
+/// Plazo de la ejecución a partir de la duración máxima opcional.
+fn deadline_from(minutes: Option<i64>) -> Option<i64> {
+    minutes.map(|m| now_ms() + m * 60_000)
 }
 
 fn config_of(run: &DuoRun) -> Result<DuoConfig> {
@@ -245,7 +265,7 @@ pub async fn start(studio: &Arc<Studio>, req: StartRequest) -> Result<Value> {
     let run = studio.db.duo_create(NewDuo {
         id: &id, conversation_id: &conv.id, project_id: &conv.project_id, worktree_id: conv.worktree_id.as_deref(),
         root: &root, modality: &req.modality, config: &config, request: req.text.trim(), baseline: &baseline,
-        deadline: Some(now_ms() + cfg.max_minutes * 60_000),
+        deadline: deadline_from(cfg.max_minutes),
     })?;
     // Telemetría: cada fase es un turno normal y ya cuenta con el contrato vigente (mensaje y familia de
     // modelo). Duo no tiene categoría propia y no se asigna a otra que la falsearía.
@@ -254,6 +274,21 @@ pub async fn start(studio: &Arc<Studio>, req: StartRequest) -> Result<Value> {
     let run = advance(studio, run, state::STEP_PLAN, None).await?;
     watchdog(studio, &run);
     view(studio, &run)
+}
+
+/// Historial sin los mensajes de una ejecución Duo (1.0.14): cada mensaje de usuario de una fase lleva
+/// en su nota el vínculo `duo.duoId`, y la respuesta del agente es el mensaje que le sigue.
+pub fn without_run(history: &[crate::db::Message], duo_id: &str) -> Vec<crate::db::Message> {
+    let mut out = Vec::with_capacity(history.len());
+    let mut skip_reply = false;
+    for m in history {
+        let ours = m.role == "user" && m.context_note["duo"]["duoId"].as_str() == Some(duo_id);
+        if ours { skip_reply = true; continue; }
+        if skip_reply && m.role == "assistant" { skip_reply = false; continue; }
+        skip_reply = false;
+        out.push(m.clone());
+    }
+    out
 }
 
 // ---------- Fases ----------
@@ -298,10 +333,15 @@ async fn start_phase(studio: &Arc<Studio>, run: DuoRun, kind: &str, attempt: i64
         }
         _ => {
             let plan = plan.as_ref().ok_or_else(|| anyhow!("No hay un plan validado."))?;
+            let continuing = extra == Some(CONTINUE);
             let review = phases.iter().rev().find(|p| p.kind == state::PHASE_REVIEW && p.status == "done")
-                .and_then(|p| serde_json::from_value::<contract::Review>(p.contract.clone()).ok())
-                .ok_or_else(|| anyhow!("No hay una revisión válida con hallazgos que corregir."))?;
-            handoff::fixer(&run, plan, &review, cycle, cfg.max_cycles, &pending)
+                .and_then(|p| serde_json::from_value::<contract::Review>(p.contract.clone()).ok());
+            let report = phases.iter().rev().find(|p| (p.kind == state::PHASE_BUILD || p.kind == state::PHASE_FIX) && p.status == "done")
+                .and_then(|p| serde_json::from_value::<contract::Report>(p.contract.clone()).ok());
+            if review.is_none() && !continuing {
+                bail!("No hay una revisión válida con hallazgos que corregir.");
+            }
+            handoff::fixer(&run, plan, review.as_ref(), report.as_ref(), cycle, cfg.max_cycles, &pending, continuing)
         }
     };
     let read_only = state::read_only_phase(kind);
@@ -325,7 +365,11 @@ async fn start_phase(studio: &Arc<Studio>, run: DuoRun, kind: &str, attempt: i64
         }
         Ok(())
     })?;
-    let display = handoff::display(kind, &run, cycle, attempt);
+    let display = if kind == state::PHASE_FIX && extra == Some(CONTINUE) {
+        "Duovra pide a Codex completar lo pendiente".to_owned()
+    } else {
+        handoff::display(kind, &run, cycle, attempt)
+    };
     let permissions = if agent == "claude" {
         Permissions { mode: Some("manual".into()), ..Default::default() }
     } else {
@@ -338,7 +382,10 @@ async fn start_phase(studio: &Arc<Studio>, run: DuoRun, kind: &str, attempt: i64
         // Los mensajes normales encolados esperan a que Duo termine: la fase va por delante de ellos.
         // Las pausas de revisión (reinicio, almacenamiento, intervención) siguen bloqueando el inicio.
         ahead_of_queue: true,
-        duo: Some(Binding { duo_id: run.id.clone(), phase_id: phase_id.clone(), kind: kind.into(), read_only, display }),
+        duo: Some(Binding {
+            duo_id: run.id.clone(), phase_id: phase_id.clone(), kind: kind.into(), read_only, display,
+            fresh_session: kind == state::PHASE_REVIEW && attempt == 0,
+        }),
     };
     let account = if agent == "claude" { cfg.claude_account.as_deref() } else { cfg.codex_account.as_deref() };
     let started = studio.provider_target(agent, account).and_then(|target| studio.start_duo_run(request, target));
@@ -422,7 +469,7 @@ async fn advance(studio: &Arc<Studio>, run: DuoRun, step: &str, extra: Option<&s
                 return finalize(studio, run, state::INCOMPLETE, Some("cycles"), "Se alcanzó el máximo de ciclos de corrección. Quedan hallazgos pendientes.").await;
             }
             let run = to_preparing(studio, run, state::STEP_FIX)?;
-            Box::pin(start_phase(studio, run, state::PHASE_FIX, 0, None)).await
+            Box::pin(start_phase(studio, run, state::PHASE_FIX, 0, extra)).await
         }
         state::STEP_REVIEW => {
             // Desde la validación, una espera o una ejecución reabierta se pasa directamente a revisar.
@@ -515,6 +562,13 @@ async fn on_phase_finished(studio: &Arc<Studio>, binding: &Binding, message_id: 
     })?;
     if run.state == state::CANCELLING {
         finalize(studio, run, state::CANCELLED, None, "Cancelada por el usuario. Se conservan los cambios realizados hasta ese momento.").await?;
+        return Ok(());
+    }
+    if run.limit_reached.as_deref() == Some(STALLED) {
+        // Fase detenida por inactividad (1.0.14): no es un resultado; el usuario decide si repetirla.
+        let run = studio.db.duo_update(&run.id, run.revision, |r| { r.limit_reached = None; Ok(()) })?;
+        let minutes = STALL_MS / 60_000;
+        intervene(studio, run, step_of(&phase.kind), &format!("La fase no tuvo actividad del proveedor durante {minutes} min y Duovra la detuvo. Se conservan todos los avances: puedes repetirla o terminar aquí.")).await?;
         return Ok(());
     }
     if run.limit_reached.is_some() {
@@ -683,10 +737,18 @@ async fn review_done(studio: &Arc<Studio>, run: DuoRun, phase: DuoPhase, content
     if violation {
         return intervene(studio, run, state::STEP_REVIEW, VIOLATION).await;
     }
-    let relevant = !review.relevant_findings().is_empty() || review.requirements.iter().any(|r| r.status == "unmet");
-    match review.verdict.as_str() {
-        "approved" => finalize(studio, run, state::COMPLETED, None, "Revisión aprobada dentro del alcance revisado.").await,
-        "approved_with_notes" => finalize(studio, run, state::COMPLETED_WITH_NOTES, None, "Revisión aprobada con observaciones no bloqueantes.").await,
+    // 1.0.14: el resultado depende de los requisitos, no solo del veredicto. Un requisito parcial o
+    // incumplido nunca se presenta como objetivo cumplido aunque el revisor apruebe.
+    let goals = contract::goal_counts(&review);
+    let relevant = !review.relevant_findings().is_empty() || goals.unmet + goals.partial > 0;
+    let verdict = match review.verdict.as_str() {
+        "approved" | "approved_with_notes" if goals.unmet + goals.partial > 0 => "changes_required",
+        other => other,
+    };
+    match verdict {
+        "approved" if goals.unverified == 0 => finalize(studio, run, state::COMPLETED, None, "Revisión aprobada dentro del alcance revisado.").await,
+        "approved" | "approved_with_notes" if goals.unverified > 0 => finalize(studio, run, state::COMPLETED_WITH_NOTES, None, "Revisión aprobada, pero quedan requisitos sin verificar. Puedes continuar para comprobarlos.").await,
+        "approved" | "approved_with_notes" => finalize(studio, run, state::COMPLETED_WITH_NOTES, None, "Revisión aprobada con observaciones no bloqueantes.").await,
         "changes_required" if !relevant => finalize(studio, run, state::COMPLETED_WITH_NOTES, None, "La revisión solo contiene sugerencias o desacuerdos de criterio: no justifican otro ciclo.").await,
         "changes_required" if run.modality == state::AUTONOMOUS => {
             if run.cycles >= cfg.max_cycles {
@@ -694,6 +756,7 @@ async fn review_done(studio: &Arc<Studio>, run: DuoRun, phase: DuoPhase, content
             }
             advance(studio, run, state::STEP_FIX, None).await
         }
+        "changes_required" if review.verdict != "changes_required" => finalize(studio, run, state::INCOMPLETE, None, "Objetivo parcialmente cumplido: hay requisitos parciales o incumplidos. Puedes continuar desde el trabajo hecho.").await,
         "changes_required" => intervene(studio, run, state::STEP_FIX, "La revisión pide correcciones. Puedes enviarlas a Codex o terminar con el resultado actual.").await,
         "blocked" => intervene(studio, run, state::STEP_REVIEW, "El revisor indica un bloqueo que requiere tu decisión.").await,
         _ => intervene(studio, run, state::STEP_REVIEW, "La revisión quedó incompleta: el resultado no se presenta como verificado.").await,
@@ -760,8 +823,17 @@ fn summarize(studio: &Studio, run: &DuoRun, outcome: &str) -> Result<Value> {
         (None, Some(p)) => json!(p.acceptance_criteria.iter().map(|c| json!({ "id": c.id, "status": "unverified", "evidence": "" })).collect::<Vec<_>>()),
         _ => json!([]),
     };
+    let goals = match last_review {
+        Some(r) => contract::goal_counts(r),
+        None => contract::GoalCounts { unverified: plan.as_ref().map(|p| p.acceptance_criteria.len()).unwrap_or(0), ..Default::default() },
+    };
+    let blocked = last_review.is_some_and(|r| r.verdict == "blocked") || outcome == state::CANCELLED || outcome == state::FAILED;
     Ok(json!({
         "outcome": outcome,
+        "goals": { "met": goals.met, "partial": goals.partial, "unmet": goals.unmet, "unverified": goals.unverified },
+        // Estado del objetivo (1.0.14): cumplido, parcial, bloqueado o pendiente de verificar.
+        "goal": goals.status(blocked),
+        "minor": last_review.map(|r| r.findings.iter().filter(|f| f.severity == "minor").count()).unwrap_or(0),
         "objective": plan.as_ref().map(|p| p.objective.clone()).unwrap_or_else(|| run.request.chars().take(400).collect()),
         "modality": run.modality,
         "phases": phases.iter().map(|p| json!({ "kind": p.kind, "agent": p.agent, "model": p.model, "status": p.status, "cycle": p.cycle,
@@ -788,7 +860,16 @@ pub enum Action {
     Resume { confirm_effects: bool },
     Finish,
     RerunReview,
+    /// Continuar desde el trabajo acumulado (1.0.14): corrige lo pendiente (requisitos parciales,
+    /// incumplidos o sin verificar y hallazgos, también los menores) con una instrucción opcional.
+    Continue(Option<String>),
 }
+
+/// Marca interna de la corrección pedida por el usuario al continuar.
+const CONTINUE: &str = "continue";
+/// Inactividad del proveedor tras la que Duovra detiene una fase y pregunta (1.0.14).
+pub const STALL_MS: i64 = 20 * 60_000;
+const STALLED: &str = "stalled";
 
 pub async fn act(studio: &Arc<Studio>, duo_id: &str, action: Action) -> Result<Value> {
     let lock = studio.duo.lock_for(duo_id);
@@ -799,7 +880,7 @@ pub async fn act(studio: &Arc<Studio>, duo_id: &str, action: Action) -> Result<V
             if run.state != state::AWAITING_APPROVAL { bail!("El plan no está esperando aprobación."); }
             let run = studio.db.duo_update(&run.id, run.revision, |r| {
                 r.approval["decision"] = json!({ "by": "user", "at": now_ms(), "planVersion": r.plan_version });
-                r.deadline = Some(now_ms() + config_of(r).map(|c| c.max_minutes).unwrap_or(60) * 60_000);
+                r.deadline = deadline_from(config_of(r).ok().and_then(|c| c.max_minutes));
                 Ok(())
             })?;
             let run = advance(studio, run, state::STEP_BUILD, None).await?;
@@ -877,7 +958,7 @@ pub async fn act(studio: &Arc<Studio>, duo_id: &str, action: Action) -> Result<V
                     }
                 }
                 let run = studio.db.duo_update(&run.id, run.revision, |r| {
-                    r.deadline = Some(now_ms() + config_of(r).map(|c| c.max_minutes).unwrap_or(60) * 60_000);
+                    r.deadline = deadline_from(config_of(r).ok().and_then(|c| c.max_minutes));
                     r.limit_reached = None;
                     Ok(())
                 })?;
@@ -906,7 +987,7 @@ pub async fn act(studio: &Arc<Studio>, duo_id: &str, action: Action) -> Result<V
             }
             let run = studio.db.duo_update(&run.id, run.revision, |r| {
                 r.retries = 0;
-                r.deadline = Some(now_ms() + config_of(r).map(|c| c.max_minutes).unwrap_or(60) * 60_000);
+                r.deadline = deadline_from(config_of(r).ok().and_then(|c| c.max_minutes));
                 r.limit_reached = None;
                 r.summary = Value::Null;
                 Ok(())
@@ -915,8 +996,77 @@ pub async fn act(studio: &Arc<Studio>, duo_id: &str, action: Action) -> Result<V
             watchdog(studio, &run);
             run
         }
+        Action::Continue(instruction) => {
+            if ![state::INCOMPLETE, state::COMPLETED_WITH_NOTES].contains(&run.state.as_str()) {
+                bail!("Solo se puede continuar una ejecución terminada con trabajo pendiente.");
+            }
+            if !studio.db.duo_phases(&run.id)?.iter().any(|p| (p.kind == state::PHASE_BUILD || p.kind == state::PHASE_FIX) && p.status == "done") {
+                bail!("No hay una construcción terminada desde la que continuar.");
+            }
+            studio.duo_conversation_ready(&run.conversation_id)?;
+            let text = instruction.map(|t| t.trim().to_owned()).filter(|t| !t.is_empty());
+            let run = studio.db.duo_update(&run.id, run.revision, |r| {
+                r.retries = 0;
+                r.limit_reached = None;
+                r.summary = Value::Null;
+                r.deadline = deadline_from(config_of(r).ok().and_then(|c| c.max_minutes));
+                // Continuar es una autorización expresa del usuario para un ciclo más.
+                if let Ok(mut cfg) = config_of(r) {
+                    if r.cycles >= cfg.max_cycles {
+                        cfg.max_cycles = r.cycles + 1;
+                        r.config = serde_json::to_value(&cfg).unwrap_or(r.config.clone());
+                    }
+                }
+                if let (Some(text), Some(list)) = (text.as_ref(), r.instructions.as_array_mut()) {
+                    list.push(json!({ "id": new_id(), "text": text, "at": now_ms(), "deliveredTo": null }));
+                }
+                Ok(())
+            })?;
+            let run = advance(studio, run, state::STEP_FIX, Some(CONTINUE)).await?;
+            watchdog(studio, &run);
+            run
+        }
     };
     view(studio, &result)
+}
+
+// ---------- Inactividad ----------
+
+/// Vigilancia de fases bloqueadas (1.0.14). Sustituye a la duración máxima como protección habitual:
+/// una tarea válida puede durar lo que necesite, pero una fase sin ningún evento del proveedor durante
+/// `STALL_MS` (y sin esperar una autorización o respuesta tuya) se detiene y Duo te pregunta.
+/// Una sola tarea por ejecución; termina al cerrarse la ejecución.
+fn stall_guard(studio: &Arc<Studio>, run: &DuoRun) {
+    if run.is_terminal() || !studio.duo.guard(&run.id) { return; }
+    let weak = Arc::downgrade(studio);
+    let duo_id = run.id.clone();
+    tauri::async_runtime::spawn(async move {
+        loop {
+            tokio::time::sleep(std::time::Duration::from_secs(30)).await;
+            let Some(studio) = weak.upgrade() else { return };
+            let Ok(run) = studio.db.duo_get(&duo_id) else { studio.duo.unguard(&duo_id); return };
+            if run.is_terminal() { studio.duo.unguard(&duo_id); return; }
+            if !state::is_running(&run.state) || run.limit_reached.is_some() { continue; }
+            let Some(phase) = run.current_phase.as_deref().and_then(|id| studio.db.duo_phase(id).ok()) else { continue };
+            let Some(active) = phase.run_id.as_deref().and_then(|id| studio.run(id)) else { continue };
+            if studio.run_waiting_user(&active.id) { continue; }
+            let last = active.state.lock().last_activity_ms.max(phase.started_at);
+            if !stalled(last, now_ms()) { continue; }
+            let lock = studio.duo.lock_for(&duo_id);
+            let guard = lock.lock().await;
+            let Ok(run) = studio.db.duo_get(&duo_id) else { continue };
+            if run.current_phase.as_deref() != Some(phase.id.as_str()) || !state::is_running(&run.state) { continue; }
+            let Ok(run) = studio.db.duo_update(&run.id, run.revision, |r| { r.limit_reached = Some(STALLED.into()); Ok(()) }) else { continue };
+            emit(&studio, &run);
+            drop(guard);
+            let _ = studio.cancel(&active.id).await;
+        }
+    });
+}
+
+/// La fase lleva `STALL_MS` sin eventos del proveedor.
+pub fn stalled(last_activity: i64, now: i64) -> bool {
+    now - last_activity >= STALL_MS
 }
 
 // ---------- Duración máxima ----------
@@ -925,6 +1075,7 @@ pub async fn act(studio: &Arc<Studio>, duo_id: &str, action: Action) -> Result<V
 /// incompleta) o termina directamente si no hay fase. Los estados de espera del usuario no vencen: la
 /// duración se renueva cuando el usuario aprueba o reanuda.
 fn watchdog(studio: &Arc<Studio>, run: &DuoRun) {
+    stall_guard(studio, run);
     let Some(deadline) = run.deadline else { return };
     if run.is_terminal() { return; }
     let studio = Arc::downgrade(studio);
@@ -962,10 +1113,17 @@ mod tests {
     #[test]
     fn valores_predeterminados_y_limites() {
         let c = cfg();
-        assert_eq!((c.approval.as_str(), c.max_cycles, c.max_minutes, c.max_retries), ("manual", 3, 60, 1));
+        // 1.0.14: sin duración máxima por defecto (la protección es la vigilancia de inactividad).
+        assert_eq!((c.approval.as_str(), c.max_cycles, c.max_minutes, c.max_retries), ("manual", 3, None, 1));
         assert!(c.validate().is_ok());
         let mut bad = cfg(); bad.max_cycles = 50; assert!(bad.validate().is_err());
-        let mut bad = cfg(); bad.max_minutes = 1; assert!(bad.validate().is_err());
+        let mut bad = cfg(); bad.max_minutes = Some(1); assert!(bad.validate().is_err());
+        let mut ok = cfg(); ok.max_minutes = Some(60); assert!(ok.validate().is_ok());
+        // Una configuración guardada por 1.0.13 conserva su límite.
+        let old: DuoConfig = serde_json::from_value(json!({
+            "architect": { "model": "opus" }, "builder": { "model": "sol" }, "reviewer": { "model": "opus" }, "maxMinutes": 60,
+        })).unwrap();
+        assert_eq!(old.max_minutes, Some(60));
         let mut bad = cfg(); bad.approval = "siempre".into(); assert!(bad.validate().is_err());
         let mut bad = cfg(); bad.builder.model = " ".into(); assert!(bad.validate().is_err());
         let mut bad = cfg(); bad.token_budget = Some(5); assert!(bad.validate().is_err());
@@ -973,4 +1131,32 @@ mod tests {
         let mut bad = cfg(); bad.builder_permissions = Some(Permissions { mode: Some("bypassPermissions".into()), ..Default::default() });
         assert!(bad.validate().is_err());
     }
+
+    #[test]
+    fn la_vigilancia_solo_salta_tras_veinte_minutos_sin_eventos() {
+        assert!(!stalled(1_000, 1_000 + STALL_MS - 1));
+        assert!(stalled(1_000, 1_000 + STALL_MS));
+    }
+
+    fn msg(seq: i64, role: &str, duo: Option<&str>) -> crate::db::Message {
+        crate::db::Message {
+            id: format!("m{seq}"), conversation_id: "c".into(), seq, role: role.into(), agent: Some("claude".into()), model: None,
+            effort: None, content: format!("contenido {seq}"), items: json!([]), status: "done".into(), error: None, usage: Value::Null,
+            context_note: duo.map(|d| json!({ "duo": { "duoId": d, "phaseId": "p", "kind": "plan" } })).unwrap_or(Value::Null),
+            attachments: Value::Null, created_at: seq, completed_at: Some(seq),
+        }
+    }
+
+    #[test]
+    fn las_fases_no_reenvian_los_mensajes_de_su_propia_ejecucion() {
+        let history = vec![
+            msg(1, "user", None), msg(2, "assistant", None),
+            msg(3, "user", Some("d1")), msg(4, "assistant", None),
+            msg(5, "user", Some("d0")), msg(6, "assistant", None),
+            msg(7, "user", Some("d1")), msg(8, "assistant", None),
+        ];
+        let kept: Vec<i64> = without_run(&history, "d1").iter().map(|m| m.seq).collect();
+        assert_eq!(kept, vec![1, 2, 5, 6], "la conversación previa y otras ejecuciones se conservan");
+    }
+
 }

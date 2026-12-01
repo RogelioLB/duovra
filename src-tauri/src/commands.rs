@@ -888,6 +888,8 @@ pub enum DuoActionInput {
     Resume { #[serde(default)] confirm_effects: bool },
     Finish,
     RerunReview,
+    /// 1.0.14: continuar desde el trabajo acumulado, con una instrucción opcional.
+    Continue { #[serde(default)] instruction: Option<String> },
 }
 
 #[tauri::command]
@@ -902,6 +904,7 @@ pub async fn duo_action(studio: S<'_>, duo_id: String, action: DuoActionInput) -
         DuoActionInput::Resume { confirm_effects } => Action::Resume { confirm_effects },
         DuoActionInput::Finish => Action::Finish,
         DuoActionInput::RerunReview => Action::RerunReview,
+        DuoActionInput::Continue { instruction } => Action::Continue(instruction),
     };
     crate::duo::act(studio.inner(), &duo_id, action).await.map_err(e)
 }

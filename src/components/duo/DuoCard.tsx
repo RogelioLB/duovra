@@ -1,19 +1,20 @@
 /**
- * Ejecución Duo dentro de la conversación (1.0.13). Una tarjeta compacta tras la solicitud del
- * usuario: fases con su agente, modelo y estado, sin porcentajes inventados; las decisiones que
- * esperan al usuario; y el resultado técnico al terminar. Los detalles se despliegan bajo demanda y
- * cada fase enlaza con su respuesta completa en el historial.
+ * Ejecución Duo dentro de la conversación (1.0.13, simplificada en 1.0.14). Una tarjeta compacta tras
+ * la solicitud del usuario: una barra de fases de una línea (sin porcentajes inventados), la fase en
+ * curso, las decisiones que esperan al usuario y, al terminar, el estado del objetivo con lo pendiente y
+ * la opción de continuar. Los detalles (requisitos, cambios, fases y uso) se despliegan bajo demanda.
  */
 import { memo, useEffect, useId, useState } from 'react';
 import { AnimatePresence, motion } from 'motion/react';
-import { Check, ChevronDown, CircleAlert, CirclePause, CirclePlay, CornerDownRight, Flag, PenLine, RotateCcw, Square, X } from 'lucide-react';
+import { ArrowRight, Check, ChevronDown, CircleAlert, CircleDashed, CircleDot, CirclePause, CirclePlay, CircleX, Flag, PenLine, RotateCcw, Square, X } from 'lucide-react';
 import { DuoGlyph } from './DuoGlyph';
 import { tr, useTr } from '../../i18n';
 import { trBackend } from '../../i18n/backend';
 import { effortLabel, fmtDuration, fmtTokens } from '../../lib/format';
 import { useDuo } from '../../state/duo';
 import {
-  isRunning, isTerminal, levelLabel, modalityLabel, phaseLabel, roleLabel, severityLabel, stages, stateLabel, stateTone, testResultLabel, verificationLabel,
+  canContinue, goalCounts, goalLabel, goalOf, isRunning, isTerminal, levelLabel, modalityLabel, phaseLabel, roleLabel, severityLabel, stages, stateLabel, stateTone,
+  testResultLabel, verificationLabel,
   type DuoPhase, type DuoReview, type DuoView,
 } from '../../lib/duo';
 
@@ -41,6 +42,9 @@ export const DuoCard = memo(function DuoCard({ view }: { view: DuoView }) {
   const [busy, setBusy] = useState(false);
   const [details, setDetails] = useState(false);
   const [changes, setChanges] = useState<string | null>(null);
+  const [follow, setFollow] = useState<string | null>(null);
+  const transfers = useDuo((s) => !!s.showTransfers[run.id]);
+  const toggleTransfers = useDuo((s) => s.toggleTransfers);
   const [confirmed, setConfirmed] = useState(false);
   const detailsId = useId();
   const active = !isTerminal(run.state);
@@ -57,13 +61,15 @@ export const DuoCard = memo(function DuoCard({ view }: { view: DuoView }) {
     if (busy) return;
     setBusy(true);
     try {
-      if (await act(run.id, action)) { setChanges(null); setConfirmed(false); }
+      if (await act(run.id, action)) { setChanges(null); setFollow(null); setConfirmed(false); }
     } finally {
       setBusy(false);
     }
   };
-  const canRereview = (run.state === 'incomplete' || run.state === 'completedWithNotes' || run.state === 'awaitingIntervention' || run.state === 'paused')
-    && phases.some((p) => (p.kind === 'build' || p.kind === 'fix') && p.status === 'done');
+  const built = phases.some((p) => (p.kind === 'build' || p.kind === 'fix') && p.status === 'done');
+  const canRereview = (run.state === 'incomplete' || run.state === 'completedWithNotes' || run.state === 'awaitingIntervention' || run.state === 'paused') && built;
+  const continuable = built && canContinue(run.summary, run.state);
+  const stage = track.findIndex((st) => st.status === 'active');
 
   return (
     <motion.section className="duo-card" data-tone={tone} aria-label={tr('Ejecución Duo')}
@@ -75,27 +81,30 @@ export const DuoCard = memo(function DuoCard({ view }: { view: DuoView }) {
         <span className="duo-time" aria-label={tr('Tiempo transcurrido')}>{fmtDuration(Math.max(0, elapsed))}</span>
       </header>
 
-      <ol className="duo-track" aria-label={tr('Fases')}>
-        {track.map((st) => (
-          <li key={st.key} className="duo-stage" data-status={st.status} data-kind={st.kind}
-            aria-current={st.phase && st.phase.id === run.currentPhase ? 'step' : undefined}>
-            <span className="duo-dot" aria-hidden />
-            <span className="duo-stage-text">
-              <span className="duo-stage-label">{st.label}</span>
-              {st.phase && <span className="duo-stage-model">{st.phase.agent === 'claude' ? 'Claude' : 'Codex'} · {st.phase.model}</span>}
-            </span>
+      {/* 1.0.14: una sola línea de etapas (icono + nombre) y una barra fina de segmentos debajo. Sin
+          líneas de unión que crucen el texto; el modelo de cada etapa queda en la ayuda emergente. */}
+      <ol className="duo-steps" aria-label={tr('Fases')}>
+        {track.map((st, i) => (
+          <li key={st.key} className="duo-step" data-status={st.status}
+            aria-current={st.phase && st.phase.id === run.currentPhase ? 'step' : undefined}
+            data-tip={st.phase ? `${st.phase.agent === 'claude' ? 'Claude Code' : 'Codex'} · ${st.phase.model}` : undefined}>
+            <StepIcon status={st.status} />
+            <span className="duo-step-label">{st.label}</span>
             <span className="sr-only">{st.status === 'done' ? tr('terminada') : st.status === 'active' ? tr('en curso') : st.status === 'failed' ? tr('detenida') : st.status === 'skipped' ? tr('no fue necesaria') : tr('pendiente')}</span>
+            {i < track.length - 1 && <ArrowRight size={11} aria-hidden className="duo-step-sep" />}
           </li>
         ))}
       </ol>
+      <div className="duo-bar" aria-hidden>
+        {track.map((st) => <span key={st.key} data-status={st.status} />)}
+      </div>
 
-      {(run.modality === 'autonomous' && run.cycles > 0) && (
-        <p className="duo-meta">{tr('Ciclo de corrección {n} de {max}', { n: run.cycles, max: run.config.maxCycles })}</p>
-      )}
       {current && isRunning(run.state) && (
-        <p className="duo-meta">
-          <CornerDownRight size={12} aria-hidden />
+        <p className="duo-meta duo-now">
+          <span className="duo-now-dot" aria-hidden />
           {tr('{role} · {agent} · {model}', { role: roleLabel(current.kind), agent: current.agent === 'claude' ? 'Claude Code' : 'Codex', model: current.model })}
+          {stage >= 0 && <span className="faint">· {tr('paso {n} de {total}', { n: stage + 1, total: track.length })}</span>}
+          {run.modality === 'autonomous' && run.cycles > 0 && <span className="faint">· {tr('ciclo {n}', { n: run.cycles })}</span>}
           {current.messageId && <button type="button" className="duo-link" onClick={() => jumpTo(current.messageId)}>{tr('Ver en la conversación')}</button>}
         </p>
       )}
@@ -127,6 +136,12 @@ export const DuoCard = memo(function DuoCard({ view }: { view: DuoView }) {
             <CirclePlay size={14} aria-hidden /> {resumeLabel(run.resume)}
           </button>
         )}
+        {continuable && (
+          <button type="button" className="btn approval-primary" disabled={busy} aria-pressed={follow !== null}
+            onClick={() => (follow === null ? setFollow('') : void run_({ kind: 'continue', instruction: follow.trim() || undefined }))}>
+            <CirclePlay size={14} aria-hidden /> {follow === null ? tr('Continuar y resolver lo pendiente') : tr('Continuar ahora')}
+          </button>
+        )}
         {canRereview && run.resume !== 'review' && (
           <button type="button" className="btn" disabled={busy} onClick={() => void run_({ kind: 'rerunReview' })}>
             <RotateCcw size={13} aria-hidden /> {tr('Repetir la revisión')}
@@ -153,6 +168,21 @@ export const DuoCard = memo(function DuoCard({ view }: { view: DuoView }) {
           {details ? tr('Ocultar detalles') : tr('Detalles')} <ChevronDown size={12} aria-hidden />
         </button>
       </div>
+
+      <AnimatePresence initial={false}>
+        {follow !== null && (
+          <motion.form className="duo-changes" initial={{ opacity: 0, height: 0 }} animate={{ opacity: 1, height: 'auto' }} exit={{ opacity: 0, height: 0 }}
+            onSubmit={(e) => { e.preventDefault(); void run_({ kind: 'continue', instruction: follow.trim() || undefined }); }}>
+            <label className="duo-label" htmlFor={`${detailsId}-follow`}>{tr('Codex corregirá lo pendiente y Claude lo revisará de nuevo. Puedes añadir una indicación (opcional).')}</label>
+            <textarea id={`${detailsId}-follow`} className="duo-textarea selectable" value={follow} rows={2} autoFocus
+              placeholder={tr('Por ejemplo: prioriza los requisitos parciales…')} onChange={(e) => setFollow(e.target.value)} />
+            <div className="duo-actions">
+              <button type="submit" className="btn approval-primary" disabled={busy}>{tr('Continuar ahora')}</button>
+              <button type="button" className="btn" onClick={() => setFollow(null)}><X size={13} aria-hidden /> {tr('Cancelar')}</button>
+            </div>
+          </motion.form>
+        )}
+      </AnimatePresence>
 
       {needsConfirm && (run.state === 'awaitingIntervention' || run.state === 'paused') && (
         <label className="duo-confirm">
@@ -183,12 +213,25 @@ export const DuoCard = memo(function DuoCard({ view }: { view: DuoView }) {
           <motion.div id={detailsId} className="duo-details" initial={{ opacity: 0, height: 0 }} animate={{ opacity: 1, height: 'auto' }} exit={{ opacity: 0, height: 0 }}
             transition={{ type: 'spring', bounce: 0, duration: 0.32 }}>
             <Details view={view} />
+            <label className="duo-toggle">
+              <input type="checkbox" checked={transfers} onChange={() => toggleTransfers(run.id)} />
+              {tr('Mostrar en la conversación las transferencias entre Claude y Codex y sus respuestas completas')}
+            </label>
           </motion.div>
         )}
       </AnimatePresence>
     </motion.section>
   );
 });
+
+function StepIcon({ status }: { status: string }) {
+  switch (status) {
+    case 'done': return <Check size={12} aria-hidden className="duo-step-ic" />;
+    case 'active': return <CircleDot size={12} aria-hidden className="duo-step-ic" />;
+    case 'failed': return <CircleX size={12} aria-hidden className="duo-step-ic" />;
+    default: return <CircleDashed size={12} aria-hidden className="duo-step-ic" />;
+  }
+}
 
 function resumeLabel(step: string): string {
   switch (step) {
@@ -246,33 +289,51 @@ function PlanReview({ view }: { view: DuoView }) {
   );
 }
 
+/**
+ * Resultado (1.0.14): primero el estado del objetivo según los requisitos (cumplido, parcial, bloqueado
+ * o pendiente de verificar), después lo pendiente y una línea con el nivel de verificación. Una tarea
+ * no aparece como satisfactoria solo porque los agentes terminaran de responder.
+ */
 function ResultSummary({ view }: { view: DuoView }) {
   const s = view.run.summary!;
-  const met = s.requirements.filter((r) => r.status === 'met').length;
-  const tokens = s.usage.reduce((n, u) => n + (u.inputTokens ?? 0) + (u.outputTokens ?? 0), 0);
-  const measured = s.usage.some((u) => u.inputTokens != null || u.outputTokens != null);
+  const goal = goalOf(s);
+  const c = goalCounts(s);
+  const unmetReqs = s.requirements.filter((r) => r.status !== 'met');
+  const parts = [
+    c.met ? tr('{n} cumplidos', { n: c.met }) : null,
+    c.partial ? tr('{n} parciales', { n: c.partial }) : null,
+    c.unmet ? tr('{n} sin cumplir', { n: c.unmet }) : null,
+    c.unverified ? tr('{n} sin verificar', { n: c.unverified }) : null,
+  ].filter(Boolean);
   return (
     <div className="duo-result">
-      <p className="duo-verification" data-level={s.verification}>
-        {/* La marca solo acompaña a un resultado acreditado; los demás llevan el aviso (QA nativa). */}
-        {['reviewed', 'reviewedWithNotes', 'observed'].includes(s.verification) ? <Check size={13} aria-hidden /> : <CircleAlert size={13} aria-hidden />}
-        {verificationLabel(s.verification)}
+      <p className="duo-goal" data-goal={goal} role="status">
+        {goal === 'met' ? <Check size={14} aria-hidden /> : goal === 'blocked' ? <CircleX size={14} aria-hidden /> : <CircleAlert size={14} aria-hidden />}
+        <strong>{goalLabel(goal)}</strong>
+        {parts.length > 0 && <span className="duo-goal-counts">{tr('Requisitos: {list}', { list: parts.join(' · ') })}</span>}
       </p>
-      <dl className="duo-facts">
-        <div><dt>{tr('Requisitos')}</dt><dd>{s.requirements.length ? tr('{met} de {n} cumplidos', { met, n: s.requirements.length }) : '—'}</dd></div>
-        <div><dt>{tr('Problemas')}</dt><dd>{tr('Detectados: {d} · corregidos: {f} · pendientes: {p}', { d: s.detected, f: s.fixed, p: s.pending.length })}</dd></div>
-        <div><dt>{tr('Ciclos')}</dt><dd>{s.cycles}</dd></div>
-        <div><dt>{tr('Duración')}</dt><dd>{fmtDuration(s.durationMs)}</dd></div>
-        <div><dt>{tr('Uso')}</dt><dd>{measured ? tr('{tokens} tokens informados', { tokens: fmtTokens(tokens) }) : tr('No informado por los proveedores')}</dd></div>
-      </dl>
-      {s.pending.length > 0 && (
-        <div className="duo-block">
-          <h4>{tr('Pendiente')}</h4>
-          <ul>{s.pending.map((f) => <li key={f.id}><span className="duo-sev" data-sev={f.severity}>{severityLabel(f.severity as never)}</span> {f.description}{f.file ? <code> {f.file}{f.line ? `:${f.line}` : ''}</code> : null}</li>)}</ul>
-        </div>
+      {(unmetReqs.length > 0 || s.pending.length > 0) && (
+        <ul className="duo-pending">
+          {unmetReqs.slice(0, 6).map((r) => (
+            <li key={r.id} data-status={r.status}><code>{r.id}</code> <span className="duo-req-status">{requirementLabel(r.status)}</span>{r.evidence ? ` · ${r.evidence}` : ''}</li>
+          ))}
+          {s.pending.slice(0, 6).map((f) => <li key={f.id}><span className="duo-sev" data-sev={f.severity}>{severityLabel(f.severity as never)}</span> {f.description}{f.file ? <code> {f.file}{f.line ? `:${f.line}` : ''}</code> : null}</li>)}
+        </ul>
       )}
+      <p className="duo-verification" data-level={s.verification}>
+        {verificationLabel(s.verification)} · {fmtDuration(s.durationMs)}{s.cycles ? ` · ${tr('{n} ciclos', { n: s.cycles })}` : ''}
+      </p>
     </div>
   );
+}
+
+function requirementLabel(status: string): string {
+  switch (status) {
+    case 'met': return tr('cumplido');
+    case 'partial': return tr('parcial');
+    case 'unmet': return tr('sin cumplir');
+    default: return tr('sin verificar');
+  }
 }
 
 function Details({ view }: { view: DuoView }) {
@@ -280,8 +341,19 @@ function Details({ view }: { view: DuoView }) {
   const reviews = phases.filter((p) => p.kind === 'review' && p.status === 'done' && p.contract);
   const lastReview = reviews.at(-1)?.contract as DuoReview | undefined;
   const lastBuild = [...phases].reverse().find((p) => (p.kind === 'build' || p.kind === 'fix') && p.status === 'done');
+  const s = run.summary;
+  const tokens = s?.usage.reduce((n, u) => n + (u.inputTokens ?? 0) + (u.outputTokens ?? 0), 0) ?? 0;
+  const measured = !!s?.usage.some((u) => u.inputTokens != null || u.outputTokens != null);
   return (
     <>
+      {s && s.requirements.length > 0 && (
+        <div className="duo-block">
+          <h4>{tr('Requisitos')}</h4>
+          <ul className="duo-reqs">{s.requirements.map((r) => (
+            <li key={r.id} data-status={r.status}><code>{r.id}</code> <span className="duo-req-status">{requirementLabel(r.status)}</span>{r.evidence ? <span className="faint"> · {r.evidence}</span> : null}</li>
+          ))}</ul>
+        </div>
+      )}
       <div className="duo-block">
         <h4>{tr('Fases')}</h4>
         <ul className="duo-phase-list">
@@ -327,10 +399,12 @@ function Details({ view }: { view: DuoView }) {
           })}</ul>
         </div>
       )}
-      <p className="duo-note">{tr('Configuración: {approval} · máximo {cycles} ciclos · {minutes} min.', {
-        approval: run.config.approval === 'auto' ? tr('continuación automática') : tr('aprobación manual del plan'),
-        cycles: run.config.maxCycles, minutes: run.config.maxMinutes,
-      })}</p>
+      <p className="duo-note">
+        {run.config.approval === 'auto' ? tr('Continuación automática') : tr('Aprobación manual del plan')}
+        {' · '}{tr('máximo {n} ciclos', { n: run.config.maxCycles })}
+        {run.config.maxMinutes ? ` · ${tr('{n} min', { n: run.config.maxMinutes })}` : ''}
+        {s ? ` · ${measured ? tr('{tokens} tokens informados', { tokens: fmtTokens(tokens) }) : tr('Uso no informado por los proveedores')}` : ''}
+      </p>
     </>
   );
 }

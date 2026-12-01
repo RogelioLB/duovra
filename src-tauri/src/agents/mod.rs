@@ -250,6 +250,8 @@ pub struct RunState {
     declined_claude_tools: HashSet<String>,
     last_flush: Option<Instant>,
     dirty_progress: bool,
+    /// Último evento del proveedor (ms). Lo usa la vigilancia de inactividad de Duo (1.0.14).
+    pub last_activity_ms: i64,
 }
 
 impl RunState {
@@ -497,6 +499,12 @@ impl Studio {
         }
     }
 
+    /// La ejecución espera al usuario: una autorización o una pregunta/plan nativo abiertos.
+    pub fn run_waiting_user(&self, run_id: &str) -> bool {
+        self.approvals.lock().values().any(|p| p.run_id() == run_id)
+            || self.live.lock().values().any(|l| l.run_id == run_id)
+    }
+
     pub fn run(&self, run_id: &str) -> Option<Arc<Run>> {
         self.runs.lock().get(run_id).cloned()
     }
@@ -661,10 +669,12 @@ impl Studio {
         }
         let (account_id, config_dir) = (target.account_id, target.config_dir);
         let stored = self.db.get_provider_session(&conv.id, &req.agent)?;
-        let session = stored.clone().filter(|s| s.account_id == account_id);
+        // Revisión Duo (1.0.14): sesión nueva, sin el contexto acumulado de la planificación.
+        let fresh = req.duo.as_ref().is_some_and(|d| d.fresh_session);
+        let session = stored.clone().filter(|s| s.account_id == account_id && !fresh);
         // Bifurcación o importación pendiente (fase 3): la conversación aún no tiene sesión propia de este
         // agente y su origen permite bifurcar la sesión nativa de la que procede, con la misma cuenta.
-        let fork = if stored.is_none() { pending_fork(&conv.origin["native"][&req.agent], account_id.as_deref()) } else { None };
+        let fork = if stored.is_none() && !fresh { pending_fork(&conv.origin["native"][&req.agent], account_id.as_deref()) } else { None };
         if stored.is_none() && fork.is_none() && conv.origin["native"][&req.agent]["state"] == "pending" {
             // Otra cuenta: nunca se cambia de cuenta para bifurcar; se reconstruye el contexto.
             let _ = self.db.resolve_native_origin(&conv.id, &req.agent, "rebuilt", None, Some("otherAccount"));
@@ -691,7 +701,13 @@ impl Studio {
         let fresh_text;
         (user_text, fresh_text) = interact::plan_texts(user_text, approved.as_ref(), &req.agent, session.as_ref().map(|s| s.session_id.as_str()));
 
-        let (resume_plan, fresh_plan) = self.context_plans(&conv, &req.agent, &history, plan_session.as_ref(), &user_text, &fresh_text, &root)?;
+        // Fases Duo (1.0.14): la transferencia ya contiene la solicitud, el plan, el informe y las
+        // evidencias. Los mensajes de la propia ejecución no se reenvían como historial compartido.
+        let shared_history = match &req.duo {
+            Some(duo) => crate::duo::without_run(&history, &duo.duo_id),
+            None => history.clone(),
+        };
+        let (resume_plan, fresh_plan) = self.context_plans(&conv, &req.agent, &shared_history, plan_session.as_ref(), &user_text, &fresh_text, &root)?;
         let mut provisional_note = resume_plan.as_ref().map(|p| p.note.clone()).unwrap_or(fresh_plan.note.clone());
         if let Some(purpose) = &req.purpose {
             provisional_note["purpose"] = json!(purpose);
@@ -840,6 +856,7 @@ impl Studio {
         let merged = {
             let mut state = run.state.lock();
             if run.is_finished() { return; }
+            state.last_activity_ms = crate::util::now_ms();
             state.upsert(item)
         };
         self.emit(json!({ "type": "item", "runId": run.id, "conversationId": run.conversation_id, "item": merged }));
@@ -850,6 +867,7 @@ impl Studio {
         {
             let mut state = run.state.lock();
             if run.is_finished() { return; }
+            state.last_activity_ms = crate::util::now_ms();
             state.append_text(item_id, kind, delta);
         }
         self.emit(json!({
@@ -863,6 +881,7 @@ impl Studio {
         {
             let mut state = run.state.lock();
             if run.is_finished() { return; }
+            state.last_activity_ms = crate::util::now_ms();
             state.append_output(item_id, delta);
         }
         self.emit(json!({

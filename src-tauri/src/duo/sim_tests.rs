@@ -71,6 +71,9 @@ rl.on('line', async (line) => {
     const verdict = has('alwaysmajor') ? review('changes_required', major)
       : has('cycle') && n === 1 ? review('changes_required', major)
       : has('notes') ? review('approved', [{ id: 'S1', severity: 'suggestion', description: 'Renombrar' }])
+      // 1.0.14: el revisor aprueba con observaciones aunque un requisito queda a medias (caso real).
+      : has('partial') && n === 1 ? { ...review('approved_with_notes', [{ id: 'M1', severity: 'minor', description: 'Texto sin pulir' }]),
+          requirements: [{ id: 'AC1', status: 'partial', evidence: 'falta el signo' }] }
       : review('approved', []);
     body = 'Revisión hecha.\n\n```duo-review\n' + JSON.stringify(verdict) + '\n```';
   } else {
@@ -480,7 +483,7 @@ async fn eventos_tardios_duplicados_y_de_otra_fase_no_cambian_nada() {
     let run = duo.until_state(&id, &[state::COMPLETED, state::FAILED, state::AWAITING_INTERVENTION]).await;
     let phases = duo.phases(&id);
     let build = phases.iter().find(|p| p.kind == "build").unwrap();
-    let binding = Binding { duo_id: id.clone(), phase_id: build.id.clone(), kind: "build".into(), read_only: false, display: String::new() };
+    let binding = Binding { duo_id: id.clone(), phase_id: build.id.clone(), kind: "build".into(), read_only: false, display: String::new(), fresh_session: false };
     on_phase_finished(&duo.sim.studio, &binding, build.message_id.as_deref().unwrap(), "done").await.unwrap();
     on_phase_finished(&duo.sim.studio, &binding, build.message_id.as_deref().unwrap(), "failed").await.unwrap();
     let other = Binding { phase_id: "inexistente".into(), ..binding.clone() };
@@ -517,4 +520,34 @@ async fn un_cambio_de_espacio_detiene_la_ejecucion() {
     assert_eq!(run.state, state::AWAITING_INTERVENTION);
     assert!(run.detail.unwrap().contains("cambió"));
     assert!(duo.codex_turns().is_empty(), "no se trabaja en otro espacio");
+}
+
+#[tokio::test]
+async fn un_requisito_parcial_no_se_da_por_cumplido_y_se_puede_continuar() {
+    // 1.0.14 · incidencias 10 y 19. Caso real de 1.0.13: «aprobado con observaciones» con un criterio
+    // parcial se cerraba como «Completada con observaciones» y 0 pendientes, sin forma de seguir.
+    let duo = Duo::new("partial", "partial");
+    let id = duo.start(state::VERIFIED, json!({})).await;
+    let run = duo.until_state(&id, &[state::COMPLETED, state::COMPLETED_WITH_NOTES, state::INCOMPLETE, state::AWAITING_INTERVENTION, state::FAILED]).await;
+    assert_eq!(run.state, state::INCOMPLETE, "{:?}", run.detail);
+    assert_eq!(run.summary["goal"], "partial");
+    assert_eq!(run.summary["goals"]["partial"], 1);
+    assert_eq!(run.summary["minor"], 1);
+    // La revisión empezó en una sesión nueva de Claude (sin `--resume` de la planificación).
+    let calls: Vec<Value> = duo.claude_entries().into_iter().filter(|e| e["args"].is_array()).collect();
+    let review_args: Vec<&str> = calls[1]["args"].as_array().unwrap().iter().filter_map(Value::as_str).collect();
+    assert!(!review_args.contains(&"--resume"), "la revisión no reanuda la sesión de planificación: {review_args:?}");
+
+    // Continuar desde el trabajo acumulado, con una indicación: Codex corrige y Claude vuelve a revisar.
+    act(&duo.sim.studio, &id, Action::Continue(Some("Añade el signo que falta".into()))).await.unwrap();
+    let run = duo.until_state(&id, &[state::COMPLETED, state::COMPLETED_WITH_NOTES, state::INCOMPLETE, state::AWAITING_INTERVENTION, state::FAILED]).await;
+    assert_eq!(run.state, state::COMPLETED, "{:?}", run.detail);
+    assert_eq!(duo.kinds(&id), vec!["plan", "build", "review", "fix", "review"]);
+    let turns = duo.codex_turns();
+    let fix = codex_text(&turns[1]);
+    assert!(fix.contains("continuar desde el trabajo ya hecho") && fix.contains("Texto sin pulir") && fix.contains("Añade el signo que falta"));
+    assert!(fix.contains("\"AC1\""), "el requisito parcial viaja a la corrección");
+    // Continuar autoriza un ciclo más aunque la modalidad Verificado no tenga ciclos automáticos.
+    assert_eq!(run.cycles, 1);
+    assert_eq!(run.summary["goal"], "met");
 }

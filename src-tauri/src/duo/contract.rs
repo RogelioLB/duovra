@@ -602,6 +602,39 @@ impl Review {
     }
 }
 
+/// Recuento de requisitos de una revisión (1.0.14). Un estado desconocido cuenta como sin verificar.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct GoalCounts {
+    pub met: usize,
+    pub partial: usize,
+    pub unmet: usize,
+    pub unverified: usize,
+}
+
+impl GoalCounts {
+    /// Estado del objetivo: `met` (todo cumplido), `partial` (algo parcial o incumplido), `blocked`
+    /// (bloqueado por el revisor, cancelado o fallido) o `pending` (falta verificar algún requisito).
+    pub fn status(&self, blocked: bool) -> &'static str {
+        if blocked { "blocked" }
+        else if self.unmet + self.partial > 0 { "partial" }
+        else if self.unverified > 0 || self.met == 0 { "pending" }
+        else { "met" }
+    }
+}
+
+pub fn goal_counts(review: &Review) -> GoalCounts {
+    let mut c = GoalCounts::default();
+    for r in &review.requirements {
+        match r.status.as_str() {
+            "met" => c.met += 1,
+            "partial" => c.partial += 1,
+            "unmet" => c.unmet += 1,
+            _ => c.unverified += 1,
+        }
+    }
+    c
+}
+
 /// Interpreta la revisión. Duovra corrige un veredicto incoherente a la baja (nunca al alza): un
 /// «aprobado» con hallazgos bloqueantes o requisitos incumplidos pasa a «requiere correcciones».
 pub fn parse_review(content: &str) -> Parsed<Review> {

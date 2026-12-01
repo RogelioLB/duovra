@@ -28,7 +28,8 @@ export interface DuoConfig {
   reviewer: RoleConfig;
   approval: 'manual' | 'auto';
   maxCycles: number;
-  maxMinutes: number;
+  /** 1.0.14: `null` = sin duración máxima (predeterminado). */
+  maxMinutes: number | null;
   maxRetries: number;
   tokenBudget: number | null;
   builderPermissions?: Permissions;
@@ -129,6 +130,65 @@ export interface DuoSummary {
   durationMs: number;
   usage: { phase: DuoPhaseKind; agent: string; model: string; cycle: number; inputTokens?: number | null; outputTokens?: number | null; cachedInputTokens?: number | null }[];
   verification: 'reviewed' | 'reviewedWithNotes' | 'reviewedWithIssues' | 'observed' | 'declared' | 'unverified';
+  /** 1.0.14: recuento de requisitos y estado del objetivo (ausentes en ejecuciones de 1.0.13). */
+  goals?: { met: number; partial: number; unmet: number; unverified: number };
+  goal?: DuoGoal;
+  minor?: number;
+}
+
+const CONTRACT_FENCE = /```duo-(?:plan|report|review)[^\n]*\n[\s\S]*?(?:\n```|$)/g;
+
+/** Texto de una fase para leer en la conversación: sin los bloques de contrato (los resume la tarjeta). */
+export function duoProse(text: string): string {
+  return text.replace(CONTRACT_FENCE, '').replace(/\n{3,}/g, '\n\n').trim();
+}
+
+/** Primera frase o línea con contenido, acotada: resumen de una fase contraída. */
+export function duoExcerpt(text: string, max = 220): string {
+  const prose = duoProse(text).replace(/^#+\s*/gm, '').replace(/[*_`>]/g, '');
+  const first = prose.split(/\n\s*\n/).map((p) => p.replace(/\s+/g, ' ').trim()).find(Boolean) ?? '';
+  return first.length > max ? first.slice(0, max - 1).trimEnd() + '…' : first;
+}
+
+export type DuoGoal = 'met' | 'partial' | 'blocked' | 'pending';
+
+/** Estado del objetivo de un resumen; para ejecuciones antiguas se deduce de sus requisitos. */
+export function goalOf(s: DuoSummary): DuoGoal {
+  if (s.goal) return s.goal;
+  const st = s.requirements.map((r) => r.status);
+  if (s.outcome === 'cancelled' || s.outcome === 'failed') return 'blocked';
+  if (st.some((x) => x === 'partial' || x === 'unmet')) return 'partial';
+  if (!st.length || st.some((x) => x !== 'met')) return 'pending';
+  return 'met';
+}
+
+export function goalLabel(g: DuoGoal): string {
+  switch (g) {
+    case 'met': return tr('Objetivo cumplido');
+    case 'partial': return tr('Objetivo parcialmente cumplido');
+    case 'blocked': return tr('Objetivo bloqueado');
+    case 'pending': return tr('Objetivo pendiente de verificar');
+  }
+}
+
+/** Requisitos por estado, en el orden en que se muestran. */
+export function goalCounts(s: DuoSummary) {
+  if (s.goals) return s.goals;
+  const c = { met: 0, partial: 0, unmet: 0, unverified: 0 };
+  for (const r of s.requirements) {
+    if (r.status === 'met') c.met++;
+    else if (r.status === 'partial') c.partial++;
+    else if (r.status === 'unmet') c.unmet++;
+    else c.unverified++;
+  }
+  return c;
+}
+
+/** Hay algo que continuar: requisitos sin cumplir del todo o hallazgos (también menores). */
+export function canContinue(s: DuoSummary | null | undefined, state: DuoState): boolean {
+  if (!s || (state !== 'incomplete' && state !== 'completedWithNotes')) return false;
+  const c = goalCounts(s);
+  return c.partial + c.unmet + c.unverified > 0 || s.pending.length > 0 || (s.minor ?? 0) > 0 || state === 'incomplete';
 }
 
 export interface DuoRun {
@@ -167,7 +227,8 @@ export interface DuoView { run: DuoRun; phases: DuoPhase[] }
 
 export type DuoAction =
   | { kind: 'approve' } | { kind: 'requestChanges'; feedback: string } | { kind: 'instruct'; text: string }
-  | { kind: 'cancel' } | { kind: 'pause' } | { kind: 'resume'; confirmEffects?: boolean } | { kind: 'finish' } | { kind: 'rerunReview' };
+  | { kind: 'cancel' } | { kind: 'pause' } | { kind: 'resume'; confirmEffects?: boolean } | { kind: 'finish' } | { kind: 'rerunReview' }
+  | { kind: 'continue'; instruction?: string };
 
 export const isTerminal = (s: DuoState) => DUO_TERMINAL.includes(s);
 export const isRunning = (s: DuoState) => DUO_RUNNING.includes(s);
@@ -187,7 +248,7 @@ export const DUO_KEYS = {
   fallback: 'duo.fallback',
 } as const;
 
-export const DUO_DEFAULTS = { modality: 'verified' as DuoModality, approval: 'manual' as const, maxCycles: 3, maxMinutes: 60, maxRetries: 1 };
+export const DUO_DEFAULTS = { modality: 'verified' as DuoModality, approval: 'manual' as const, maxCycles: 3, maxMinutes: null as number | null, maxRetries: 1 };
 
 export function duoModality(settings: Settings): DuoModality {
   const v = settings[DUO_KEYS.modality];
@@ -203,7 +264,8 @@ export function duoLimits(settings: Settings) {
   return {
     approval: settings[DUO_KEYS.approval] === 'auto' ? 'auto' as const : 'manual' as const,
     maxCycles: num(settings[DUO_KEYS.maxCycles], DUO_DEFAULTS.maxCycles, 0, 10),
-    maxMinutes: num(settings[DUO_KEYS.maxMinutes], DUO_DEFAULTS.maxMinutes, 5, 480),
+    // Sin límite salvo que el usuario elija uno en las opciones avanzadas (1.0.14).
+    maxMinutes: typeof settings[DUO_KEYS.maxMinutes] === 'number' ? num(settings[DUO_KEYS.maxMinutes], 60, 5, 480) : null,
     maxRetries: num(settings[DUO_KEYS.maxRetries], DUO_DEFAULTS.maxRetries, 0, 3),
     tokenBudget: typeof budget === 'number' && budget >= 10_000 ? Math.round(budget) : null,
   };
@@ -299,16 +361,17 @@ export function shortModel(m: ModelInfo | null | undefined): string {
   return label.length > 14 ? `${label.slice(0, 13)}…` : label;
 }
 
+/** 1.0.14: nombres en lenguaje llano (los identificadores internos no cambian). */
 export function modalityLabel(m: DuoModality): string {
-  return m === 'quick' ? tr('Planificar y construir') : m === 'verified' ? tr('Verificado') : tr('Autónomo');
+  return m === 'quick' ? tr('Rápido') : m === 'verified' ? tr('Con revisión') : tr('Automático');
 }
 
 export function modalityHint(m: DuoModality): string {
   return m === 'quick'
-    ? tr('Claude planifica y Codex construye. Más rápido, sin revisión independiente.')
+    ? tr('Claude planifica y Codex lo construye. Sin revisión.')
     : m === 'verified'
-      ? tr('Claude planifica, Codex construye y Claude revisa los cambios efectivos.')
-      : tr('Además, Codex corrige lo que encuentre Claude hasta cumplir los criterios o agotar los límites.');
+      ? tr('Claude planifica, Codex construye y Claude revisa el resultado. Si hay que corregir, decides tú.')
+      : tr('Como «Con revisión», pero Codex corrige solo lo que encuentre Claude hasta cumplir el objetivo.');
 }
 
 export function stateLabel(s: DuoState): string {

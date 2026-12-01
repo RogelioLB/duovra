@@ -65,7 +65,7 @@ describe('ajustes', () => {
   it('valores predeterminados y límites saneados', () => {
     expect(duoModality({})).toBe('verified');
     expect(duoModality({ 'duo.modality': 'otro' })).toBe('verified');
-    expect(duoLimits({})).toEqual({ approval: 'manual', maxCycles: 3, maxMinutes: 60, maxRetries: 1, tokenBudget: null });
+    expect(duoLimits({})).toEqual({ approval: 'manual', maxCycles: 3, maxMinutes: null, maxRetries: 1, tokenBudget: null });
     expect(duoLimits({ 'duo.maxCycles': 99, 'duo.maxMinutes': 2, 'duo.tokenBudget': 5, 'duo.approval': 'auto' }))
       .toEqual({ approval: 'auto', maxCycles: 3, maxMinutes: 60, maxRetries: 1, tokenBudget: null });
   });
