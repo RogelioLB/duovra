@@ -5,7 +5,7 @@ import { Popover } from '../ui/Popover';
 import { confirmDialog } from '../ui/Dialog';
 import { useStore } from '../../state/store';
 import { useContextStore } from '../../state/context';
-import { ringArc } from '../../lib/context';
+import { liveContext, ringArc } from '../../lib/context';
 import { AGENT_NAME, fmtTokens } from '../../lib/format';
 import { Mascot } from '../mascot/Mascot';
 import { tr, useTr } from '../../i18n';
@@ -30,6 +30,7 @@ export const ContextIndicator = memo(function ContextIndicator({ conv, agent, bu
   const compaction = useContextStore((s) => s.compaction[conv.id]);
   const refresh = useContextStore((s) => s.refreshStatus);
   const compacting = isCompacting(compaction?.state);
+  const live = useLiveContext(conv.id, agent, status?.native);
   useEffect(() => { if (openSignal) setOpen(true); }, [openSignal]);
 
   useEffect(() => {
@@ -37,7 +38,8 @@ export const ContextIndicator = memo(function ContextIndicator({ conv, agent, bu
     void refresh(conv.id, agent);
   }, [conv.id, agent, version, busy, refresh]);
 
-  const percent = status?.native.percent ?? null;
+  // 1.0.14: durante el turno, la ocupación que comunica el proveedor en cada petición.
+  const percent = live?.percent ?? status?.native.percent ?? null;
   const arc = ringArc(percent, R);
   const label = compacting
     ? tr('Compactando el contexto…')
@@ -70,6 +72,19 @@ export const ContextIndicator = memo(function ContextIndicator({ conv, agent, bu
     </>
   );
 });
+
+/** Ocupación en vivo del turno en curso de este agente en la conversación (ver `liveContext`). */
+function useLiveContext(conversationId: string, agent: AgentId, known: { contextWindow: number | null; model: string | null } | undefined) {
+  const usage = useStore((s) => {
+    const run = s.runs[conversationId];
+    return run && run.agent === agent && !run.persistencePending ? run.usage : null;
+  });
+  const model = useStore((s) => {
+    const run = s.runs[conversationId];
+    return run && run.agent === agent ? run.resolvedModel ?? run.model : null;
+  });
+  return liveContext(usage, model, known);
+}
 
 function isCompacting(state: string | undefined) {
   return !!state && !['completed', 'failed', 'unknown'].includes(state);
@@ -106,7 +121,8 @@ function ContextCard({ conv, agent, busy, close }: { conv: Conversation; agent: 
   }, []);
 
   const native = status?.native;
-  const percent = native?.percent ?? null;
+  const live = useLiveContext(conv.id, agent, native);
+  const percent = live?.percent ?? native?.percent ?? null;
   const compacting = isCompacting(compaction?.state);
   const report = capability && capability !== 'loading' && 'capabilities' in capability ? capability : null;
   const cap = report?.capabilities.find((c) => c.id === 'compact');
@@ -142,7 +158,8 @@ function ContextCard({ conv, agent, busy, close }: { conv: Conversation; agent: 
           {percent != null && native ? (
             <>
               <span className="ctx-card-main">{tr('{percent} % ocupado', { percent: fmtPercent(percent) })}</span>
-              <span className="ctx-card-sub">{tr('{used} de {total} tokens', { used: fmtTokens(native.contextTokens), total: fmtTokens(native.contextWindow) })}</span>
+              <span className="ctx-card-sub">{tr('{used} de {total} tokens', { used: fmtTokens(live?.tokens ?? native.contextTokens), total: fmtTokens(live?.window ?? native.contextWindow) })}</span>
+              {live && <span className="ctx-card-sub">{tr('Actualizado durante la respuesta')}</span>}
             </>
           ) : (
             <span className="ctx-card-sub">

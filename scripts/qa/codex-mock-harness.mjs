@@ -23,7 +23,10 @@ export async function startCodexMock({ respond, extraConfig = '' }) {
         send({ type: 'response.output_item.done', output_index: index, item });
         return item;
       }
-      const item = { type: 'function_call', id: `fc_${index}_${bodies.length}`, call_id: o.call_id, name: o.name, arguments: o.arguments, status: 'completed' };
+      // Codex 0.172 declara `exec` (modo código) como herramienta `custom`: su llamada es `custom_tool_call`.
+      const item = o.type === 'custom_tool_call'
+        ? { type: 'custom_tool_call', id: `ctc_${index}_${bodies.length}`, call_id: o.call_id, name: o.name, input: o.input, status: 'completed' }
+        : { type: 'function_call', id: `fc_${index}_${bodies.length}`, call_id: o.call_id, name: o.name, arguments: o.arguments, status: 'completed' };
       send({ type: 'response.output_item.added', output_index: index, item });
       send({ type: 'response.output_item.done', output_index: index, item });
       return item;

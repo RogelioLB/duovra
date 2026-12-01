@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { memoryRequestText, parseProposal, prefsOf, ringArc, type Memory } from './context';
+import { liveContext, memoryRequestText, parseProposal, prefsOf, ringArc, type Memory } from './context';
 
 const mem = (id: string, over: Partial<Memory> = {}): Memory => ({
   id, conversationId: 'c', scope: 'conversation', category: 'decision', content: `contenido ${id}`, priority: 0,
@@ -74,5 +74,22 @@ describe('preferencias de transferencia', () => {
     expect(prefsOf(undefined)).toEqual({ mode: 'auto', memories: [], messages: [] });
     expect(prefsOf({ mode: 'raro' as never, memories: ['a', 3 as never] })).toEqual({ mode: 'auto', memories: ['a'], messages: [] });
     expect(prefsOf({ mode: 'custom', messages: ['m1'] }).mode).toBe('custom');
+  });
+});
+
+describe('contexto en vivo (1.0.14)', () => {
+  it('usa la ventana del propio turno (Codex)', () => {
+    expect(liveContext({ contextTokens: 47_500, contextWindow: 475_000 }, 'gpt-6-luna', null)).toEqual({ tokens: 47_500, window: 475_000, percent: 10 });
+  });
+  it('con Claude, toma la última ventana conocida solo si es del mismo modelo', () => {
+    const known = { contextWindow: 1_000_000, model: 'claude-opus-5-5' };
+    expect(liveContext({ contextTokens: 250_000 }, 'claude-opus-5-5', known)?.percent).toBe(25);
+    expect(liveContext({ contextTokens: 250_000 }, 'claude-opus-5-5[1m]', known)?.percent).toBe(25);
+    expect(liveContext({ contextTokens: 250_000 }, 'claude-haiku-5-5', known)).toBeNull();
+  });
+  it('no inventa porcentajes sin datos del proveedor', () => {
+    expect(liveContext(null, 'x', null)).toBeNull();
+    expect(liveContext({ contextTokens: 10 }, 'x', { contextWindow: null, model: 'x' })).toBeNull();
+    expect(liveContext({ contextTokens: 0, contextWindow: 10 }, 'x', null)).toBeNull();
   });
 });

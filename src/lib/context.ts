@@ -251,3 +251,30 @@ export function memoryRequestText(purpose: MemoryPurpose, current: Memory[]): st
     '```', '', RULES,
   ].join('\n');
 }
+
+/**
+ * Ocupación del contexto durante un turno en curso (1.0.14). Solo con datos del proveedor:
+ * - tokens: los de la última petición del turno (Claude Code: `message.usage` de cada respuesta;
+ *   Codex: `thread/tokenUsage/updated`);
+ * - ventana: la del propio turno (Codex la publica en vivo) o, si no llega hasta el final (Claude Code),
+ *   la última que comunicó el proveedor para el mismo modelo en esta conversación.
+ * Sin tokens o sin una ventana fiable devuelve `null`: el indicador no inventa porcentajes.
+ */
+export function liveContext(
+  usage: { contextTokens?: number | null; contextWindow?: number | null } | null | undefined,
+  runModel: string | null | undefined,
+  known: { contextWindow: number | null; model: string | null } | null | undefined,
+): { tokens: number; window: number; percent: number } | null {
+  const tokens = usage?.contextTokens;
+  if (tokens == null || tokens <= 0) return null;
+  let window = usage?.contextWindow ?? null;
+  if (!window && known?.contextWindow && known.model && runModel && sameModel(known.model, runModel)) window = known.contextWindow;
+  if (!window || window <= 0) return null;
+  return { tokens, window, percent: Math.round((tokens / window) * 1000) / 10 };
+}
+
+/** Mismo modelo aunque uno venga como alias resuelto (`claude-opus-5-5` frente a `claude-opus-5-5[1m]`). */
+function sameModel(a: string, b: string): boolean {
+  const norm = (m: string) => m.toLowerCase().replace(/\[.*\]$/, '').trim();
+  return norm(a) === norm(b);
+}

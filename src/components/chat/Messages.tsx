@@ -237,6 +237,38 @@ export function ChangesSummary({ items }: { items: TimelineItem[] }) {
 
 const approvalLabel = (o: string) => ({ accept: tr('Aprobar'), acceptForSession: tr('Aprobar en esta sesión'), decline: tr('Rechazar'), cancel: tr('Cancelar') } as Record<string, string>)[o];
 
+/**
+ * Varias solicitudes a la vez (1.0.14): los agentes piden un permiso por comando, también cuando lanzan
+ * varios en paralelo. La barra decide todas de una vez, solo para este uso (nunca «para la sesión»), y
+ * cada solicitud sigue a la vista con su comando debajo. Solo se ofrece cuando todas admiten la decisión.
+ */
+function ApprovalBatch({ approvals, conversationId }: { approvals: Approval[]; conversationId: string }) {
+  const respond = useStore((s) => s.respondApproval);
+  const [busy, setBusy] = useState(false);
+  const all = (decision: 'accept' | 'decline') => {
+    if (busy) return;
+    setBusy(true);
+    void (async () => {
+      try {
+        for (const a of approvals) await respond(conversationId, a.approvalId, decision);
+      } finally {
+        setBusy(false);
+      }
+    })();
+  };
+  const acceptable = approvals.every((a) => a.info.options.includes('accept'));
+  return (
+    <div className="approval-batch" role="group" aria-label={tr('Solicitudes de permiso pendientes')}>
+      <ShieldAlert size={14} aria-hidden />
+      <span>{tr('{n} solicitudes pendientes. Revisa cada una abajo.', { n: approvals.length })}</span>
+      {acceptable && (
+        <button type="button" className="btn approval-primary" disabled={busy} onClick={() => all('accept')}>{tr('Aprobar las {n}', { n: approvals.length })}</button>
+      )}
+      <button type="button" className="btn btn-danger" disabled={busy} onClick={() => all('decline')}>{tr('Rechazar todas')}</button>
+    </div>
+  );
+}
+
 function ApprovalCard({ a, conversationId }: { a: Approval; conversationId: string }) {
   const respond = useStore((s) => s.respondApproval);
   const [busy, setBusy] = useState(false);
@@ -517,6 +549,7 @@ export const AssistantMessage = memo(function AssistantMessage({ m, run }: { m: 
 
         <OrphanInteractions message={m} items={items} />
 
+        {run && run.approvals.length > 1 && <ApprovalBatch approvals={run.approvals} conversationId={m.conversationId} />}
         <AnimatePresence>
           {run?.approvals.map((a) => (
             <ApprovalCard key={a.approvalId} a={a} conversationId={m.conversationId} />

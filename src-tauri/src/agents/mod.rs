@@ -461,6 +461,18 @@ impl Drop for WorkspaceMutation<'_> {
     }
 }
 
+/// «Permitir en esta sesión» (1.0.14): Claude Code sugiere sus reglas con destino `localSettings`, que
+/// las guardaría para siempre en `.claude/settings.local.json` del proyecto. Duovra las limita a la sesión
+/// (medido con la CLI real en `scripts/qa/claude-approvals-probe.mjs`: evita igual la repetición y no
+/// escribe nada en el proyecto). Nunca amplía lo que la CLI propuso: solo acorta su vigencia.
+pub fn session_scoped(suggestions: &Value) -> Value {
+    Value::Array(suggestions.as_array().into_iter().flatten().map(|s| {
+        let mut s = s.clone();
+        if s.get("destination").is_some() { s["destination"] = json!("session"); }
+        s
+    }).collect())
+}
+
 impl Studio {
     pub fn new(app: AppHandle, db: Arc<Db>) -> Arc<Self> {
         Arc::new(Studio {
@@ -1020,7 +1032,7 @@ impl Studio {
                     "acceptForSession" => {
                         let mut r = json!({ "behavior": "allow", "updatedInput": input });
                         if suggestions.as_array().is_some_and(|a| !a.is_empty()) {
-                            r["updatedPermissions"] = suggestions;
+                            r["updatedPermissions"] = session_scoped(&suggestions);
                         }
                         r
                     }
@@ -1523,6 +1535,21 @@ fn auto_title(text: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn permitir_en_la_sesion_no_guarda_reglas_permanentes() {
+        // Sugerencias reales de Claude Code 2.1.325 (API simulada, sin modelos).
+        let suggestions = json!([
+            { "type": "addRules", "rules": [{ "toolName": "Bash", "ruleContent": "echo a *" }], "behavior": "allow", "destination": "localSettings" },
+            { "type": "addDirectories", "directories": ["C:\p"], "destination": "session" }
+        ]);
+        let scoped = session_scoped(&suggestions);
+        assert!(scoped.as_array().unwrap().iter().all(|s| s["destination"] == "session"));
+        // Las reglas propuestas no cambian: solo su vigencia.
+        assert_eq!(scoped[0]["rules"], suggestions[0]["rules"]);
+        assert_eq!(scoped[0]["behavior"], "allow");
+        assert_eq!(session_scoped(&Value::Null), json!([]));
+    }
 
     fn request(agent: &str) -> SendRequest {
         SendRequest {

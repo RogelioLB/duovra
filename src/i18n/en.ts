@@ -5,6 +5,11 @@
  */
 export const EN: Record<string, string> = {
   // 1.0.14 · Experience & Efficiency
+  'Solicitudes de permiso pendientes': 'Pending permission requests',
+  '{n} solicitudes pendientes. Revisa cada una abajo.': '{n} pending requests. Review each one below.',
+  'Aprobar las {n}': 'Approve all {n}',
+  'Rechazar todas': 'Decline all',
+  'Actualizado durante la respuesta': 'Updated while responding',
   'Fase terminada.': 'Phase finished.',
   'Ver respuesta completa': 'View full response',
   'Contraer respuesta': 'Collapse response',
