@@ -40,7 +40,9 @@ const LIVE_DAYS: i64 = 82;
 const MAX_VALUE: i64 = 1_000_000_000;
 const MAX_SAMPLES: i64 = 100_000;
 const VERSION: &str = env!("CARGO_PKG_VERSION");
-const ACCEPTED_VERSIONS: [&str; 2] = ["1.0.12", VERSION];
+// 1.0.14: las versiones publicadas cuyos datos pueden seguir en el equipo al actualizar, y la actual.
+// Sin 1.0.13 aquí, la migración del esquema 2 (que etiqueta desde el 01/12 como 1.0.13) los borraría.
+const ACCEPTED_VERSIONS: [&str; 3] = ["1.0.12", "1.0.13", VERSION];
 // El esquema v2 no registraba la versión por fila. Conservamos las aportaciones con este
 // corte por día UTC, que aproxima la versión desde la publicación de 1.0.13.
 const LEGACY_V2_SPLIT_DAY: &str = "2026-12-01";
@@ -534,9 +536,9 @@ impl Store {
     }
     fn prune_aggregates(db: &Connection) -> Result<()> {
         // Incluso con cambios arbitrarios del reloj, la cola mantiene una cota absoluta.
-        let [previous, current] = ACCEPTED_VERSIONS;
-        db.execute("DELETE FROM aggregates WHERE day<?1 OR day>?2 OR version NOT IN (?3,?4)",
-            params![utc_day(1-LIVE_DAYS), utc_day(0), previous, current])?;
+        let [oldest, previous, current] = ACCEPTED_VERSIONS;
+        db.execute("DELETE FROM aggregates WHERE day<?1 OR day>?2 OR version NOT IN (?3,?4,?5)",
+            params![utc_day(1-LIVE_DAYS), utc_day(0), oldest, previous, current])?;
         Ok(())
     }
     fn record_batch(&mut self, events: &[Event]) -> Result<()> {
@@ -1569,6 +1571,20 @@ mod tests {
         }
         assert!(s.batch().unwrap().is_none());
         assert_eq!(count(&s, "SELECT COUNT(*) FROM aggregates"), 0);
+    }
+    #[test]
+    fn la_actualizacion_conserva_lo_registrado_por_1_0_13() {
+        // 1.0.14: lo que 1.0.13 dejó en el equipo (agregados de esa versión) se envía con su versión.
+        let mut s = store();
+        s.set_consent(true).unwrap();
+        let day = utc_day(-1);
+        Store::add_versioned(&s.0, &day, "messages", "total", 4, "1.0.13").unwrap();
+        Store::prune_aggregates(&s.0).unwrap();
+        let batch = s.batch().unwrap().unwrap();
+        assert_eq!(batch.version, "1.0.13");
+        assert!(batch.valid());
+        assert_eq!(value(&batch, "messages", "total"), Some(4));
+        assert!(ACCEPTED_VERSIONS.contains(&VERSION));
     }
     #[test]
     fn v2_upgrade_keeps_consent_activity_and_the_original_outbox() {
