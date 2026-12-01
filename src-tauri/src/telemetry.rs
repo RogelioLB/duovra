@@ -323,6 +323,10 @@ impl Store {
     fn open(path: &Path) -> Result<Self> { Self::open_with(path, Metrics::default()) }
     fn open_with(path: &Path, automatic: Metrics) -> Result<Self> {
         let mut db = Connection::open(path)?;
+        // Valida antes de cambiar el journal: el modo es persistente incluso si después
+        // se rechaza el esquema o se deshace la transacción.
+        let schema: i64 = db.pragma_query_value(None, "user_version", |r| r.get(0))?;
+        ensure!(schema <= STORE_SCHEMA, "esquema de telemetría desconocido");
         db.execute_batch("PRAGMA page_size=4096; PRAGMA secure_delete=ON; PRAGMA journal_mode=DELETE; PRAGMA synchronous=FULL;")?;
         let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
         let schema: i64 = tx.query_row("PRAGMA user_version", [], |r| r.get(0))?;
@@ -1694,10 +1698,13 @@ mod tests {
         let s = Store::open(&path).unwrap();
         assert_eq!(count(&s, "SELECT SUM(value) FROM aggregates"), 11);
         s.0.pragma_update(None, "user_version", STORE_SCHEMA + 1).unwrap();
+        let journal: String = s.0.query_row("PRAGMA journal_mode=WAL", [], |r| r.get(0)).unwrap();
+        assert_eq!(journal, "wal");
         drop(s);
         assert!(Store::open(&path).is_err());
         let db = Connection::open(&path).unwrap();
         assert_eq!(db.pragma_query_value(None, "user_version", |r| r.get::<_, i64>(0)).unwrap(), STORE_SCHEMA + 1);
+        assert_eq!(db.pragma_query_value(None, "journal_mode", |r| r.get::<_, String>(0)).unwrap(), "wal");
         assert_eq!(db.query_row("SELECT value FROM aggregates", [], |r| r.get::<_, i64>(0)).unwrap(), 11);
     }
     #[test]
