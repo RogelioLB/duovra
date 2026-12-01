@@ -383,7 +383,7 @@ try {
       // 1.0.14 (incidencia 7): el menú resume los papeles en una línea; ningún modelo no disponible.
       const menu=await until(()=>page.evaluate(()=>{const m=document.querySelector('.duo-menu');const line=m?.querySelector('.duo-chain-line')?.textContent?.trim();return line?[{text:line,warn:!!m.querySelector('.duo-warn')}]:null;}),'menú Duo',8000);
       assert(/Opus.*Sol.*Opus/.test(menu[0].text)&&!menu[0].warn,'papeles: '+JSON.stringify(menu));
-      assert(await clickText('.duo-menu [role="menuitemradio"]',/^Verificado/),'modalidad Verificado');
+      assert(await clickText('.duo-menu [role="menuitemradio"]',/^Con revisión/),'modalidad Con revisión (antes «Verificado»)');
       await page.evaluate(()=>{if(!document.querySelector('.duo-menu'))document.querySelector('.duo-btn').click();});
       await until(()=>page.evaluate(()=>!!document.querySelector('.duo-menu')),'menú abierto para la captura',5000);
       await shotDuo('menu');

@@ -3,8 +3,9 @@
 // categoría y agregados diarios: ningún identificador de instalación, usuario, sesión ni equipo, ni horas.
 export const SCHEMA = 2;
 export const VERSION = "1.0.14";
-// Versiones publicadas que pueden enviar lotes: la actual y la anterior (sus instalaciones siguen
-// enviando hasta actualizarse). Cualquier otra se rechaza con «version».
+// Versiones publicadas que pueden enviar lotes: 1.0.12, 1.0.13 y la nueva (las instalaciones antiguas
+// siguen enviando hasta actualizarse y 1.0.14 conserva sus agregados pendientes con su versión de origen).
+// Cualquier otra se rechaza con «version».
 export const VERSIONS = Object.freeze(["1.0.12", "1.0.13", VERSION]);
 export const LIVE_DAYS = 82;
 export const MAX_EVENTS = 100;
