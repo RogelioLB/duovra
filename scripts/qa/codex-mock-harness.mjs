@@ -10,12 +10,13 @@ import readline from 'node:readline';
 
 export async function startCodexMock({ respond, extraConfig = '' }) {
   const bodies = [];
-  const stream = (res, body) => {
+  const stream = async (res, body) => {
     const id = `resp_${Math.random().toString(16).slice(2, 12)}`;
     const send = (data) => res.write(`event: ${data.type}\ndata: ${JSON.stringify(data)}\n\n`);
     res.writeHead(200, { 'content-type': 'text/event-stream', 'cache-control': 'no-cache' });
     send({ type: 'response.created', response: { id, model: body.model, output: [] } });
-    const items = respond(body, bodies.length - 1).map((o, index) => {
+    // `respond` puede devolver una promesa: retiene la respuesta (el turno sigue activo) hasta resolverla.
+    const items = (await respond(body, bodies.length - 1)).map((o, index) => {
       if (o.type === 'message') {
         const item = { type: 'message', id: `msg_${index}`, role: 'assistant', status: 'completed', content: [{ type: 'output_text', text: o.text, annotations: [] }] };
         send({ type: 'response.output_item.added', output_index: index, item: { ...item, content: [] } });

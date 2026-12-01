@@ -923,6 +923,23 @@ impl StreamParser {
         }
         let preview = normalize_tool(tool_use_id.as_deref().unwrap_or("pending"), tool, &input);
         let suggestions = req.get("permission_suggestions").cloned().unwrap_or(Value::Null);
+        // 1.0.14 (incidencia 18): la misma solicitud ya aprobada «en esta sesión» no se vuelve a preguntar.
+        let session = run.state.lock().session_id.clone();
+        let grant = session.as_deref().map(|sid| Studio::session_grant_key(sid, tool, &input));
+        if grant.as_deref().is_some_and(|key| studio.session_granted(key)) {
+            let mut allow = json!({ "behavior": "allow", "updatedInput": input });
+            if suggestions.as_array().is_some_and(|a| !a.is_empty()) {
+                allow["updatedPermissions"] = super::session_scoped(&suggestions);
+            }
+            let response = json!({
+                "type": "control_response",
+                "response": { "subtype": "success", "request_id": request_id, "response": allow }
+            });
+            let _ = tx.send(response.to_string());
+            studio.item(run, json!({ "id": format!("session-grant-{}", tool_use_id.as_deref().unwrap_or(&request_id)), "kind": "notice", "status": "completed",
+                "text": format!("Duovra permitió «{tool}» sin volver a preguntar: ya lo aprobaste en esta sesión.") }));
+            return;
+        }
         let info = json!({
             "agent": "claude",
             "kind": preview["kind"],
@@ -939,7 +956,7 @@ impl StreamParser {
         if !studio.request_approval(
             run,
             PendingApproval::Claude {
-                run_id: run.id.clone(), stdin: tx.clone(), request_id: request_id.clone(), tool_use_id, input, suggestions,
+                run_id: run.id.clone(), stdin: tx.clone(), request_id: request_id.clone(), tool_use_id, input, suggestions, grant,
             },
             info,
         ) {

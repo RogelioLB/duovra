@@ -35,9 +35,9 @@ validateTicket(preflight,{root,parentPid:process.ppid});
 const criticalFloor=mode==='build'?384:512;
 assert(preflight.profile==='standard'&&preflight.operation===mode&&freemem()>=criticalFloor*1024**2,'QA: preflight incompatible o memoria crítica');
 const git=args=>execFileSync('git',args,{cwd:root,encoding:'utf8',windowsHide:true}).trim();
-// 1.0.13: rama de Duo Mode sobre la base acreditada (main 4d2b3f9). La procedencia del binario la
-// acredita el resumen de fuentes (sourceDigest) del build propio, no un commit fijo.
-assert(git(['branch','--show-current'])==='feat/duovra-1.0.13','QA: worktree no autorizado');
+// 1.0.14: rama de Experience & Efficiency sobre la base acreditada (main 4d2b3f9). La procedencia del
+// binario la acredita el resumen de fuentes (sourceDigest) del build propio, no un commit fijo.
+assert(git(['branch','--show-current'])==='feat/duovra-1.0.14','QA: worktree no autorizado');
 execFileSync('git',['merge-base','--is-ancestor','4d2b3f9','HEAD'],{cwd:root,windowsHide:true});
 assert(realpathSync(git(['rev-parse','--show-toplevel']))===realpathSync(root));
 const hashFile=async path=>{
@@ -380,8 +380,9 @@ try {
       assert.match(chain,/Opus.*Sol.*Opus/,'cadena: '+chain);
       await shotDuo('compositor');
       await page.evaluate(()=>document.querySelector('.duo-btn').click());
-      const menu=await until(()=>page.evaluate(()=>{const m=document.querySelector('.duo-menu');const r=m?[...m.querySelectorAll('.duo-role-row')]:[];return r.length?r.map(x=>({status:x.dataset.status,text:x.textContent.trim()})):null;}),'menú Duo',8000);
-      assert(menu.length===3&&menu.every(r=>r.status==='ok'),'papeles: '+JSON.stringify(menu));
+      // 1.0.14 (incidencia 7): el menú resume los papeles en una línea; ningún modelo no disponible.
+      const menu=await until(()=>page.evaluate(()=>{const m=document.querySelector('.duo-menu');const line=m?.querySelector('.duo-chain-line')?.textContent?.trim();return line?[{text:line,warn:!!m.querySelector('.duo-warn')}]:null;}),'menú Duo',8000);
+      assert(/Opus.*Sol.*Opus/.test(menu[0].text)&&!menu[0].warn,'papeles: '+JSON.stringify(menu));
       assert(await clickText('.duo-menu [role="menuitemradio"]',/^Verificado/),'modalidad Verificado');
       await page.evaluate(()=>{if(!document.querySelector('.duo-menu'))document.querySelector('.duo-btn').click();});
       await until(()=>page.evaluate(()=>!!document.querySelector('.duo-menu')),'menú abierto para la captura',5000);
@@ -487,6 +488,248 @@ try {
       assert(/stop|cancel/i.test(label),'estado en inglés: '+label);
       await shotDuo('tarjeta-en');
       result.duo.english=label;
+    });
+    // ---------------- 1.0.14 · Experience & Efficiency en la aplicación compilada ----------------
+    // Simuladores locales (`execution-queue-agent.mjs`, etiquetas [QA:…-1014]); ningún proveedor real.
+    result.v1014={};
+    const shot14=name=>page.screenshot({path:join(out,basename(evidence,'.json')+'-1014-'+name+'.png')});
+    const rows14=()=>readFileSync(join(spec.root,'provider.ndjson'),'utf8').trim().split(/\r?\n/).map(l=>JSON.parse(l));
+    const closeOverlays=async()=>until(async()=>{
+      if(!await page.evaluate(()=>!!document.querySelector('dialog[open], #workbench[open], .composer-popup')))return true;
+      await page.keyboard.press('Escape');
+      await page.evaluate(()=>{if(document.querySelector('#workbench[open]'))document.querySelector('#workbench-toggle')?.click();});
+      return false;
+    },'superposiciones cerradas',10000);
+    const settingsNav=re=>clickText('.settings-dialog button, .settings-dialog [role="tab"], .settings-dialog a',re);
+    const openSettings=async()=>{await closeOverlays();await page.keyboard.press('Control+Comma');await until(()=>page.evaluate(()=>!!document.querySelector('.settings-dialog[open]')),'ajustes',8000);};
+    const closeSettings=async()=>{await page.keyboard.press('Escape');await until(()=>page.evaluate(()=>!document.querySelector('.settings-dialog[open]')),'cierre de ajustes',5000);};
+    // Chat nuevo y vacío, sin Duo, con el agente pedido (desde los selectores reales del compositor).
+    const newChat14=async(agent,model)=>{
+      await closeOverlays();
+      await until(async()=>{
+        if(await page.evaluate(()=>!!document.querySelector('.composer-input')&&!document.querySelector('.msg-user')&&!document.querySelector('.duo-card')))return true;
+        await clickText('button',/^(Nueva conversación|New conversation)$/);return false;
+      },'chat nuevo vacío',12000);
+      await until(async()=>{
+        if(await page.evaluate(()=>!document.querySelector('.duo-btn[data-on]')))return true;
+        if(!await page.evaluate(()=>!!document.querySelector('.duo-menu')))await page.evaluate(()=>document.querySelector('.duo-btn').click());
+        await clickText('.duo-menu [role="menuitem"], .duo-menu [role="menuitemradio"]',/^(Desactivar Duo Mode|Turn off Duo Mode)$/);return false;
+      },'Duo desactivado',10000);
+      const name=agent==='claude'?/^Claude Code$/:/^Codex$/;
+      await until(async()=>{
+        const current=await page.evaluate(()=>document.querySelector('.agent-btn')?.getAttribute('aria-label')??'');
+        if(new RegExp(agent==='claude'?'Claude Code':'Codex').test(current))return true;
+        if(!await page.evaluate(()=>!!document.querySelector('.composer-popup')))await page.evaluate(()=>document.querySelector('.agent-btn').click());
+        await clickText('.composer-popup [role="menuitemradio"]',name);return false;
+      },'agente '+agent,10000);
+      if(model){
+        await until(async()=>{
+          const current=await page.evaluate(()=>document.querySelector('.model-btn')?.getAttribute('aria-label')??'');
+          if(model.test(current))return true;
+          if(!await page.evaluate(()=>!!document.querySelector('.composer-popup')))await page.evaluate(()=>document.querySelector('.model-btn').click());
+          await clickText('.composer-popup [role="menuitemradio"]',model);return false;
+        },'modelo '+model,10000);
+        await closeOverlays();
+      }
+    };
+    const sendTagged=async(tag)=>{
+      const marker='QA-1014-'+crypto.randomUUID();
+      await typeComposer('[QA:'+tag+'] Prueba 1.0.14 · '+marker);
+      await sendComposer();
+      const cid=await until(async()=>(await invoke('search_conversations',{query:marker})).find(r=>r.conversationId)?.conversationId,'conversación '+tag,15000);
+      return cid;
+    };
+    const running=async cid=>(await invoke('bootstrap')).activeRuns.some(x=>x.conversationId===cid);
+    // Idioma: el paso anterior dejó la interfaz en inglés; el recorrido 1.0.14 es en español.
+    await step('1.0.14 · interfaz en español',async()=>{
+      await openSettings();
+      await until(()=>settingsNav(/^(Apariencia|Appearance)$/),'Apariencia',5000);
+      await until(()=>clickText('.settings-dialog [role="radio"]',/^Español$/),'Español',5000);
+      await until(()=>page.evaluate(()=>/Idioma de la interfaz/.test(document.querySelector('.settings-dialog').innerText)),'interfaz en español',5000);
+      await closeSettings();
+    });
+    await step('1.0.14 · chat: pasos contraídos, nota en color principal, error con código, contexto en vivo y pregunta de Codex respondida en el mismo turno',async()=>{
+      await newChat14('codex');
+      const cid=await sendTagged('ASK-1014');
+      const card='.ia-card[data-kind="question"][data-status="pending"]';
+      await until(()=>page.evaluate(s=>!!document.querySelector(s),card),'tarjeta de pregunta de Codex',15000);
+      assert(await running(cid),'el turno que preguntó sigue activo');
+      // 16: ocupación del contexto que comunica Codex durante el turno (thread/tokenUsage/updated).
+      const ctx=await until(()=>page.evaluate(()=>{const b=document.querySelector('.ctx-btn');return b?.dataset.known?b.getAttribute('aria-label'):null;}),'contexto en vivo de Codex',8000);
+      assert.match(ctx,/% ocupado/,'indicador: '+ctx);
+      // 1 y 6: actividad contraída; la incidencia se ve sin abrirla; al abrirla, ningún paso desplegado y código 2.
+      const turn=await page.evaluate(()=>{
+        const msg=[...document.querySelectorAll('.activity')].at(-1);
+        return {open:!!msg?.dataset.open,alert:msg?.querySelector('.activity-alert')?.textContent?.trim()??null};
+      });
+      assert.equal(turn.open,false,'la actividad empieza contraída');
+      assert.match(turn.alert??'',/1 incidencia/,'incidencia visible: '+turn.alert);
+      // 4: nota de trabajo de Codex con el color principal del tema.
+      const note=await page.evaluate(()=>{
+        const n=[...document.querySelectorAll('.turn-prose[data-role="note"]')].find(e=>e.textContent.includes('Reviso la configuración'));
+        const probe=document.createElement('span');probe.style.color='var(--text-primary)';document.body.appendChild(probe);
+        const expected=getComputedStyle(probe).color;probe.remove();
+        const p=n?.querySelector('p')??n;
+        return n?{color:getComputedStyle(p).color,expected}:null;
+      });
+      assert(note,'nota de trabajo visible');assert.equal(note.color,note.expected,'color de la nota');
+      await shot14('pregunta-pendiente');
+      await page.evaluate(()=>[...document.querySelectorAll('.activity-head')].at(-1).click());
+      const steps=await until(()=>page.evaluate(()=>{
+        const a=[...document.querySelectorAll('.activity')].at(-1);if(!a?.dataset.open)return null;
+        const rows=[...a.querySelectorAll('.step-row')];if(rows.length<2)return null;
+        return {rows:rows.length,expanded:rows.filter(r=>r.getAttribute('aria-expanded')==='true').length,badge:a.querySelector('.step-badge[data-tone="err"]')?.textContent?.trim()??null};
+      }),'pasos del turno',5000);
+      assert.equal(steps.expanded,0,'ningún paso desplegado solo');
+      assert.match(steps.badge??'',/código 2/,'insignia del error: '+steps.badge);
+      await shot14('pasos-contraidos');
+      await page.evaluate(()=>[...document.querySelectorAll('.activity-head')].at(-1).click());
+      // 2: respuesta por el protocolo de request_user_input_async: turn/steer en el MISMO turno.
+      const startsBefore=rows14().filter(r=>r.type==='start'&&r.tag==='ASK-1014').length;
+      assert(await clickText(card+' button, '+card+' [role="radio"], '+card+' [role="option"], '+card+' label',/^SQLite \(Recomendado\)/),'opción SQLite');
+      await until(()=>page.evaluate(s=>{const b=document.querySelector(s+' .approval-primary');return !!b&&!b.disabled;},card),'respuesta completa',5000);
+      await page.evaluate(s=>document.querySelector(s+' .approval-primary').click(),card);
+      const steer=await until(()=>rows14().find(r=>r.type==='steer'&&r.tag==='ASK-1014'),'respuesta entregada con turn/steer',10000);
+      assert.match(steer.text,/SQLite/,'texto entregado: '+steer.text);
+      await finished(cid);
+      assert.equal(rows14().filter(r=>r.type==='start'&&r.tag==='ASK-1014').length,startsBefore,'sin turno nuevo para la respuesta');
+      const msgs=(await invoke('list_messages',{conversationId:cid,includeSessions:false})).messages;
+      assert.equal(msgs.filter(m=>m.role==='assistant').length,1,'un único turno de Codex');
+      assert.equal(msgs.filter(m=>m.role==='assistant').at(-1).status,'done');
+      await until(()=>page.evaluate(()=>!!document.querySelector('.ia-card[data-kind="question"][data-status="answered"]')),'tarjeta respondida',8000);
+      await shot14('pregunta-respondida');
+      result.v1014.chat={context:ctx,alert:turn.alert,badge:steps.badge,note:note.color,steer:{turnId:steer.turnId,text:steer.text}};
+    });
+    await step('1.0.14 · streaming con revelado progresivo',async()=>{
+      await newChat14('codex');
+      await page.evaluate(()=>{
+        window.__qaStream={samples:[],stop:false};
+        const tick=()=>{const p=[...document.querySelectorAll('.turn-prose[data-role="answer"], .turn-prose')].at(-1);
+          const t=p?.textContent??'';if(t.includes('La persistencia'))window.__qaStream.samples.push(t.length);
+          if(!window.__qaStream.stop)requestAnimationFrame(tick);};
+        requestAnimationFrame(tick);
+      });
+      const cid=await sendTagged('STREAM-1014');
+      await until(async()=>rows14().some(r=>r.type==='start'&&r.tag==='STREAM-1014'),'turno de streaming',8000);
+      await delay(6500);
+      writeFileSync(join(spec.root,'STREAM-1014.release'),'');
+      await finished(cid);
+      await delay(600);
+      const stats=await page.evaluate(()=>{window.__qaStream.stop=true;const s=window.__qaStream.samples;const inc=[];for(let i=1;i<s.length;i++)if(s[i]>s[i-1])inc.push(s[i]-s[i-1]);
+        const sorted=[...inc].sort((a,b)=>a-b);return {frames:s.length,increments:inc.length,max:Math.max(0,...inc),median:sorted[Math.floor(sorted.length/2)]??0,final:s.at(-1)??0};});
+      assert(stats.increments>=10,'revelado progresivo: '+JSON.stringify(stats));
+      assert(stats.max<80,'sin saltos del tamaño de una ráfaga: '+JSON.stringify(stats));
+      await shot14('streaming');
+      result.v1014.streaming=stats;
+    });
+    await step('1.0.14 · permisos: varias solicitudes de Codex a la vez',async()=>{
+      await newChat14('codex');
+      const cid=await sendTagged('APPROVE-1014');
+      const bar=await until(()=>page.evaluate(()=>{const b=document.querySelector('.approval-batch');return b&&document.querySelectorAll('.approval').length>=3?b.textContent.trim():null;}),'barra de solicitudes',10000);
+      assert.match(bar,/3 solicitudes pendientes/,'barra: '+bar);
+      await shot14('permisos-agrupados');
+      assert(await clickText('.approval-batch button',/^Aprobar las 3$/),'Aprobar las 3');
+      await finished(cid);
+      const decided=rows14().filter(r=>r.type==='codex-permission'&&/^approval-batch-/.test(r.name));
+      assert.equal(decided.length,3,'una respuesta por solicitud: '+JSON.stringify(decided));
+      assert(decided.every(r=>r.decision==='accept')&&new Set(decided.map(r=>r.name)).size===3,'tres aprobaciones distintas, solo para este uso');
+      result.v1014.batch=decided.map(r=>r.name+':'+r.decision);
+    });
+    await step('1.0.14 · permisos: lo aprobado en esta sesión no se vuelve a preguntar (Claude)',async()=>{
+      await newChat14('claude');
+      const cid=await sendTagged('GRANT-1014');
+      const first=await until(()=>page.evaluate(()=>{const a=[...document.querySelectorAll('.approval')];return a.length===1?a[0].textContent:null;}),'solicitud de Claude',10000);
+      assert.match(first,/echo a > a\.txt/);
+      await shot14('permiso-sesion');
+      assert(await clickText('.approval button',/^Aprobar en esta sesión$/),'Aprobar en esta sesión');
+      // La repetición idéntica (g2) se responde sola; la siguiente solicitud visible es la de otro comando.
+      const next=await until(()=>page.evaluate(()=>{const a=[...document.querySelectorAll('.approval')];return a.length===1&&a[0].textContent.includes('echo b')?a[0].textContent:null;}),'solicitud de otro comando',10000);
+      const grants=rows14().filter(r=>r.type==='grant');
+      assert.equal(grants.length,2,JSON.stringify(grants));
+      assert(grants.every(g=>g.behavior==='allow'&&g.destinations.length&&g.destinations.every(d=>d==='session')),'solo reglas de la sesión: '+JSON.stringify(grants));
+      assert(next.includes('echo b'));
+      assert(await clickText('.approval button',/^Aprobar$/),'Aprobar');
+      await finished(cid);
+      const all=rows14().filter(r=>r.type==='grant');
+      assert.deepEqual(all.map(g=>g.request),['g1','g2','g3']);
+      assert(await page.evaluate(()=>document.body.innerText.includes('sin volver a preguntar')),'nota visible de la aprobación automática');
+      await shot14('permiso-sesion-resuelto');
+      result.v1014.grants=all.map(g=>g.request+':'+g.behavior+':'+g.destinations.join('|'));
+    });
+    await step('1.0.14 · contexto de Claude en vivo durante el turno',async()=>{
+      await newChat14('claude',/Haiku/);
+      const first=await sendTagged('INSIGHTS-CLAUDE-1014');
+      await finished(first);
+      const known=await until(()=>page.evaluate(()=>{const b=document.querySelector('.ctx-btn');return b?.dataset.known?b.getAttribute('aria-label'):null;}),'ventana de Claude conocida',8000);
+      await typeComposer('[QA:CTX-1014] contexto en vivo');
+      await sendComposer();
+      await until(()=>running(first),'turno de Claude activo',8000);
+      const seen=new Set();
+      await until(async()=>{const l=await page.evaluate(()=>document.querySelector('.ctx-btn')?.getAttribute('aria-label')??'');if(/% ocupado/.test(l))seen.add(l);return seen.size>=2;},'el indicador cambia durante el turno',8000);
+      assert(await running(first),'medido con el turno en curso');
+      await shot14('contexto-claude-en-vivo');
+      writeFileSync(join(spec.root,'CTX-1014.release'),'');
+      await finished(first);
+      result.v1014.claudeContext={before:known,live:[...seen]};
+    });
+    await step('1.0.14 · Duo: configuración, progreso compacto, objetivo parcial y Continuar',async()=>{
+      await closeOverlays();
+      await newDuoChat();
+      await page.evaluate(()=>document.querySelector('.duo-btn').click());
+      const menu=await until(()=>page.evaluate(()=>document.querySelector('.duo-menu')?.innerText??null),'menú Duo',8000);
+      assert(/Empezar sin esperar mi aprobación/.test(menu)&&/Permisos de Codex/.test(menu),'menú: '+menu);
+      await shot14('duo-menu');
+      assert(await clickText('.duo-menu [role="menuitemradio"], .duo-menu [role="menuitem"]',/^Empezar sin esperar mi aprobación/),'aprobación automática visible');
+      await until(async()=>(await invoke('bootstrap')).settings['duo.approval']==='auto','aprobación automática guardada',5000);
+      await closeOverlays();
+      const marker='QA-1014-DUO-'+crypto.randomUUID();
+      await typeComposer('[QA:DUO-PARTIAL] Crea hola.txt con un saludo · '+marker);
+      await sendComposer();
+      const cid=await until(async()=>(await invoke('search_conversations',{query:marker})).find(r=>r.conversationId)?.conversationId,'conversación Duo parcial',15000);
+      const progress=await until(()=>page.evaluate(()=>{const n=document.querySelector('.duo-card .duo-now');if(!n)return null;const lh=parseFloat(getComputedStyle(n).lineHeight)||16;return {text:n.textContent.trim(),lines:Math.round(n.getBoundingClientRect().height/lh)};}),'progreso de Duo',10000).catch(()=>null);
+      const partial=await duoUntil(cid,['completed','completedWithNotes','incomplete','awaitingIntervention','failed'],'resultado parcial');
+      assert.equal(partial.run.state,'incomplete','objetivo parcial: '+partial.run.state);
+      assert.equal(partial.run.config?.maxMinutes??null,null,'sin límite de duración por defecto');
+      await until(()=>page.evaluate(()=>/parcial|pendiente|Incompleto/i.test(document.querySelector('.duo-card .duo-state')?.textContent??'')),'estado parcial en la tarjeta',8000);
+      const hidden=await page.evaluate(()=>[...document.querySelectorAll('.msg-user')].filter(e=>e.offsetParent&&/Fase de construcción|Fase de revisión/.test(e.textContent)).length);
+      assert.equal(hidden,0,'transferencias internas ocultas por defecto');
+      await page.evaluate(()=>document.querySelector('.duo-card .duo-expand')?.click());
+      const order=await until(()=>page.evaluate(()=>{const d=document.querySelector('.duo-card .duo-details');return d?[...d.querySelectorAll('h4')].map(h=>h.textContent.trim()):null;}),'detalles',5000);
+      // 12: jerarquía Requisitos → Fases → Evidencias → Hallazgos.
+      const from=order.findIndex(t=>t.startsWith('Requisitos'));
+      const idx=['Fases','Evidencias','Hallazgos'].map(h=>order.findIndex((t,i)=>i>from&&t.startsWith(h)));
+      assert(from>=0&&idx.every(i=>i>from)&&idx.every((v,i,a)=>!i||v>a[i-1]),'orden de los detalles: '+JSON.stringify(order));
+      await page.evaluate(()=>document.querySelector('.duo-card').scrollIntoView({block:'center'}));
+      await shot14('duo-parcial-detalles');
+      assert(await clickText('.duo-card button',/^Continuar y resolver lo pendiente$/),'Continuar');
+      await until(()=>clickText('.duo-card button',/^Continuar ahora$/),'confirmar Continuar',5000);
+      const done=await duoUntil(cid,['completed','completedWithNotes','incomplete','awaitingIntervention','failed'],'tras Continuar',30000);
+      assert.equal(done.run.state,'completed','tras continuar: '+done.run.state);
+      assert.deepEqual(done.phases.map(p=>p.kind),['plan','build','review','fix','review']);
+      await page.evaluate(()=>document.querySelector('.duo-card').scrollIntoView({block:'center'}));
+      await shot14('duo-continuado');
+      await invoke('set_setting',{key:'duo.approval',value:'manual'});
+      result.v1014.duo={progress,partial:partial.run.state,detail:partial.run.detail,details:order,afterContinue:done.run.state,phases:done.phases.map(p=>p.kind)};
+    });
+    await step('1.0.14 · Workbench, datos y diagnóstico, cuentas y estadísticas',async()=>{
+      await closeOverlays();
+      await page.evaluate(()=>document.querySelector('#workbench-toggle')?.click());
+      await until(()=>page.evaluate(()=>!!document.querySelector('#workbench[open]')),'Workbench abierto',8000);
+      await delay(500);
+      await shot14('workbench');
+      await closeOverlays();
+      const sections={};
+      await openSettings();
+      for(const [id,re] of [['data',/^Datos y diagnóstico$/],['accounts',/^Cuentas y uso$/],['statistics',/^Estadísticas$/]]){
+        await until(()=>settingsNav(re),id,5000);
+        await delay(400);
+        sections[id]=await page.evaluate(()=>{const d=document.querySelector('.settings-dialog');const main=d.querySelector('.settings-main')??d;return main.innerText.slice(0,1500);});
+        await shot14('ajustes-'+id);
+      }
+      await closeSettings();
+      assert(/Estadísticas opcionales/.test(sections.data),'controles de privacidad visibles');
+      assert(!/comunicado por el proveedor|estimado por la CLI/.test(sections.statistics+sections.accounts),'sin procedencia técnica');
+      result.v1014.settings=Object.fromEntries(Object.entries(sections).map(([k,v])=>[k,v.slice(0,400)]));
     });
     result.status='native-smoke-passed';
   }

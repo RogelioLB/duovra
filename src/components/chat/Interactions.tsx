@@ -4,7 +4,7 @@ import { useId, useRef, useState } from 'react';
 import type { AgentId, Message, TimelineItem } from '../../lib/types';
 import {
   answerComplete, answerText, planActionable, planBody, questionAnswerable,
-  asyncAnswerText, asyncQuestions,
+  asyncAnswerRoute, asyncAnswerText, asyncQuestions,
   type Answer, type Interaction, type PlanInteraction, type Question, type QuestionInteraction,
 } from '../../lib/interactions';
 import { AGENT_NAME } from '../../lib/format';
@@ -303,14 +303,22 @@ function QuestionCard({ question }: { question: QuestionInteraction }) {
 }
 
 /**
- * Preguntas asíncronas de Codex en el modo normal (1.0.14): el agente pregunta con opciones y sigue o
- * termina su turno; la respuesta viaja como un mensaje nuevo, igual que si el usuario la escribiera. Una
- * vez que hay un mensaje posterior del usuario la tarjeta queda como respondida.
+ * Preguntas asíncronas de Codex en el modo normal (1.0.14). Protocolo de `request_user_input_async`
+ * (codex-cli 0.172): la herramienta vuelve en el acto sin terminar el turno y la respuesta llega «como un
+ * mensaje nuevo del usuario». Mientras el turno que preguntó sigue activo, la respuesta se entrega en ese
+ * mismo turno con `turn/steer` (Codex puede estar esperándola); si ya terminó, abre un turno nuevo en el
+ * mismo hilo. Nunca se deja en la cola a la espera de que acabe el turno. Una vez que hay un mensaje
+ * posterior del usuario la tarjeta queda como respondida.
  */
 export function AsyncQuestionCard({ item, message }: { item: TimelineItem; message: Message }) {
   useTr();
   const questions = asyncQuestions(item.questions);
   const send = useStore((s) => s.send);
+  const steer = useStore((s) => s.steer);
+  const run = useStore((s) => s.runs[message.conversationId]);
+  const route = asyncAnswerRoute(run, message.id);
+  const steerRun = route === 'steer' ? run?.runId ?? null : null;
+  const sameTurnActive = route !== 'send';
   const agent = useStore((s) => s.prefs[message.conversationId]?.agent);
   const later = useStore((s) => {
     const list = s.messages[message.conversationId] ?? [];
@@ -341,13 +349,17 @@ export function AsyncQuestionCard({ item, message }: { item: TimelineItem; messa
   }
   const q = questions[index];
   const complete = questions.every((qq, i) => answerComplete(qq, answers[i]));
-  const wrongAgent = agent !== 'codex';
+  // En el turno activo la respuesta va a ese turno aunque el compositor tenga otro agente elegido. Si el
+  // turno sigue activo pero aún no admite intervenciones (autorización pendiente), se espera.
+  const wrongAgent = !steerRun && (agent !== 'codex' || sameTurnActive);
   const update = (next: Answer) => setAnswers((list) => list.map((a, i) => (i === index ? next : a)));
   const submit = async () => {
     if (!complete || busy || wrongAgent) return;
     setBusy(true);
     try {
-      await send(message.conversationId, asyncAnswerText(questions, answers), []);
+      const text = asyncAnswerText(questions, answers);
+      if (steerRun) await steer(steerRun, text, []);
+      else await send(message.conversationId, text, []);
     } finally {
       setBusy(false);
     }
@@ -386,7 +398,9 @@ export function AsyncQuestionCard({ item, message }: { item: TimelineItem; messa
             <Check size={14} aria-hidden /> {tr('Responder')}
           </button>
         )}
-        {wrongAgent && <span className="ia-note">{tr('Elige Codex en el compositor para responder.')}</span>}
+        {wrongAgent && <span className="ia-note">{sameTurnActive
+          ? tr('Podrás responder cuando Codex admita intervenciones en este turno.')
+          : tr('Elige Codex en el compositor para responder.')}</span>}
       </div>
     </motion.section>
   );

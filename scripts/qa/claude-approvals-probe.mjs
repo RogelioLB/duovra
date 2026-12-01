@@ -62,7 +62,9 @@ const server = createServer((req, res) => {
       const first = body.messages?.find((m) => m.role === 'user');
       const scenario = /SCENARIO:([\w-]+)/.exec(textOf(first?.content))?.[1];
       const results = (body.messages ?? []).filter((m) => m.role === 'assistant').length;
-      const blocks = scenario && SCENARIOS[scenario] ? SCENARIOS[scenario](results) : null;
+      // Solo escenarios propios del guion (CodeQL js/unvalidated-dynamic-method-call).
+      const play = scenario && Object.hasOwn(SCENARIOS, scenario) ? SCENARIOS[scenario] : null;
+      const blocks = typeof play === 'function' ? play(results) : null;
       const content = blocks ?? [{ type: 'text', text: 'listo' }];
       if (body.stream) return sse(res, body.model, content);
       res.writeHead(200, { 'content-type': 'application/json' });

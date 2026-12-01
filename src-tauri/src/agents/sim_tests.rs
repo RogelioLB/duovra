@@ -607,3 +607,50 @@ async fn la_recuperacion_de_un_turno_codex_completado_avanza_el_cursor_de_la_mis
     assert!(lines.lines().any(|l| l.starts_with("B ") && l.contains("thread/read")), "la segunda vida del servidor consulta el hilo");
     assert_eq!(lines.lines().filter(|l| l.contains("\"turn/start\"")).count(), 1, "la recuperación no reenvía el turno");
 }
+
+#[tokio::test]
+async fn una_solicitud_identica_aprobada_en_esta_sesion_no_se_vuelve_a_preguntar() {
+    // 1.0.14, incidencia 18: Claude Code 2.1.325 vuelve a pedir el mismo `echo a > a.txt` tras aceptarlo
+    // «para la sesión» (la regla que sugiere no cubre la redirección; scripts/qa/claude-approvals-probe.mjs).
+    // Duovra responde a la repetición sin abrir otra solicitud y con las reglas limitadas a la sesión; un
+    // comando distinto sí se pregunta.
+    let sim = Sim::new("1014-grant");
+    let stdin_log = sim.marker("stdin.ndjson");
+    sim.agent("claude", &format!(r#"{CLAUDE_PRELUDE}{STDIN_READER}
+const ask = (id, command) => out({{ type: 'control_request', request_id: id, request: {{ subtype: 'can_use_tool', tool_name: 'Bash', tool_use_id: 't-' + id,
+  input: {{ command, description: 'Prueba' }},
+  permission_suggestions: [{{ type: 'addRules', rules: [{{ toolName: 'Bash', ruleContent: 'echo a *' }}], behavior: 'allow', destination: 'localSettings' }}] }} }});
+const order = ['r2', 'r3'];
+onStdin({stdin_log:?}, (m) => {{
+  if (m.type !== 'control_response') return;
+  const next = order.shift();
+  if (next === 'r2') ask('r2', 'echo a > a.txt');
+  else if (next === 'r3') ask('r3', 'echo b > b.txt');
+  else {{ result('s-1014-grant'); process.exit(0); }}
+}});
+init('s-1014-grant');
+ask('r1', 'echo a > a.txt');
+await sleep(20000);
+"#, stdin_log = stdin_log.to_string_lossy()));
+    let started = sim.send("claude", "escribe");
+    let msg_id = started["assistantMessage"]["id"].as_str().unwrap().to_owned();
+    let pending = |s: &Sim| s.studio.approvals.lock().keys().cloned().collect::<Vec<_>>();
+    let first = sim.until("primera solicitud", Duration::from_secs(20), |s| pending(s).into_iter().next()).await;
+    sim.studio.respond_approval(&first, "acceptForSession").await.unwrap();
+    // La repetición idéntica (r2) no abre solicitud; la siguiente (r3, otro comando) sí.
+    let third = sim.until("solicitud de otro comando", Duration::from_secs(20), |s| pending(s).into_iter().next()).await;
+    let log = std::fs::read_to_string(&stdin_log).unwrap();
+    let r2: Vec<&str> = log.lines().filter(|l| l.contains("control_response") && l.contains("\"r2\"")).collect();
+    assert_eq!(r2.len(), 1, "una única respuesta automática para la repetición: {log}");
+    assert!(r2[0].contains("\"allow\"") && r2[0].contains("\"session\"") && !r2[0].contains("localSettings"), "{}", r2[0]);
+    sim.studio.respond_approval(&third, "accept").await.unwrap();
+    let done = sim.until("fin del turno", Duration::from_secs(20), |s| {
+        let m = s.message(&msg_id);
+        (m.status != "running").then_some(m)
+    }).await;
+    assert_eq!(done.status, "done");
+    let log = std::fs::read_to_string(&stdin_log).unwrap();
+    assert_eq!(log.lines().filter(|l| l.contains("control_response")).count(), 3, "{log}");
+    let notes = done.items.as_array().map(|a| a.iter().filter(|i| i["text"].as_str().is_some_and(|t| t.contains("sin volver a preguntar"))).count()).unwrap_or(0);
+    assert_eq!(notes, 1, "una nota visible de la aprobación automática");
+}

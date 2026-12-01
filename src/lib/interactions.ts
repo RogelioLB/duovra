@@ -134,3 +134,25 @@ export function asyncAnswerText(questions: Question[], answers: Answer[]): strin
   if (questions.length === 1) return values[0] ?? '';
   return questions.map((q, i) => `${q.question}\n→ ${values[i] ?? ''}`).join('\n\n');
 }
+
+/** Estado mínimo del turno activo de una conversación que decide cómo se entrega la respuesta. */
+export interface AsyncAnswerRun {
+  runId: string;
+  messageId: string;
+  steerable?: boolean;
+  stopping?: boolean;
+  approvals: unknown[];
+}
+
+/**
+ * Cómo se entrega la respuesta a una pregunta asíncrona de Codex (`request_user_input_async`):
+ * - `steer`: el turno que preguntó sigue activo y admite intervenciones; la respuesta entra en ese turno
+ *   con `turn/steer`, que es lo que prescribe el protocolo (la herramienta no termina el turno).
+ * - `wait`: ese turno sigue activo pero ahora no admite intervenciones (autorización pendiente, parada).
+ *   Encolarla la retrasaría hasta el final del turno, así que se espera.
+ * - `send`: el turno ya terminó (u otro turno ocupa la conversación): mensaje nuevo en el mismo hilo.
+ */
+export function asyncAnswerRoute(run: AsyncAnswerRun | null | undefined, messageId: string): 'steer' | 'wait' | 'send' {
+  if (!run || run.messageId !== messageId) return 'send';
+  return run.steerable && !run.stopping && !run.approvals.length ? 'steer' : 'wait';
+}

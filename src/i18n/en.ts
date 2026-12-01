@@ -73,6 +73,7 @@ export const EN: Record<string, string> = {
   'Como «Con revisión», pero Codex corrige solo lo que encuentre Claude hasta cumplir el objetivo.': 'Like “With review”, but Codex fixes whatever Claude finds on its own until the goal is met.',
   'Duovra pide a Codex completar lo pendiente': 'Duovra asks Codex to complete what\'s pending',
   'Elige Codex en el compositor para responder.': 'Choose Codex in the composer to reply.',
+  'Podrás responder cuando Codex admita intervenciones en este turno.': 'You can reply once Codex accepts input in this turn.',
   // Duo Mode (1.0.13)
   'superada': 'passed',
   'fallida': 'failed',

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { answerComplete, answerText, asyncAnswerText, asyncQuestions, planBody, type Question } from './interactions';
+import { answerComplete, answerText, asyncAnswerRoute, asyncAnswerText, asyncQuestions, planBody, type Question } from './interactions';
 
 const q = (over: Partial<Question> = {}): Question => ({
   id: '0', question: '¿Qué base?', header: 'Base', multiSelect: false, custom: true, secret: false,
@@ -46,5 +46,21 @@ describe('preguntas asíncronas de Codex (1.0.14)', () => {
     const two = asyncQuestions([...list, { title: '¿Con pruebas?', options: ['Sí', 'No'] }]);
     expect(asyncAnswerText(two, [{ selected: ['SQLite (Recomendado)'], custom: '' }, { selected: [], custom: 'Solo unitarias' }]))
       .toBe('¿Qué base de datos uso?\n→ SQLite (Recomendado)\n\n¿Con pruebas?\n→ Solo unitarias');
+  });
+});
+
+describe('asyncAnswerRoute · respuesta a request_user_input_async (1.0.14, incidencia 2)', () => {
+  const run = { runId: 'r1', messageId: 'm1', steerable: true, stopping: false, approvals: [] as unknown[] };
+  it('entrega la respuesta al turno activo que preguntó con turn/steer, no a la cola', () => {
+    expect(asyncAnswerRoute(run, 'm1')).toBe('steer');
+  });
+  it('espera si ese turno no admite intervenciones en este momento', () => {
+    expect(asyncAnswerRoute({ ...run, approvals: [{}] }, 'm1')).toBe('wait');
+    expect(asyncAnswerRoute({ ...run, steerable: false }, 'm1')).toBe('wait');
+    expect(asyncAnswerRoute({ ...run, stopping: true }, 'm1')).toBe('wait');
+  });
+  it('abre un turno nuevo si el turno que preguntó ya terminó', () => {
+    expect(asyncAnswerRoute(null, 'm1')).toBe('send');
+    expect(asyncAnswerRoute({ ...run, messageId: 'otro' }, 'm1')).toBe('send');
   });
 });

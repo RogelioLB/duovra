@@ -405,6 +405,8 @@ pub enum PendingApproval {
         tool_use_id: Option<String>,
         input: Value,
         suggestions: Value,
+        /// Clave de esta solicitud en la sesión de Claude (ver `Studio::session_grant_key`).
+        grant: Option<String>,
     },
 }
 
@@ -433,6 +435,10 @@ pub struct Studio {
     runs: Mutex<HashMap<String, Arc<Run>>>,
     conv_runs: Mutex<HashMap<String, String>>,
     approvals: Mutex<HashMap<String, PendingApproval>>,
+    /// Solicitudes exactas que el usuario aprobó «en esta sesión» (1.0.14, incidencia 18), por sesión de
+    /// Claude Code. La CLI vuelve a preguntar por el mismo comando cuando la regla que sugiere no lo cubre
+    /// (p. ej. con redirecciones); Duovra no repite la pregunta. Solo en memoria: no sobrevive al cierre.
+    session_grants: Mutex<HashSet<String>>,
     /// Planes y preguntas cuya solicitud nativa sigue abierta (fase 4): interacción → canal de respuesta.
     pub(crate) live: Mutex<HashMap<String, interact::Live>>,
     installing_update: Mutex<bool>,
@@ -481,6 +487,7 @@ impl Studio {
             runs: Mutex::new(HashMap::new()),
             conv_runs: Mutex::new(HashMap::new()),
             approvals: Mutex::new(HashMap::new()),
+            session_grants: Mutex::new(HashSet::new()),
             live: Mutex::new(HashMap::new()),
             installing_update: Mutex::new(false),
             lifecycle: Mutex::new(()),
@@ -1003,6 +1010,16 @@ impl Studio {
         true
     }
 
+    /// Clave de una solicitud de Claude en su sesión: misma sesión, misma herramienta y la misma entrada exacta.
+    pub fn session_grant_key(session: &str, tool: &str, input: &Value) -> String {
+        format!("{session}|{tool}|{input}")
+    }
+
+    /// ¿El usuario ya aprobó esta solicitud exacta «en esta sesión»?
+    pub fn session_granted(&self, key: &str) -> bool {
+        self.session_grants.lock().contains(key)
+    }
+
     pub async fn respond_approval(&self, approval_id: &str, decision: &str) -> Result<()> {
         let run_id = self.approvals.lock().get(approval_id).map(|pending| pending.run_id().to_owned())
             .ok_or_else(|| anyhow!("La solicitud de permiso ya no está activa"))?;
@@ -1026,10 +1043,13 @@ impl Studio {
                 let result = codex::approval_response(&method, &params, decision);
                 server.respond(rpc_id, result).await
             }
-            PendingApproval::Claude { stdin, request_id, tool_use_id, input, suggestions, .. } => {
+            PendingApproval::Claude { stdin, request_id, tool_use_id, input, suggestions, grant, .. } => {
                 let response = match decision {
                     "accept" => json!({ "behavior": "allow", "updatedInput": input }),
                     "acceptForSession" => {
+                        if let Some(key) = grant {
+                            self.session_grants.lock().insert(key);
+                        }
                         let mut r = json!({ "behavior": "allow", "updatedInput": input });
                         if suggestions.as_array().is_some_and(|a| !a.is_empty()) {
                             r["updatedPermissions"] = session_scoped(&suggestions);
