@@ -328,6 +328,12 @@ if (mode === '--version') {
   });
   for await (const line of input) {
     const { id, method, params, result } = JSON.parse(line);
+    if (!method && typeof id === 'string' && id.startsWith('question-sync-')) {
+      const run = [...active.values()].find(r => id === 'question-sync-' + r.id);
+      log({ type: 'sync-answer', requestId: id, tag: run?.tag, turnId: run?.id, answers: result?.answers });
+      if (run) finish(run, 'completed', 'Pregunta síncrona respondida en el mismo turno.');
+      continue;
+    }
     if (!method && typeof id === 'string' && id.startsWith('approval-')) {
       log({ type: 'codex-permission', name: id, decision: result?.decision });
       if (id.startsWith('approval-batch-')) batchDecisions.push(id);
@@ -422,6 +428,12 @@ if (mode === '--version') {
             if (existsSync(join(root, 'MASCOT-STEP-' + step + '.release'))) steps[step++]();
           } else if (released('MASCOT-CODEX')) finish(run, 'completed', 'Listo: resta(a, b) añadida y probada.');
         }, 60);
+        continue;
+      }
+      if (tag === 'ASK-SYNC-1014') {
+        emit({ id: 'question-sync-' + run.id, method: 'item/tool/requestUserInput', params: {
+          threadId, turnId: run.id, itemId: 'sync-question', questions: [{ id: 'database', header: 'Persistencia',
+            question: '¿Qué base de datos uso?', options: [{ label: 'SQLite', description: 'Archivo local' }, { label: 'PostgreSQL', description: 'Servidor' }] }] } });
         continue;
       }
       if (tag === 'ASK-1014') {

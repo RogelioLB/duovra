@@ -487,6 +487,11 @@ try {
       const label=await until(()=>page.evaluate(()=>document.querySelector('.duo-card .duo-state')?.textContent?.trim()),'tarjeta en inglés',5000);
       assert(/stop|cancel/i.test(label),'estado en inglés: '+label);
       await shotDuo('tarjeta-en');
+      await page.evaluate(()=>document.querySelector('.duo-btn')?.click());
+      await until(()=>page.evaluate(()=>/Start without waiting for my approval/.test(document.querySelector('.duo-menu')?.textContent??'')),'menú Duo en inglés',5000);
+      await shotDuo('menu-en');
+      await page.keyboard.press('Escape');
+      await until(()=>page.evaluate(()=>!document.querySelector('.duo-menu')),'cierre del menú Duo en inglés',5000);
       result.duo.english=label;
     });
     // ---------------- 1.0.14 · Experience & Efficiency en la aplicación compilada ----------------
@@ -600,6 +605,26 @@ try {
       await shot14('pregunta-respondida');
       result.v1014.chat={context:ctx,alert:turn.alert,badge:steps.badge,note:note.color,steer:{turnId:steer.turnId,text:steer.text}};
     });
+    await step('1.0.14 · pregunta síncrona de Codex: respuesta RPC en el mismo turno',async()=>{
+      await newChat14('codex');
+      const cid=await sendTagged('ASK-SYNC-1014');
+      const card='.ia-card[data-kind="question"][data-status="pending"]';
+      await until(()=>page.evaluate(s=>!!document.querySelector(s),card),'pregunta síncrona visible',10000);
+      const starts=rows14().filter(r=>r.type==='start'&&r.tag==='ASK-SYNC-1014');
+      assert.equal(starts.length,1);
+      assert(await clickText(card+' button, '+card+' [role="radio"], '+card+' label',/^SQLite/),'opción síncrona SQLite');
+      await until(()=>page.evaluate(s=>{const b=document.querySelector(s+' .approval-primary');return !!b&&!b.disabled;},card),'respuesta síncrona completa',5000);
+      await page.evaluate(s=>document.querySelector(s+' .approval-primary').click(),card);
+      await finished(cid);
+      const answers=rows14().filter(r=>r.type==='sync-answer'&&r.tag==='ASK-SYNC-1014');
+      assert.equal(answers.length,1,'una sola respuesta RPC');
+      assert.equal(answers[0].requestId,'question-sync-'+starts[0].turnId);
+      assert.deepEqual(answers[0].answers,{database:{answers:['SQLite']}});
+      assert.equal(rows14().filter(r=>r.type==='start'&&r.tag==='ASK-SYNC-1014').length,1);
+      assert.equal(rows14().filter(r=>r.type==='steer'&&r.tag==='ASK-SYNC-1014').length,0);
+      result.v1014.syncQuestion=answers[0];
+      await shot14('pregunta-sincrona-respondida');
+    });
     await step('1.0.14 · streaming con revelado progresivo',async()=>{
       await newChat14('codex');
       // Los runners de Windows Server desactivan las animaciones del sistema (WebView2: prefers-reduced-motion:
@@ -684,20 +709,13 @@ try {
       result.v1014.claudeContext={before:known,live:[...seen]};
     });
     await step('1.0.14 · Duo: configuración, progreso compacto, objetivo parcial y Continuar',async()=>{
-      // Traza acotada al perfil sintético: distingue un clic perdido de un rechazo IPC o del coordinador.
+      // Traza acotada al perfil sintético. Tauri protege `invoke` (no writable): no se sustituye.
       await page.evaluate(()=>{
         window.__qaDuoSend=[];
         const trace=window.__qaDuoSend;
-        const ipc=window.__TAURI_INTERNALS__;
-        const descriptor=Object.getOwnPropertyDescriptor(ipc,'invoke');
-        trace.push({invokeWritable:descriptor?.writable,invokeSetter:!!descriptor?.set});
-        const invoke=ipc.invoke.bind(ipc);
-        ipc.invoke=async(command,args,...rest)=>{
-          const watched=['duo_start','set_draft','set_conversation_duo'].includes(command);
-          if(watched)trace.push({command,stage:'start',args});
-          try{const result=await invoke(command,args,...rest);if(watched)trace.push({command,stage:'done'});return result;}
-          catch(error){if(watched)trace.push({command,stage:'error',error:String(error)});throw error;}
-        };
+        const seen=new Set();
+        new MutationObserver(()=>{for(const t of document.querySelectorAll('.toast')){const text=t.textContent.trim();if(!seen.has(text)){seen.add(text);trace.push({toast:text,tone:t.dataset.tone});}}})
+          .observe(document.querySelector('.toast-stack'),{childList:true,subtree:true,characterData:true});
         document.addEventListener('click',event=>{if(event.target.closest?.('.send-btn'))trace.push({click:true,button:event.target.closest('.send-btn').outerHTML,text:document.querySelector('.composer-input')?.value});},true);
         window.addEventListener('unhandledrejection',event=>trace.push({rejection:String(event.reason)}));
         window.addEventListener('error',event=>trace.push({error:event.message}));
@@ -788,6 +806,16 @@ try {
         await delay(1500);
         result.failureDom.keyboardProbe=await failPage.evaluate(()=>({value:document.querySelector('.composer-input')?.value,
           cards:document.querySelectorAll('.duo-card').length,trace:window.__qaDuoSend}));
+        // Petición diagnóstica con la configuración del recorrido, siempre en el recinto y con fixtures.
+        // Sigue siendo un fallo: esta vía no sustituye al envío desde la interfaz.
+        try{
+          const c=result.failureDom.react.conv;
+          const boot=await failPage.evaluate(()=>window.__TAURI_INTERNALS__.invoke('bootstrap'));
+          const config={architect:{model:'opus',effort:'high'},builder:{model:'gpt-6.2-sol',effort:'high'},reviewer:{model:'opus',effort:'high'},approval:'auto',maxMinutes:null,
+            builderPermissions:c.permissionPrefs?.codex??{sandbox:boot.settings['codex.sandbox']??'workspace-write',approval:boot.settings['codex.approvalPolicy']??'on-request'}};
+          const v=await failPage.evaluate(request=>window.__TAURI_INTERNALS__.invoke('duo_start',{request}),{conversationId:c.id,text:result.failureDom.react.inputValue,modality:'verified',config});
+          result.failureDom.directProbe={state:v.run.state,id:v.run.id};
+        }catch(error){result.failureDom.directProbe={error:String(error)};}
       }
     }catch(e){result.failureDom={error:String(e)};}
   }

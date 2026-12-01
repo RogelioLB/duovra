@@ -15,8 +15,20 @@
 !define DUOVRA_AUMID_KEY "Software\Classes\AppUserModelId\${BUNDLEID}"
 
 !macro NSIS_HOOK_POSTINSTALL
-  IfFileExists "$SMPROGRAMS\Duovra Studio Beta.lnk" 0 +2
-    Delete "$SMPROGRAMS\Duovra Studio Beta.lnk"
+  ${If} ${FileExists} "$SMPROGRAMS\Duovra Studio Beta.lnk"
+    ; Consulta de solo lectura y sin interpolar rutas del usuario en código PowerShell. Ante un error,
+    ; timeout o AUMID distinto se conserva el acceso directo. nsExec mantiene la ventana oculta.
+    Push $0
+    Push $1
+    nsExec::ExecToStack /TIMEOUT=10000 `"$SYSDIR\WindowsPowerShell\v1.0\powershell.exe" -NoLogo -NoProfile -NonInteractive -WindowStyle Hidden -Command "$$ErrorActionPreference='Stop'; try { $$shell=New-Object -ComObject Shell.Application; $$folder=$$shell.NameSpace([Environment]::GetFolderPath([Environment+SpecialFolder]::Programs)); $$link=$$folder.ParseName('Duovra Studio Beta.lnk'); if ($$link -and $$link.ExtendedProperty('System.AppUserModel.ID') -ceq '${BUNDLEID}') { exit 0 } } catch {}; exit 1"`
+    Pop $0
+    Pop $1
+    ${If} $0 == 0
+      Delete "$SMPROGRAMS\Duovra Studio Beta.lnk"
+    ${EndIf}
+    Pop $1
+    Pop $0
+  ${EndIf}
   WriteRegStr HKCU "${DUOVRA_AUMID_KEY}" "DisplayName" "${PRODUCTNAME}"
   WriteRegStr HKCU "${DUOVRA_AUMID_KEY}" "IconUri" "$INSTDIR\notification-icon.png"
 !macroend
