@@ -2,6 +2,44 @@
 
 All notable changes to Duovra are documented here. Older entries keep their original language.
 
+## 1.0.13
+
+**Duo Mode**
+
+### Español
+
+**Claude planifica. Codex construye. Claude verifica. Duovra coordina.**
+
+Duo Mode convierte una sola solicitud en un trabajo coordinado entre Claude Code y Codex: Claude piensa, Codex construye y Duovra los conecta, dentro de tu conversación y con las CLI que ya tienes instaladas.
+
+- **Tres modalidades.** *Planificar y construir*: Claude analiza el proyecto y prepara un plan; Codex lo implementa. *Verificado* (recomendada): además, Claude revisa los cambios efectivos. *Autónomo*: Codex corrige lo que encuentre Claude y Claude vuelve a revisar, hasta cumplir los criterios de aceptación o alcanzar los límites que configures (3 ciclos por defecto). Las sugerencias cosméticas nunca abren otro ciclo.
+- **En el compositor.** Un botón «Duo» muestra la cadena de modelos (`Duo · Opus → Sol → Opus`) y reúne en un menú la modalidad, los modelos de cada fase y la aprobación del plan. Con Duo activo, lo que escribes durante la ejecución se entrega como instrucción en la siguiente fase.
+- **Modelos reales, sin sustituciones silenciosas.** Duovra elige Claude Opus para planificar y revisar y un modelo Sol de Codex para construir a partir de los catálogos de tu cuenta. Si no están disponibles, te lo indica y solo usa un modelo alternativo si lo autorizas en Ajustes → Duo Mode.
+- **Plan aprobado antes de tocar nada.** Claude planifica y revisa sin poder modificar el proyecto: en esas fases Claude Code se inicia en modo restringido con solo herramientas de lectura (sin comandos, subagentes, MCP ni web, y sin salir de la carpeta del proyecto), y Duovra comprueba además con Git que nada cambió. En esas fases no se aplican los ajustes personales de Claude Code (`settings.json`). Puedes aprobar el plan, pedir cambios o cancelar; la continuación automática se detiene si hay decisiones pendientes u operaciones que no pediste.
+- **Evidencias, no promesas.** Duovra contrasta lo que declara cada agente con lo que observa (cambios de Git y comandos con su código de salida) y muestra un nivel de verificación honesto. Un «aprobado» nunca se presenta como ausencia de errores.
+- **Progreso claro y control total.** Una tarjeta en la conversación muestra cada fase con su agente, modelo y estado, el ciclo, el tiempo y el resultado final, con acceso a las respuestas completas y a lo que se transfirió a cada agente. Puedes pausar entre fases, detener, repetir solo la revisión o terminar con el resultado actual. Activity Center agrupa la ejecución en una sola fila.
+- **Seguro ante cierres.** El estado se guarda en la base de datos local; tras un cierre inesperado, Duovra deja la ejecución en un punto seguro y nunca repite sola una fase que pudo modificar archivos.
+- **Permisos intactos.** Codex trabaja con el sandbox y la aprobación que elegiste. Ningún plan ni informe puede aprobar herramientas, ampliar permisos ni autorizar operaciones externas.
+- **Privacidad.** Duo comparte con Claude Code y Codex el contexto necesario de la conversación, como cualquier mensaje. No hay servidores ni cuentas nuevas y las estadísticas voluntarias no cambian.
+- **Actualización.** Se añaden dos tablas a la base de datos local sin cambiar su versión de esquema, de modo que una versión anterior no la rechaza por versión (no se ha probado una vuelta atrás con el instalador de 1.0.12). Haz una copia de tus datos antes de actualizar.
+
+### English
+
+**Claude plans. Codex builds. Claude verifies. Duovra coordinates.**
+
+Duo Mode turns a single request into coordinated work between Claude Code and Codex: Claude thinks, Codex builds and Duovra connects them, inside your conversation and with the CLIs you already have installed.
+
+- **Three modes.** *Plan and build*: Claude analyzes the project and prepares a plan; Codex implements it. *Verified* (recommended): Claude also reviews the actual changes. *Autonomous*: Codex fixes what Claude finds and Claude reviews again, until the acceptance criteria are met or the limits you set are reached (3 cycles by default). Cosmetic suggestions never open another cycle.
+- **In the composer.** A "Duo" button shows the model chain (`Duo · Opus → Sol → Opus`) and gathers the mode, the model for each phase and plan approval in one menu. While Duo is running, what you type is delivered as an instruction in the next phase.
+- **Real models, no silent substitutions.** Duovra picks Claude Opus to plan and review and a Codex Sol model to build, from your account's catalogs. If they are not available, it tells you and only uses an alternative model if you authorize it in Settings → Duo Mode.
+- **An approved plan before anything changes.** Claude plans and reviews without being able to modify the project: in those phases Claude Code starts in restricted mode with read-only tools only (no commands, subagents, MCP or web, and no access outside the project folder), and Duovra also checks with Git that nothing changed. Your personal Claude Code settings (`settings.json`) do not apply in those phases. You can approve the plan, request changes or cancel; automatic continuation stops if there are pending decisions or operations you did not ask for.
+- **Evidence, not promises.** Duovra compares what each agent declares with what it observes (Git changes and commands with their exit codes) and shows an honest verification level. An "approved" review is never presented as a guarantee of no bugs.
+- **Clear progress and full control.** A card in the conversation shows each phase with its agent, model and status, the cycle, the elapsed time and the final result, with access to the full responses and to what was handed to each agent. You can pause between phases, stop, rerun just the review or finish with the current result. Activity Center groups the run in a single row.
+- **Safe across restarts.** State is stored in the local database; after an unexpected close, Duovra leaves the run at a safe point and never repeats a phase that may have modified files on its own.
+- **Permissions untouched.** Codex works with the sandbox and approval you chose. No plan or report can approve tools, expand permissions or authorize external operations.
+- **Privacy.** Duo shares the necessary conversation context with Claude Code and Codex, like any message. There are no new servers or accounts and the voluntary statistics do not change.
+- **Upgrading.** Two tables are added to the local database without changing its schema version, so an earlier version does not reject it because of the version (rolling back with the 1.0.12 installer has not been tested). Back up your data before upgrading.
+
 ## 1.0.12
 
 **Stability & Quality · Telemetry & Analytics**

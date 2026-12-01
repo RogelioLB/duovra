@@ -12,6 +12,7 @@ mod background_images;
 mod commands;
 mod db;
 mod detect;
+mod duo;
 mod distribution;
 mod export;
 mod importer;
@@ -155,6 +156,11 @@ pub fn run() {
             commands::set_conversation_prefs,
             commands::set_conversation_permissions,
             commands::set_conversation_work_mode,
+            commands::duo_start,
+            commands::duo_action,
+            commands::duo_list,
+            commands::duo_recent,
+            commands::set_conversation_duo,
             commands::list_interactions,
             commands::pending_interactions,
             commands::answer_question,

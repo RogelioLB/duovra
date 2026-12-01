@@ -24,6 +24,22 @@
 
 Duovra is a free, open-source desktop app for the official Claude Code and Codex CLIs. Choose the agent, model and reasoning effort in the composer. Duovra passes recent context when you switch agents and stores your projects, drafts and conversation history locally.
 
+## Duo Mode · 1.0.13
+
+**Claude plans. Codex builds. Claude verifies. Duovra coordinates.**
+
+One request, two agents: **Claude thinks, Codex builds, Duovra connects them.** Turn on Duo in the composer and Claude Code plans without touching your project, Codex implements the approved plan and, in the *Verified* and *Autonomous* modes, Claude reviews the actual changes and Codex fixes what it finds. Every phase stays in your conversation with its agent, model and evidence. No new servers or accounts: Duo uses the official CLIs you already have.
+
+- **Plan and build:** Claude analyzes the project and prepares a plan you can approve; Codex implements it. Fastest, without an independent review.
+- **Verified** (recommended): Claude also reviews the actual changes Codex made.
+- **Autonomous:** Codex fixes what Claude's review finds and Claude reviews again, until the acceptance criteria are met or your cycle limit is reached (3 by default).
+
+A passed review means the changes met the criteria Claude reviewed, not that they are free of bugs. See [Duo Mode](docs/duo-mode-1.0.13.md) and the [release notes](CHANGELOG.md#1013).
+
+<p><img src="docs/screenshots/1.0.13/nativa-menu.png" width="760" alt="The Duo Mode menu in the composer with the three modes, Verified selected, and the model for each phase."></p>
+
+The Duo Mode screenshot comes from an isolated QA build of 1.0.13 with a test project.
+
 ## Agent Experience · 1.0.11
 
 This source version brings a richer shared workspace: adaptive model catalogs, persistent shared memory, native compaction, conversation and session forks, import/export and organization, Build/Plan modes, interactive decisions, quick commands, conversation goals and an Activity Center for runs, tasks and subagents. Steering is available for compatible Codex turns; native actions depend on the detected CLI capabilities. The existing worktree and Live Preview workflows remain part of the workspace.

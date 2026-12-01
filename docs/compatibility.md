@@ -2,6 +2,18 @@
 
 Este documento separa lo que está **verificado en la documentación oficial** de lo que sigue **pendiente de prueba en ejecución**.
 
+## Duo Mode · 1.0.13
+
+| Requisito | Claude Code | Codex |
+|---|---|---|
+| Versión comprobada | 2.1.325 | codex-cli 0.172.0 |
+| Opciones usadas | `--permission-mode manual`, `--restricted`, `--tools`, `--strict-mcp-config`, `--disallowedTools` (presentes en `claude --help` 2.1.325 y medidas con la CLI real contra una API simulada) | App Server (`thread/start`, `turn/start`, `turn/interrupt`) |
+| Modelo preferido | Familia Opus (`opus` → `claude-opus-5-5` en el catálogo consultado) | Familia Sol (`gpt-6.2-sol` predeterminado en el catálogo consultado) |
+| Verificación | Simulador de la CLI (protocolo stream-json) y CLI real contra API simulada (solo lectura y ganchos) | Simulador de App Server (JSON-RPC) |
+| Prueba con proveedor real (30-11-2026) | Haiku 5.5 / Medio y `opus` (Opus 5.5) / Alto: planificación y revisión correctas | Luna 6.0 / Alto y `gpt-6.2-sol` / predeterminado (`low`): construcción correcta |
+
+Si una cuenta no publica Opus o Sol, Duovra lo indica y solo usa un modelo alternativo que el usuario haya autorizado en Ajustes → Duo Mode. Ver [duo-mode-1.0.13.md](duo-mode-1.0.13.md).
+
 ## Agent Experience · 1.0.11
 
 Versiones detectadas el 27/11/2026 mediante `--version`: **Claude Code 2.1.325** y **Codex CLI 0.172.0**. La detección no consume modelos. Las capacidades se consultan en cada instalación/cuenta; no se presupone que todos los modelos o configuraciones ofrezcan lo mismo.

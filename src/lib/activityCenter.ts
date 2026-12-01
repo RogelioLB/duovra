@@ -34,8 +34,14 @@ export interface RecentRun {
 
 export interface QueueOverview { conversationId: string; pending: number; pauseReason: string | null }
 
+/** Ejecución Duo sin terminar (1.0.13). Su fase activa ya aparece como ejecución: no se cuenta dos veces. */
+export interface DuoOverview { conversationId: string; state: string }
+
+const DUO_WAITING = ['awaitingApproval', 'awaitingIntervention', 'paused'];
+
 export function centerRows(
   runs: Record<string, RunView>, pendingInteractions: Record<string, number>, queues: QueueOverview[], recent: RecentRun[],
+  duos: DuoOverview[] = [],
 ): CenterRow[] {
   const rows = new Map<string, CenterRow>();
   const queueOf = new Map(queues.map((q) => [q.conversationId, q]));
@@ -54,6 +60,14 @@ export function centerRows(
       const q = queueOf.get(conversationId);
       rows.set(conversationId, { conversationId, status: 'answer', agent: null, model: null, run: null, pending: n, queued: q?.pending ?? 0, queuePaused: !!q?.pauseReason });
     }
+  }
+  // Duo Mode: entre fases (esperando al usuario o preparando la siguiente) no hay ejecución, pero la
+  // conversación sigue ocupada. Una fila por conversación: la fase activa ya la representa.
+  for (const d of duos) {
+    if (rows.has(d.conversationId)) continue;
+    const q = queueOf.get(d.conversationId);
+    const status: CenterStatus = DUO_WAITING.includes(d.state) ? 'answer' : d.state === 'cancelling' ? 'stopping' : 'working';
+    rows.set(d.conversationId, { conversationId: d.conversationId, status, agent: null, model: null, run: null, pending: 0, queued: q?.pending ?? 0, queuePaused: !!q?.pauseReason });
   }
   for (const q of queues) {
     if (q.pending > 0 && !rows.has(q.conversationId)) {

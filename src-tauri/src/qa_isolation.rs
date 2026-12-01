@@ -35,6 +35,15 @@ fn clean_path(path: &Path) -> Result<PathBuf> {
     Ok(path.canonicalize()?)
 }
 
+/// Ruta sin el prefijo verbatim de Windows (`\\?\C:\…` → `C:\…`) cuando es una unidad local.
+fn plain_path(path: &Path) -> PathBuf {
+    let text = path.to_string_lossy();
+    match text.strip_prefix(r"\\?\") {
+        Some(rest) if rest.as_bytes().get(1) == Some(&b':') => PathBuf::from(rest),
+        _ => path.to_path_buf(),
+    }
+}
+
 fn exact(path: &Path, expected: &Path) -> Result<()> {
     ensure!(clean_path(path)? == expected, "QA: ruta no autorizada");
     Ok(())
@@ -222,7 +231,9 @@ impl Session {
         let mut cmd = match agent.filter(|_| exact(&self.node, &self.node).is_ok()) {
             Some(agent) => {
                 let mut cmd = tokio::process::Command::new(&self.node);
-                cmd.arg(program).arg(agent);
+                // La raíz está canonicalizada (`\\?\D:\…`). Node 22.23 no resuelve esa forma como script
+                // principal (`EISDIR: lstat 'D:'`, medido en el runner de CI): se pasa sin el prefijo.
+                cmd.arg(plain_path(program)).arg(agent);
                 cmd
             }
             None => tokio::process::Command::new(""),
@@ -297,9 +308,25 @@ fn setting_allowed(key: &str, value: &Value) -> bool {
         "defaults.agent" | "ui.lastProjectId" | "ui.lastConversationId" | "ui.lastWorktreeId" |
         "ui.sidebarCollapsed" | "ui.language" | "ui.textScale" | "appearance.animations" |
         "appearance.intensity" | "appearance.hue" | "appearance.backdrop" |
+        // Preferencias visuales de Ajustes → Apariencia (el recorrido nativo usa el grupo de densidad).
+        "ui.density" | "ui.contrast" | "ui.readingSize" | "appearance.mascots" |
         "composer.fast" => value.is_null() || value.is_string() || value.is_boolean() || value.is_number(),
+        // Duo Mode (1.0.13): solo la forma que escribe Ajustes → Duo Mode. Los modelos se validan
+        // después contra el catálogo de los fixtures; ninguna clave toca rutas, cuentas ni permisos.
+        "duo.modality" | "duo.approval" => value.is_null() || value.is_string(),
+        "duo.maxCycles" | "duo.maxMinutes" | "duo.maxRetries" | "duo.tokenBudget" => value.is_null() || value.is_number(),
+        "duo.architect" | "duo.builder" | "duo.reviewer" => value.is_null() || duo_role(value),
+        "duo.fallback" => value.is_null() || value.as_object().is_some_and(|o| o.iter()
+            .all(|(k, v)| matches!(k.as_str(), "architect" | "builder" | "reviewer") && (v.is_null() || duo_role(v)))),
         _ => false,
     }
+}
+
+/// Papel de Duo: `{ model, effort }` con texto corto, sin más campos.
+fn duo_role(value: &Value) -> bool {
+    let short = |v: &Value| v.as_str().is_some_and(|s| !s.is_empty() && s.len() <= 80);
+    value.as_object().is_some_and(|o| o.keys().all(|k| k == "model" || k == "effort")
+        && o.get("model").is_some_and(short) && o.get("effort").is_none_or(|e| e.is_null() || short(e)))
 }
 
 fn allowed(command: &str) -> bool {
@@ -318,7 +345,8 @@ fn allowed(command: &str) -> bool {
         "memory_list" | "memory_save" | "memory_archive" | "memory_delete" | "memory_history" |
         "set_context_prefs" | "usage_summary" | "run_insights" | "insights_usage" |
         "insights_timeline" | "inspect_attachments" | "check_update" | "live_preview_state" |
-        "live_preview_server" | "live_preview_console" | "live_preview_network")
+        "live_preview_server" | "live_preview_console" | "live_preview_network" |
+        "duo_start" | "duo_action" | "duo_list" | "duo_recent" | "set_conversation_duo")
 }
 
 fn before_activation(command: &str) -> bool {
@@ -528,12 +556,23 @@ mod tests {
             seen.lock().unwrap().push(format!("{method} {params}"));
             Ok(json!({ "result": { "value": 2 } }))
         }));
-        let connect = || { let s = TcpStream::connect(("127.0.0.1", port)).unwrap(); s.set_read_timeout(Some(std::time::Duration::from_secs(5))).unwrap(); s };
-        let closed = |s: TcpStream| { let mut line = String::new(); matches!(BufReader::new(s).read_line(&mut line), Ok(0) | Err(_)) };
-        // Conexión muda: vence el plazo de autenticación y se cierra sin bloquear el puente.
-        let started = std::time::Instant::now();
-        assert!(closed(connect()));
-        assert!(started.elapsed() < std::time::Duration::from_secs(4));
+        // El plazo del cliente solo evita colgar la prueba: lo que se comprueba es QUIÉN cierra.
+        // Antes se medía el reloj (< 4 s) y, con la máquina cargada por otras pruebas, el hilo del
+        // puente podía tardar más en ser planificado aunque su plazo de 1 s funcionara (fallo
+        // intermitente en paralelo). Ahora la conexión debe cerrarla el puente (EOF o reinicio);
+        // si el puente no aplicara su plazo, el que vencería es el del cliente y la prueba falla.
+        let connect = || { let s = TcpStream::connect(("127.0.0.1", port)).unwrap(); s.set_read_timeout(Some(std::time::Duration::from_secs(30))).unwrap(); s };
+        let closed = |s: TcpStream| {
+            let mut line = String::new();
+            match BufReader::new(s).read_line(&mut line) {
+                Ok(0) => true,
+                Err(e) => !matches!(e.kind(), std::io::ErrorKind::TimedOut | std::io::ErrorKind::WouldBlock),
+                Ok(_) => false,
+            }
+        };
+        // Conexión muda: vence el plazo de autenticación del puente, que la cierra sin bloquearse.
+        assert_eq!(BRIDGE_AUTH_TIMEOUT, std::time::Duration::from_secs(1), "plazo de autenticación en pruebas");
+        assert!(closed(connect()), "el puente debe cerrar por su propio plazo la conexión que no se autentica");
         let mut wrong = connect();
         wrong.write_all(b"{\"token\":\"otro\"}\n").unwrap();
         assert!(closed(wrong));
@@ -555,8 +594,11 @@ mod tests {
             client.write_all(format!("{request}\n").as_bytes()).unwrap();
             line.clear();
             reader.read_line(&mut line).unwrap();
-            let reply: Value = serde_json::from_str(&line).unwrap();
-            assert_eq!(reply.get("error").is_some(), expect_error, "{request}: {reply}");
+            // Sin deserializar la respuesta (CodeQL `rust/unsafe-deserialization`): el puente responde
+            // con un objeto de una línea cuya clave `error` solo aparece en los rechazos.
+            let reply = line.trim();
+            assert!(reply.starts_with('{') && reply.ends_with('}') && reply.contains("\"id\":"), "{request}: {reply}");
+            assert_eq!(reply.contains("\"error\":"), expect_error, "{request}: {reply}");
         }
         assert_eq!(calls.lock().unwrap().len(), 1, "solo la petición válida llega a WebView2");
         // Una línea mayor que el límite cierra la sesión y el puente termina: libera el puerto.
@@ -566,6 +608,12 @@ mod tests {
         server.join().unwrap();
         assert!(closed(second), "la segunda conexión nunca se sirvió");
         assert!(TcpListener::bind(("127.0.0.1", port)).is_ok(), "el puerto queda libre al terminar");
+    }
+    #[test]
+    fn la_ruta_del_fixture_se_pasa_sin_prefijo_verbatim() {
+        assert_eq!(plain_path(Path::new(r"\\?\D:\a\qa\codex-fixture.mjs")), PathBuf::from(r"D:\a\qa\codex-fixture.mjs"));
+        assert_eq!(plain_path(Path::new(r"C:\qa\x.mjs")), PathBuf::from(r"C:\qa\x.mjs"));
+        assert_eq!(plain_path(Path::new(r"\\?\UNC\srv\x.mjs")), PathBuf::from(r"\\?\UNC\srv\x.mjs"));
     }
     #[test]
     fn identidad_feature_y_ventanas_deben_coincidir_antes_de_arrancar() {
@@ -587,6 +635,18 @@ mod tests {
         assert!(setting_allowed("accounts.active.codex", &Value::Null));
         assert!(!setting_allowed("accounts.active.codex", &json!("qa-claude-a")));
         assert!(!setting_allowed("agents.codex.path", &json!("personal.exe")));
+        // Duo Mode: comandos propios y ajustes con su forma exacta; nada más.
+        for cmd in ["duo_start", "duo_action", "duo_list", "duo_recent", "set_conversation_duo"] { assert!(allowed(cmd), "{cmd}"); }
+        assert!(setting_allowed("duo.architect", &json!({ "model": "haiku", "effort": "medium" })));
+        assert!(setting_allowed("duo.builder", &json!({ "model": "gpt-6-luna", "effort": null })));
+        assert!(setting_allowed("duo.fallback", &json!({ "reviewer": { "model": "haiku" } })));
+        assert!(setting_allowed("ui.density", &json!("compact")) && !setting_allowed("ui.density", &json!({ "x": 1 })));
+        assert!(setting_allowed("duo.maxCycles", &json!(3)) && setting_allowed("duo.modality", &json!("autonomous")));
+        for (key, value) in [("duo.architect", json!({ "model": "haiku", "path": "x.exe" })), ("duo.architect", json!("haiku")),
+            ("duo.builder", json!({ "effort": "high" })), ("duo.fallback", json!({ "other": { "model": "x" } })),
+            ("duo.maxCycles", json!("3")), ("duo.unknown", json!(1))] {
+            assert!(!setting_allowed(key, &value), "{key} {value}");
+        }
         for cmd in ["bootstrap", "set_setting", "submit_message", "detect_agents"] {
             assert!(!before_activation(cmd));
         }

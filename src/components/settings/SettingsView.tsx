@@ -50,6 +50,8 @@ import { readingOptions, type MascotMotion, type ReadingSize } from '../../lib/a
 import { BackgroundSettings } from './BackgroundSettings';
 import { restoreConfirmBody } from '../../lib/backups';
 import { TelemetryPrivacyCard } from './TelemetryPrivacy';
+import { DuoSettings } from './DuoSettings';
+import { DuoGlyph } from '../duo/DuoGlyph';
 
 const REPO = 'https://github.com/yagues1/duovra';
 
@@ -58,6 +60,7 @@ const SECTIONS: { id: SettingsSection; label: string; group: string; icon: (size
   { id: 'appearance', get label() { return tr('Apariencia'); }, get group() { return tr('Experiencia'); }, icon: (n) => <Palette size={n} /> },
   { id: 'conversations', get label() { return tr('Conversaciones'); }, get group() { return tr('Experiencia'); }, icon: (n) => <MessagesSquare size={n} /> },
   { id: 'agents', get label() { return tr('Agentes y modelos'); }, get group() { return tr('Agentes'); }, icon: (n) => <Bot size={n} /> },
+  { id: 'duo', get label() { return tr('Duo Mode'); }, get group() { return tr('Agentes'); }, icon: (n) => <DuoGlyph size={n} /> },
   { id: 'context', get label() { return tr('Contexto y memoria'); }, get group() { return tr('Agentes'); }, icon: (n) => <BookMarked size={n} /> },
   { id: 'accounts', get label() { return tr('Cuentas y uso'); }, get group() { return tr('Agentes'); }, icon: (n) => <KeyRound size={n} /> },
   { id: 'statistics', get label() { return tr('Estadísticas'); }, get group() { return tr('Agentes'); }, icon: (n) => <Activity size={n} /> },
@@ -287,6 +290,7 @@ function SettingsFrame({ open, intensity }: { open: boolean; intensity: Intensit
                   {section === 'appearance' && <Appearance effectiveIntensity={intensity} onPeek={showPreview} />}
                   {section === 'conversations' && <Conversations />}
                   {section === 'agents' && <Agents />}
+                  {section === 'duo' && <DuoSettings header={<Header title={tr('Duo Mode')} text={tr('Una solicitud, dos agentes: Claude Code planifica y revisa, Codex implementa y corrige. Duovra coordina cada fase en tu conversación.')} />} />}
                   {section === 'context' && <ContextSettings header={<Header title={tr('Contexto y memoria')} text={tr('Cómo comparten Claude Code y Codex lo que ya sabe cada uno. Duovra decide el resto automáticamente.')} />} />}
                   {section === 'accounts' && (
                     <>

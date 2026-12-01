@@ -24,6 +24,22 @@
 
 Duovra es una aplicación de escritorio gratuita y de código abierto para las CLI oficiales de Claude Code y Codex. Elige agente, modelo y esfuerzo en el compositor. Duovra pasa el contexto reciente cuando cambias de agente y guarda tus proyectos, borradores e historial de conversaciones en tu equipo.
 
+## Duo Mode · 1.0.13
+
+**Claude planifica. Codex construye. Claude verifica. Duovra coordina.**
+
+Una solicitud, dos agentes: **Claude piensa, Codex construye y Duovra los conecta.** Activa Duo en el compositor y Claude Code planifica sin tocar tu proyecto, Codex implementa el plan aprobado y, en las modalidades *Verificado* y *Autónomo*, Claude revisa los cambios efectivos y Codex corrige lo que encuentre. Cada fase queda en tu conversación con su agente, modelo y evidencias. Sin servidores ni cuentas nuevas: Duo usa las CLI oficiales que ya tienes.
+
+- **Planificar y construir:** Claude analiza el proyecto y prepara un plan que puedes aprobar; Codex lo implementa. Es la más rápida, sin revisión independiente.
+- **Verificado** (recomendada): además, Claude revisa los cambios efectivos que hizo Codex.
+- **Autónomo:** Codex corrige lo que encuentre la revisión de Claude y Claude vuelve a revisar, hasta cumplir los criterios de aceptación o alcanzar tu límite de ciclos (3 por defecto).
+
+Una revisión superada significa que los cambios cumplen los criterios que Claude revisó, no que estén libres de errores. Consulta [Duo Mode](duo-mode-1.0.13.md) y las [notas de la versión](../CHANGELOG.md#1013).
+
+<p><img src="screenshots/1.0.13/nativa-menu.png" width="760" alt="El menú de Duo Mode en el compositor con las tres modalidades, Verificado seleccionada, y el modelo de cada fase."></p>
+
+La captura de Duo Mode procede de una build de QA aislada de 1.0.13 con un proyecto de prueba.
+
 ## Agent Experience · 1.0.11
 
 Esta versión del código amplía el espacio de trabajo compartido: catálogos adaptativos, memoria persistente, compactación nativa, bifurcación de conversaciones y sesiones, importación/exportación y organización, modos Construir y Planificar, decisiones interactivas, comandos rápidos, objetivos de conversación y Activity Center para ejecuciones, tareas y subagentes. El steering está disponible en turnos compatibles de Codex; las acciones nativas dependen de las capacidades detectadas en cada CLI. Se conservan los flujos de worktrees y Live Preview.

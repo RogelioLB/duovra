@@ -251,6 +251,8 @@ impl Studio {
         if self.conv_runs.lock().contains_key(cid) || self.preparing.lock().contains(cid) || self.steering.lock().contains(cid) || self.compacting(cid) {
             return Ok(false);
         }
+        // Duo Mode (1.0.13): mientras haya una ejecución Duo sin terminar, un mensaje normal se encola.
+        if self.db.duo_blocks(cid) { return Ok(false); }
         let queue = self.db.queue(cid)?;
         if !queue.entries.is_empty() { return Ok(false); }
         if queue.pause_reason.is_some() {
@@ -384,6 +386,7 @@ impl Studio {
             || *self.installing_update.lock() || self.shutting_down.load(std::sync::atomic::Ordering::SeqCst) {
             return;
         }
+        if self.db.duo_blocks(cid) { return; }
         let Ok(queue) = self.db.queue(cid) else { return };
         if queue.pause_reason.is_some() { return; }
         let Some(head) = queue.entries.into_iter().next().filter(|e| e.state == "pending") else { return };
