@@ -8,6 +8,8 @@ All notable changes to Duovra are documented here. Older entries keep their orig
 
 ### Español
 
+**Claude planifica. Codex construye. Claude verifica. Duovra coordina.**
+
 Duo Mode convierte una sola solicitud en un trabajo coordinado entre Claude Code y Codex: Claude piensa, Codex construye y Duovra los conecta, dentro de tu conversación y con las CLI que ya tienes instaladas.
 
 - **Tres modalidades.** *Planificar y construir*: Claude analiza el proyecto y prepara un plan; Codex lo implementa. *Verificado* (recomendada): además, Claude revisa los cambios efectivos. *Autónomo*: Codex corrige lo que encuentre Claude y Claude vuelve a revisar, hasta cumplir los criterios de aceptación o alcanzar los límites que configures (3 ciclos por defecto). Las sugerencias cosméticas nunca abren otro ciclo.
@@ -22,6 +24,8 @@ Duo Mode convierte una sola solicitud en un trabajo coordinado entre Claude Code
 - **Actualización.** Se añaden dos tablas a la base de datos local sin cambiar su versión de esquema, de modo que una versión anterior no la rechaza por versión (no se ha probado una vuelta atrás con el instalador de 1.0.12). Haz una copia de tus datos antes de actualizar.
 
 ### English
+
+**Claude plans. Codex builds. Claude verifies. Duovra coordinates.**
 
 Duo Mode turns a single request into coordinated work between Claude Code and Codex: Claude thinks, Codex builds and Duovra connects them, inside your conversation and with the CLIs you already have installed.
 

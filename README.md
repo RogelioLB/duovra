@@ -26,7 +26,19 @@ Duovra is a free, open-source desktop app for the official Claude Code and Codex
 
 ## Duo Mode · 1.0.13
 
-One request, two agents: **Claude thinks, Codex builds, Duovra connects them.** Turn on Duo in the composer and Claude Code plans without touching your project, Codex implements the approved plan and, in the *Verified* and *Autonomous* modes, Claude reviews the actual changes and Codex fixes what it finds. Every phase stays in your conversation with its agent, model and evidence. No new servers or accounts: Duo uses the official CLIs you already have. See [Duo Mode](docs/duo-mode-1.0.13.md).
+**Claude plans. Codex builds. Claude verifies. Duovra coordinates.**
+
+One request, two agents: **Claude thinks, Codex builds, Duovra connects them.** Turn on Duo in the composer and Claude Code plans without touching your project, Codex implements the approved plan and, in the *Verified* and *Autonomous* modes, Claude reviews the actual changes and Codex fixes what it finds. Every phase stays in your conversation with its agent, model and evidence. No new servers or accounts: Duo uses the official CLIs you already have.
+
+- **Plan and build:** Claude analyzes the project and prepares a plan you can approve; Codex implements it. Fastest, without an independent review.
+- **Verified** (recommended): Claude also reviews the actual changes Codex made.
+- **Autonomous:** Codex fixes what Claude's review finds and Claude reviews again, until the acceptance criteria are met or your cycle limit is reached (3 by default).
+
+A passed review means the changes met the criteria Claude reviewed, not that they are free of bugs. See [Duo Mode](docs/duo-mode-1.0.13.md) and the [release notes](CHANGELOG.md#1013).
+
+<p><img src="docs/screenshots/1.0.13/nativa-menu.png" width="760" alt="The Duo Mode menu in the composer with the three modes, Verified selected, and the model for each phase."></p>
+
+The Duo Mode screenshot comes from an isolated QA build of 1.0.13 with a test project.
 
 ## Agent Experience · 1.0.11
 

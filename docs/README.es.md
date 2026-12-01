@@ -26,7 +26,19 @@ Duovra es una aplicación de escritorio gratuita y de código abierto para las C
 
 ## Duo Mode · 1.0.13
 
-Una solicitud, dos agentes: **Claude piensa, Codex construye y Duovra los conecta.** Activa Duo en el compositor y Claude Code planifica sin tocar tu proyecto, Codex implementa el plan aprobado y, en las modalidades *Verificado* y *Autónomo*, Claude revisa los cambios efectivos y Codex corrige lo que encuentre. Cada fase queda en tu conversación con su agente, modelo y evidencias. Sin servidores ni cuentas nuevas: Duo usa las CLI oficiales que ya tienes. Consulta [Duo Mode](duo-mode-1.0.13.md).
+**Claude planifica. Codex construye. Claude verifica. Duovra coordina.**
+
+Una solicitud, dos agentes: **Claude piensa, Codex construye y Duovra los conecta.** Activa Duo en el compositor y Claude Code planifica sin tocar tu proyecto, Codex implementa el plan aprobado y, en las modalidades *Verificado* y *Autónomo*, Claude revisa los cambios efectivos y Codex corrige lo que encuentre. Cada fase queda en tu conversación con su agente, modelo y evidencias. Sin servidores ni cuentas nuevas: Duo usa las CLI oficiales que ya tienes.
+
+- **Planificar y construir:** Claude analiza el proyecto y prepara un plan que puedes aprobar; Codex lo implementa. Es la más rápida, sin revisión independiente.
+- **Verificado** (recomendada): además, Claude revisa los cambios efectivos que hizo Codex.
+- **Autónomo:** Codex corrige lo que encuentre la revisión de Claude y Claude vuelve a revisar, hasta cumplir los criterios de aceptación o alcanzar tu límite de ciclos (3 por defecto).
+
+Una revisión superada significa que los cambios cumplen los criterios que Claude revisó, no que estén libres de errores. Consulta [Duo Mode](duo-mode-1.0.13.md) y las [notas de la versión](../CHANGELOG.md#1013).
+
+<p><img src="screenshots/1.0.13/nativa-menu.png" width="760" alt="El menú de Duo Mode en el compositor con las tres modalidades, Verificado seleccionada, y el modelo de cada fase."></p>
+
+La captura de Duo Mode procede de una build de QA aislada de 1.0.13 con un proyecto de prueba.
 
 ## Agent Experience · 1.0.11
 
