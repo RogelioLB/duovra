@@ -44,6 +44,10 @@ export async function connectBridge(port, token, { timeout = 5000 } = {}) {
     waiting.delete(msg.id);
     msg.error ? w.reject(new Error(msg.error)) : w.resolve(msg.result);
   });
+  // Un cierre abrupto (la supervisión de recursos detiene la aplicación) llega como ECONNRESET: se trata como
+  // cierre y las peticiones pendientes fallan, en lugar de un 'error' sin manejar que tumbe al lanzador.
+  socket.on('error', () => socket.destroy());
+  lines.on('error', () => {});
   socket.on('close', () => { closed = true; ready.reject(new Error('QA: puente cerrado')); for (const w of waiting.values()) w.reject(new Error('QA: puente cerrado')); waiting.clear(); });
   socket.write(JSON.stringify({ token }) + '\n');
   await Promise.race([readyP, new Promise((_, r) => setTimeout(() => r(new Error('QA: puente sin autorización')), timeout).unref())]);
@@ -61,6 +65,8 @@ export async function connectBridge(port, token, { timeout = 5000 } = {}) {
       return r.result?.value;
     },
     keyboard: { async press(combo) { for (const e of keyEvents(combo)) await call('Input.dispatchKeyEvent', e); } },
+    /** Emula `prefers-reduced-motion` ('' restaura la del sistema). Única emulación que admite el backend. */
+    async emulateReducedMotion(value) { await call('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-reduced-motion', value }] }); },
     async screenshot({ path }) { const r = await call('Page.captureScreenshot', { format: 'png' }); writeFileSync(path, Buffer.from(r.data, 'base64')); },
   };
   const browser = {

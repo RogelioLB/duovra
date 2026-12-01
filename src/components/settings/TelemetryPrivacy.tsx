@@ -157,7 +157,7 @@ function serviceLabel(status: TelemetryStatus | null) {
   return tr('Servicio de estadísticas configurado.');
 }
 
-/** Ajustes → Privacidad: información completa y solo los controles que corresponden a cada régimen. */
+/** Ajustes → Privacidad: controles arriba, resumen esencial y la información completa plegada (1.0.14). */
 export function TelemetryPrivacyCard() {
   const status = useTelemetryStatus();
   const [busy, setBusy] = useState(false);
@@ -185,28 +185,53 @@ export function TelemetryPrivacyCard() {
     [tr('Derechos'), tr('Puedes oponerte o retirar el consentimiento aquí; se borran los datos pendientes del equipo. Lo ya recibido son totales sin identificadores que no pueden asociarse a ti. Puedes reclamar ante la AEPD.')],
     [tr('Contacto'), tr('El procedimiento de contacto y ejercicio de derechos figura en la política de privacidad.')],
   ];
+  // 1.0.14: primero la decisión y sus controles; después lo esencial para decidir con información
+  // (qué se recoge, sin identificadores, conservación y cómo retirarlo) y la política publicada.
+  // El detalle completo sigue aquí, plegado, para consultarlo sin conexión.
   return <Card title={tr('Privacidad y estadísticas')}>
-    <dl className="telemetry-privacy-facts">
-      {rows.map(([term, detail]) => <div key={term}><dt>{term}</dt><dd>{detail}</dd></div>)}
-    </dl>
-    <button className="btn mt-3" type="button" onClick={openPolicy}>{tr('Política de privacidad completa')}</button>
-    {kind === 'informative' && status?.available && <>
-      <p className="mt-3 text-[13px]" role="status">{status.automatic === 'active' ? tr('Estadísticas automáticas activas')
-        : status.automatic === 'objected' ? tr('Te has opuesto a las estadísticas automáticas')
-        : tr('Las estadísticas automáticas empiezan cuando se muestra el aviso informativo')}</p>
-      <div className="flex flex-wrap gap-2">
+    <div className="telemetry-controls">
+      {consent.length > 0 && <div className="telemetry-control">
+        <div className="min-w-0">
+          <p className="telemetry-control-title">{tr('Estadísticas opcionales')}</p>
+          <p className="telemetry-control-state" role="status">{consentEnabled ? tr('Estadísticas opcionales activadas') : tr('Estadísticas opcionales desactivadas')}</p>
+          {/* Lo que se acepta, a la vista junto al botón (consentimiento informado). */}
+          <p className="telemetry-control-list">{tr('Solo si las aceptas: {list}.', { list: metricList(consent) })}</p>
+        </div>
+        {consentEnabled
+          ? <button className="btn" type="button" disabled={busy || !canWithdraw} onClick={() => void run(() => setTelemetryConsent(false))}>{tr('Retirar consentimiento')}</button>
+          : <>
+            {canWithdraw && <button className="btn" type="button" disabled={busy} onClick={() => void run(() => setTelemetryConsent(false))}>{tr('Retirar consentimiento')}</button>}
+            <button className="btn" type="button" disabled={busy || !status?.available} onClick={() => void run(() => setTelemetryConsent(true))}>{tr('Permitir estadísticas opcionales')}</button>
+          </>}
+      </div>}
+      {kind === 'informative' && status?.available && <div className="telemetry-control">
+        <div className="min-w-0">
+          <p className="telemetry-control-title">{tr('Estadísticas automáticas')}</p>
+          <p className="telemetry-control-state" role="status">{status.automatic === 'active' ? tr('Estadísticas automáticas activas')
+            : status.automatic === 'objected' ? tr('Te has opuesto a las estadísticas automáticas')
+            : tr('Las estadísticas automáticas empiezan cuando se muestra el aviso informativo')}</p>
+        </div>
         {status.automatic === 'objected'
           ? <button className="btn" type="button" disabled={busy} onClick={() => void run(() => setTelemetryObjection(false))}>{tr('Retirar la oposición')}</button>
           : <button className="btn" type="button" disabled={busy} onClick={() => void run(() => setTelemetryObjection(true))}>{tr('Oponerme a las estadísticas automáticas')}</button>}
-      </div>
-    </>}
-    {consent.length > 0 && <>
-      <p className="mt-3 text-[13px]" role="status">{consentEnabled ? tr('Estadísticas opcionales activadas') : tr('Estadísticas opcionales desactivadas')}</p>
-      <div className="flex flex-wrap gap-2">
-        <button className="btn" type="button" disabled={busy || !canWithdraw} onClick={() => void run(() => setTelemetryConsent(false))}>{tr('Retirar consentimiento')}</button>
-        <button className="btn" type="button" disabled={busy || !status?.available || consentEnabled} onClick={() => void run(() => setTelemetryConsent(true))}>{tr('Permitir estadísticas opcionales')}</button>
-      </div>
-    </>}
+      </div>}
+      <p className="telemetry-service">{serviceLabel(status)}</p>
+    </div>
     {failed && <p role="alert">{tr('No se pudo guardar la decisión. Vuelve a intentarlo.')}</p>}
+    <ul className="telemetry-essentials">
+      {points().map(({ icon: Icon, title, detail }) => <li key={title}>
+        <Icon size={14} strokeWidth={2} aria-hidden /><span><strong>{title}.</strong> {detail}</span>
+      </li>)}
+      <li><ShieldCheck size={14} strokeWidth={2} aria-hidden /><span><strong>{tr('Conservación')}.</strong> {tr('90 días como máximo, incluidas las copias de recuperación.')}</span></li>
+    </ul>
+    <div className="telemetry-links">
+      <button className="btn" type="button" onClick={openPolicy}>{tr('Política de privacidad completa')}<ExternalLink size={12} aria-hidden /></button>
+    </div>
+    <details className="settings-advanced telemetry-more">
+      <summary>{tr('Más detalles')}</summary>
+      <dl className="telemetry-privacy-facts">
+        {rows.filter(([term]) => term !== tr('Estado del servicio')).map(([term, detail]) => <div key={term}><dt>{term}</dt><dd>{detail}</dd></div>)}
+      </dl>
+    </details>
   </Card>;
 }

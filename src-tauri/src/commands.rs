@@ -33,10 +33,8 @@ pub async fn bootstrap(app: AppHandle) -> Res<Value> {
     )?;
     tauri::async_runtime::spawn_blocking(move || {
         let db = &studio.db;
-        // Los chats provisionales que se abandonaron sin contenido no sobreviven a un reinicio.
-        if studio.active_runs().is_empty() {
-            let _ = db.purge_empty_conversations();
-        }
+        // Esta instantánea también se consulta durante la sesión. La limpieza de provisionales
+        // pertenece al arranque de Studio: repetir bootstrap no debe borrar el chat abierto.
         Ok(json!({
             "projects": db.list_projects().map_err(e)?,
             "conversations": db.list_conversations().map_err(e)?,
@@ -888,6 +886,8 @@ pub enum DuoActionInput {
     Resume { #[serde(default)] confirm_effects: bool },
     Finish,
     RerunReview,
+    /// 1.0.14: continuar desde el trabajo acumulado, con una instrucción opcional.
+    Continue { #[serde(default)] instruction: Option<String> },
 }
 
 #[tauri::command]
@@ -902,6 +902,7 @@ pub async fn duo_action(studio: S<'_>, duo_id: String, action: DuoActionInput) -
         DuoActionInput::Resume { confirm_effects } => Action::Resume { confirm_effects },
         DuoActionInput::Finish => Action::Finish,
         DuoActionInput::RerunReview => Action::RerunReview,
+        DuoActionInput::Continue { instruction } => Action::Continue(instruction),
     };
     crate::duo::act(studio.inner(), &duo_id, action).await.map_err(e)
 }

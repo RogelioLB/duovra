@@ -75,6 +75,9 @@ pub fn run() {
             if let Some(session) = qa_isolation::current() {
                 app.manage(telemetry::Telemetry::new(None, &app.config().identifier, app.handle().clone()));
                 let db = session.open()?;
+                // Una sola vez, antes de crear ventanas o turnos. Bootstrap es una instantánea
+                // que puede reconsultarse durante la sesión sin descartar el provisional abierto.
+                let _ = db.purge_empty_conversations();
                 let proof = session.proof(&db)?;
                 app.manage(agents::Studio::new(app.handle().clone(), Arc::new(db)));
                 // No se crea ningún WebView ni se ejecuta bootstrap hasta confirmar el perfil.
@@ -121,6 +124,7 @@ pub fn run() {
             notify::register_tap_handler(app.handle());
             live_preview::prune_all(app.handle());
             if let Ok(db) = open() {
+                let _ = db.purge_empty_conversations();
                 app.manage(agents::Studio::new(app.handle().clone(), Arc::new(db)));
             }
             Ok(())

@@ -265,6 +265,12 @@
 .effort-default { margin-inline-start: auto; color: var(--text-tertiary); font-size: 11px; }
 .effort-row[data-selected] .effort-default { color: var(--text-secondary); }
 .agent-label { padding-inline-end: 1px; }
+/* 1.0.14: el agente se identifica por su mascota y forma un único bloque con modelo y esfuerzo. */
+.agent-btn { padding-inline: 3px; }
+.agent-btn + .model-btn { margin-inline-start: -4px; padding-inline-start: 3px; }
+/* Selectores secundarios (modo de trabajo y permisos): solo icono, junto a Enviar. */
+.composer-icon-picker { justify-content: center; width: 30px; padding: 0; }
+.mode-btn.composer-icon-picker[data-mode='build'] { color: var(--text-tertiary); }
 .model-btn { flex: 0 1 auto; min-width: 44px; max-width: 46%; }
 .composer-popup { border-radius: 8px; }
 .composer-popup .menu-item { min-height: 32px; }

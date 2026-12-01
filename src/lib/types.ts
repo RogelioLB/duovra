@@ -101,6 +101,8 @@ export interface TimelineItem {
   /** Plan o pregunta (fase 4): estado reflejado desde la interacción. */
   decision?: string | null;
   version?: number | null;
+  /** Preguntas asíncronas de Codex con opciones (1.0.14, `request_user_input_async`). */
+  questions?: { title: string; options: string[] }[] | null;
 }
 
 export type MessageStatus = 'done' | 'running' | 'interrupted' | 'cancelled' | 'failed';

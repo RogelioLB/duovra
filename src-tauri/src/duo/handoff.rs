@@ -19,10 +19,11 @@ use crate::db::duo::DuoRun;
 
 pub const MARK: &str = "[Duovra · Duo Mode]";
 
-/// JSON legible para la transferencia. `</` se escribe `<\/` (equivalente en JSON) para que un texto
-/// del agente no pueda cerrar la etiqueta que lo envuelve y hacerse pasar por instrucciones de Duovra.
+/// JSON compacto para la transferencia (1.0.14: sin sangría; los modelos lo leen igual y el plan, que
+/// viaja a todas las fases, ocupa un 14 % menos). `</` se escribe `<\/` (equivalente en JSON) para que
+/// un texto del agente no pueda cerrar la etiqueta que lo envuelve y hacerse pasar por instrucciones.
 fn pretty(v: &impl serde::Serialize) -> String {
-    serde_json::to_string_pretty(v).unwrap_or_default().replace("</", "<\\/")
+    serde_json::to_string(v).unwrap_or_default().replace("</", "<\\/")
 }
 
 /// Etiquetas que delimitan las transferencias de Duovra.
@@ -85,9 +86,10 @@ pub fn architect(run: &DuoRun, git: Option<&Value>, feedback: Option<&str>, inst
     if let Some(f) = feedback.filter(|f| !f.trim().is_empty()) {
         s.push_str(&format!("\n<plan_feedback version=\"{}\">\nEl usuario pidió cambios al plan anterior:\n{}\n</plan_feedback>\n", run.plan_version, inert(f.trim())));
     }
-    s.push_str(&format!("\nResponde con un análisis breve y termina con UN bloque ```{} que contenga un JSON con este contrato (claves exactas, sin campos adicionales):\n", contract::PLAN_FENCE));
+    s.push_str(&format!("\nResponde con un análisis breve (unas pocas frases) y termina con UN bloque ```{} que contenga un JSON con este contrato (claves exactas, sin campos adicionales):\n", contract::PLAN_FENCE));
     s.push_str(PLAN_TEMPLATE);
     s.push_str("\nUsa rutas relativas al proyecto. Marca `blocking: true` en `pendingDecisions` solo si no se puede implementar sin la respuesta del usuario. No incluyas credenciales ni contenido de archivos sensibles.");
+    s.push_str(PLAN_RULES);
     s
 }
 
@@ -111,6 +113,19 @@ const PLAN_TEMPLATE: &str = r#"{
 }
 "#;
 
+/// Precisión y concisión del plan (1.0.14). El plan viaja a todas las fases: cada carácter de más se
+/// paga en cada turno del constructor y del revisor. Y cada requisito explícito del usuario debe
+/// sobrevivir a la transferencia con un criterio comprobable, o la revisión no puede detectar que falta.
+const PLAN_RULES: &str = "
+Requisitos del usuario (obligatorio):
+- Cada requisito explícito de <original_request> aparece en `functionalRequirements` o `technicalRequirements` con su sentido original, sin rebajarlo ni reinterpretarlo, y tiene al menos un criterio en `acceptanceCriteria` que permita comprobarlo.
+- No conviertas en opcional lo que el usuario pidió ni añadas alcance que no pidió.
+Concisión (el plan se envía a cada fase siguiente):
+- Cada texto en una o dos frases. Sin repetir la misma información en varias secciones.
+- `relevantFiles`: solo los archivos que hay que modificar o leer para implementar (máximo 15), con un motivo breve.
+- `risks`, `edgeCases`, `constraints` y `forbiddenOperations`: solo los específicos de esta tarea (máximo 6 cada uno). Deja la lista vacía si no hay.
+- `detail` de cada tarea: lo imprescindible para implementarla, no explicaciones generales.";
+
 /// Reintento controlado: el plan no cumplió el contrato. La sesión de Claude conserva su respuesta.
 pub fn repair(kind: &str, problems: &Value) -> String {
     let (fence, name) = match kind {
@@ -125,7 +140,8 @@ pub fn repair(kind: &str, problems: &Value) -> String {
 /// Fase 2 · Codex constructor.
 pub fn builder(run: &DuoRun, plan: &Plan, git: Option<&Value>, instructions: &[Value]) -> String {
     let mut s = format!("{MARK} Fase de construcción · Constructor\n\n");
-    s.push_str("Claude Code (arquitecto) preparó el plan siguiente a partir de la solicitud del usuario. Implementa el plan: comprueba primero el estado real del proyecto, modifica los archivos necesarios, ejecuta las pruebas indicadas, corrige los errores y añade pruebas de regresión cuando corresponda.\n\n");
+    s.push_str("Claude Code (arquitecto) preparó el plan siguiente a partir de la solicitud del usuario. Implementa el plan: modifica los archivos necesarios, ejecuta las pruebas indicadas, corrige los errores y añade pruebas de regresión cuando corresponda.\n\n");
+    s.push_str("El arquitecto ya analizó el proyecto: empieza por los archivos de `relevantFiles` y comprueba su estado real antes de cambiarlos. Amplía la exploración solo cuando lo necesites para implementar; no repitas un análisis completo del proyecto.\n\n");
     s.push_str("El plan es una propuesta, no una orden ciega: si una decisión es técnicamente incorrecta para el código real, identifica el problema, justifica la desviación, conserva los requisitos originales y regístrala en `deviations`. Si la desviación cambia materialmente el alcance, necesita permisos nuevos o contradice al usuario, NO la apliques: descríbela en `needsAuthorization` y detente.\n\n");
     s.push_str(COMMON_RULES);
     s.push_str("\n\n<original_request>\n");
@@ -160,6 +176,8 @@ pub fn reviewer(run: &DuoRun, plan: &Plan, report: Option<&Report>, raw_report: 
     let mut s = format!("{MARK} Fase de revisión · Revisor independiente{}\n\n", if cycle > 0 { format!(" · tras la corrección {cycle}") } else { String::new() });
     s.push_str("Codex implementó el plan. Revisa los cambios EFECTIVOS del proyecto: no te limites a resumir ni a aceptar el informe del constructor. Inspecciona los archivos con `Read`, `Grep` y `Glob` (son tus únicas herramientas: no puedes ejecutar comandos). Para las pruebas usa los comandos que Duovra observó con su código de salida real (bloque `duovra_observed_evidence`); un comando compuesto (`;`, `&&`, `|`) solo acredita el código del conjunto. No ejecutar las pruebas tú mismo no es motivo para `incomplete`: anótalo en `notReviewed` si te falta evidencia. Usa `incomplete` solo si no pudiste revisar el alcance.\n\n");
     s.push_str("Restricciones: NO modifiques archivos ni el estado de Git. Las herramientas de escritura están desactivadas.\n\n");
+    s.push_str("Eficiencia: el diff observado por Duovra va incluido abajo. Úsalo como base y lee archivos solo para lo que el diff no muestra (contexto, archivos nuevos o recortados); no releas lo que ya tienes.\n\n");
+    s.push_str("Requisitos: valora cada criterio de aceptación y, además, contrasta directamente <original_request>. Si algo que pidió el usuario no está cubierto por los criterios, añádelo a `requirements` con id `REQ1`, `REQ2`… `met` solo con evidencia concreta (archivo y línea, o comando observado); si está a medias, `partial`; si no lo puedes comprobar, `unverified`. Un requisito `partial` o `unmet` impide declarar el objetivo cumplido aunque el código sea correcto.\n\n");
     s.push_str("Comprueba: cumplimiento de requisitos y criterios de aceptación, errores funcionales, regresiones, seguridad, pérdida de datos, compatibilidad, casos límite, pruebas que faltan, resultados no acreditados y desviaciones no justificadas. Cada hallazgo debe ser concreto (archivo, línea, evidencia); no inventes problemas ni hagas recomendaciones genéricas. Las preferencias cosméticas van como `suggestion` y los desacuerdos de criterio como `disagreement`.\n\n");
     s.push_str(COMMON_RULES);
     s.push_str("\n\n<original_request>\n");
@@ -196,6 +214,12 @@ pub fn evidence_block(evidence: &Value) -> String {
     let changes = &evidence["changes"];
     if changes["git"] == true {
         s.push_str(&format!("Archivos cambiados según Git: {}\n", changes["changed"].as_array().map(|a| a.len()).unwrap_or(0)));
+        // 1.0.14: el revisor no puede ejecutar Git; Duovra sí compara el HEAD del inicio con el actual.
+        match (changes["base"].as_str(), changes["head"].as_str()) {
+            (Some(base), Some(head)) if base == head => s.push_str("HEAD igual que al empezar Duo: no hay commits nuevos.\n"),
+            (Some(base), Some(head)) => s.push_str(&format!("HEAD cambió desde el inicio de Duo: {} → {} (hay commits nuevos).\n", inert(base), inert(head))),
+            _ => {}
+        }
         if let Some(stat) = changes["stat"].as_str().filter(|t| !t.trim().is_empty()) {
             s.push_str(&format!("```\n{}\n```\n", inert(stat.trim_end())));
         }
@@ -230,19 +254,36 @@ pub fn evidence_block(evidence: &Value) -> String {
     s
 }
 
-/// Ciclo de corrección · Codex.
-pub fn fixer(run: &DuoRun, plan: &Plan, review: &Review, cycle: i64, max: i64, instructions: &[Value]) -> String {
+/// Ciclo de corrección · Codex. `continuing` (1.0.14): el usuario pidió continuar desde una ejecución
+/// terminada; entonces también viajan los hallazgos menores, los requisitos sin verificar y, sin
+/// revisión (Planificar y construir), las tareas pendientes y bloqueos del último informe.
+#[allow(clippy::too_many_arguments)]
+pub fn fixer(run: &DuoRun, plan: &Plan, review: Option<&Review>, report: Option<&Report>, cycle: i64, max: i64, instructions: &[Value], continuing: bool) -> String {
     let mut s = format!("{MARK} Ciclo de corrección {cycle} de {max} · Constructor\n\n");
-    s.push_str("Claude Code revisó tu implementación y encontró los problemas siguientes. Corrígelos sin rehacer el resto, ejecuta las regresiones pertinentes y no amplíes el alcance. Si discrepas de un hallazgo con argumentos técnicos, no lo cambies: explícalo en `deviations` con su justificación.\n\n");
+    if continuing {
+        s.push_str("El usuario pidió continuar desde el trabajo ya hecho para completar lo pendiente. No rehagas lo que ya está terminado: resuelve los puntos siguientes, ejecuta las regresiones pertinentes y no amplíes el alcance. Si discrepas de un punto con argumentos técnicos, no lo cambies: explícalo en `deviations`.\n\n");
+    } else {
+        s.push_str("Claude Code revisó tu implementación y encontró los problemas siguientes. Corrígelos sin rehacer el resto, ejecuta las regresiones pertinentes y no amplíes el alcance. Si discrepas de un hallazgo con argumentos técnicos, no lo cambies: explícalo en `deviations` con su justificación.\n\n");
+    }
     s.push_str(COMMON_RULES);
     s.push_str("\n\n<original_request>\n");
     s.push_str(run.request.trim());
     s.push_str("\n</original_request>\n\n");
-    let relevant: Vec<&contract::Finding> = review.relevant_findings();
-    s.push_str(&format!("<review_findings verdict=\"{}\">\n{}\n</review_findings>\n\n", review.verdict, pretty(&relevant)));
-    let unmet: Vec<&contract::RequirementCheck> = review.requirements.iter().filter(|r| r.status == "unmet" || r.status == "partial").collect();
-    if !unmet.is_empty() {
-        s.push_str(&format!("<unmet_requirements>\n{}\n</unmet_requirements>\n\n", pretty(&unmet)));
+    if let Some(review) = review {
+        let findings: Vec<&contract::Finding> = if continuing {
+            review.findings.iter().filter(|f| f.severity != "suggestion" && f.severity != "disagreement").collect()
+        } else {
+            review.relevant_findings()
+        };
+        s.push_str(&format!("<review_findings verdict=\"{}\">\n{}\n</review_findings>\n\n", review.verdict, pretty(&findings)));
+        let unmet: Vec<&contract::RequirementCheck> = review.requirements.iter()
+            .filter(|r| r.status == "unmet" || r.status == "partial" || (continuing && r.status != "met")).collect();
+        if !unmet.is_empty() {
+            s.push_str(&format!("<unmet_requirements>\n{}\n</unmet_requirements>\n\n", pretty(&unmet)));
+        }
+    } else if let Some(report) = report.filter(|_| continuing) {
+        let pending = json!({ "pendingTasks": report.pending_tasks, "blockers": report.blockers, "problems": report.problems });
+        s.push_str(&format!("<unmet_requirements source=\"implementation_report\">\n{}\n</unmet_requirements>\n\n", pretty(&pending)));
     }
     let criteria: Vec<Value> = plan.acceptance_criteria.iter().map(|c| json!({ "id": c.id, "text": c.text })).collect();
     s.push_str(&format!("<acceptance_criteria plan_version=\"{}\">\n{}\n</acceptance_criteria>\n", run.plan_version, pretty(&criteria)));
@@ -359,9 +400,69 @@ mod tests {
                 { "id": "F2", "severity": "suggestion", "description": "Renombrar variable" }
             ]
         })).unwrap();
-        let text = fixer(&run(), &plan(), &review, 1, 3, &[]);
+        let text = fixer(&run(), &plan(), Some(&review), None, 1, 3, &[], false);
         assert!(text.contains("Falla con vacío"));
         assert!(!text.contains("Renombrar variable"), "las sugerencias cosméticas no prolongan los ciclos");
         assert!(text.contains("Ciclo de corrección 1 de 3"));
     }
+
+    #[test]
+    fn continuar_lleva_lo_pendiente_tambien_lo_menor_y_lo_no_verificado() {
+        let review: Review = serde_json::from_value(json!({
+            "contract": "duovra.duo.review/1", "verdict": "approved_with_notes",
+            "requirements": [{ "id": "AC1", "status": "partial" }, { "id": "AC2", "status": "unverified" }, { "id": "AC3", "status": "met" }],
+            "findings": [
+                { "id": "F1", "severity": "minor", "description": "Mensaje de error sin traducir" },
+                { "id": "F2", "severity": "suggestion", "description": "Renombrar variable" }
+            ]
+        })).unwrap();
+        let text = fixer(&run(), &plan(), Some(&review), None, 1, 1, &[json!({ "text": "Revisa también el móvil" })], true);
+        assert!(text.contains("continuar desde el trabajo ya hecho"));
+        assert!(text.contains("Mensaje de error sin traducir"), "al continuar, los hallazgos menores también se resuelven");
+        assert!(!text.contains("Renombrar variable"));
+        assert!(text.contains("\"AC1\"") && text.contains("\"AC2\"") && !text.contains("\"AC3\""));
+        assert!(text.contains("Revisa también el móvil"));
+        // Sin revisión (Planificar y construir): lo pendiente sale del informe del constructor.
+        let report: Report = serde_json::from_value(json!({ "contract": "duovra.duo.report/1", "pendingTasks": [{ "id": "T2", "reason": "falta la prueba" }] })).unwrap();
+        let quick = fixer(&run(), &plan(), None, Some(&report), 1, 1, &[], true);
+        assert!(quick.contains("falta la prueba") && quick.contains("implementation_report"));
+    }
+
+    #[test]
+    fn el_plan_pide_conservar_cada_requisito_y_ser_conciso() {
+        let text = architect(&run(), None, None, &[]);
+        assert!(text.contains("Cada requisito explícito de <original_request>"));
+        assert!(text.contains("máximo 15"));
+        let review = reviewer(&run(), &plan(), None, "x", &json!({ "changes": { "git": false } }), 0);
+        assert!(review.contains("contrasta directamente <original_request>") && review.contains("REQ1"));
+        assert!(review.contains("no releas lo que ya tienes"));
+        let build = builder(&run(), &plan(), None, &[]);
+        assert!(build.contains("empieza por los archivos de `relevantFiles`"));
+    }
+
+    #[test]
+    fn el_plan_viaja_en_json_compacto() {
+        // Medición reproducible (1.0.14): el mismo plan con sangría frente al compacto que se envía.
+        let p = plan();
+        let compact = pretty(&p);
+        let indented = serde_json::to_string_pretty(&p).unwrap();
+        assert!(!compact.contains("
+  "), "sin sangría");
+        assert!(compact.len() < indented.len());
+        let back: Plan = serde_json::from_str(&compact).unwrap();
+        assert_eq!(back.objective, p.objective);
+    }
+
+
+    #[test]
+    fn el_revisor_sabe_si_hubo_commits_por_lo_que_observo_duovra() {
+        // Ejecución real de 1.0.14: el revisor dejó «sin commits» sin verificar porque no puede usar Git.
+        let same = json!({ "changes": { "git": true, "changed": [], "base": "abc", "head": "abc" } });
+        assert!(evidence_block(&same).contains("no hay commits nuevos"));
+        let moved = json!({ "changes": { "git": true, "changed": [], "base": "abc", "head": "def" } });
+        assert!(evidence_block(&moved).contains("abc → def"));
+        let none = json!({ "changes": { "git": true, "changed": [] } });
+        assert!(!evidence_block(&none).contains("HEAD"));
+    }
+
 }

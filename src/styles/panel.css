@@ -352,3 +352,8 @@
 .workspace-group { margin: 4px 0 10px; }
 .workspace-group h4 { display: flex; justify-content: space-between; padding: 5px; border-bottom: 1px solid var(--hairline); font-size: var(--fs-xs); color: var(--text-secondary); }
 @media (hover: none) { .workspace-row .btn-icon { opacity: 1; } }
+
+/* 1.0.14: los cuatro datos del turno caben enteros a la anchura mínima de Workbench. */
+.ap-facts > div { padding-inline: 9px 6px; }
+/* El error completo se lee en la conversación; aquí basta un resumen que no ocupe la vista. */
+.ap-callout[data-tone='error'] > span { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 4; overflow: hidden; }

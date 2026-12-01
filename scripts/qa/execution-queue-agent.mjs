@@ -77,7 +77,9 @@ function duoClaude(tag, text) {
   if (phase === 'plan') return tag === 'DUO-BADPLAN' && duoCount(tag + '-plan') === 1 ? 'Este plan no trae el bloque del contrato.' : 'Plan listo.\n\n' + duoFence('duo-plan', duoPlan(tag));
   if (phase === 'review') {
     const n = duoCount(tag + '-review');
-    const v = tag === 'DUO-ALWAYS' || (tag === 'DUO-CYCLE' && n === 1) ? duoReview('changes_required', duoMajor) : duoReview('approved', []);
+    // 1.0.14 · DUO-PARTIAL: la 1.ª revisión aprueba «con notas» con el criterio parcial (incidencia 19).
+    const v = tag === 'DUO-ALWAYS' || (tag === 'DUO-CYCLE' && n === 1) ? duoReview('changes_required', duoMajor)
+      : tag === 'DUO-PARTIAL' && n === 1 ? duoReview('approved_with_notes', []) : duoReview('approved', []);
     return 'Revisión hecha.\n\n' + duoFence('duo-review', v);
   }
   return 'Claude completó ' + tag;
@@ -98,6 +100,14 @@ if (mode === '--version') {
   let tag, sessionId, timer;
   const model = getFlag('--model');
   const toolId = 'claude-permission';
+  const grantOrder = [['g2', 'echo a > a.txt'], ['g3', 'echo b > b.txt']];
+  const grantAsk = (id, command) => {
+    const block = { type: 'tool_use', id: 'tu-' + id, name: 'Bash', input: { command, description: 'Prueba' } };
+    emit({ type: 'assistant', message: { id: randomUUID(), content: [block] } });
+    log({ type: 'grant-ask', request: id, command });
+    emit({ type: 'control_request', request_id: id, request: { subtype: 'can_use_tool', tool_name: 'Bash', tool_use_id: block.id, input: block.input,
+      permission_suggestions: [{ type: 'addRules', rules: [{ toolName: 'Bash', ruleContent: 'echo a *' }], behavior: 'allow', destination: 'localSettings' }] } });
+  };
   const finish = (text, failed = false) => {
     clearInterval(timer);
     emit({ type: 'assistant', message: { id: randomUUID(), content: [{ type: 'thinking', thinking: '', signature: 'qa' }, { type: 'text', text }] } });
@@ -165,7 +175,7 @@ if (mode === '--version') {
       sessionId = getFlag('--resume') ?? randomUUID();
       log({ type: 'start', tag, model, effort: getFlag('--effort'), settings: getFlag('--settings'), cwd: process.cwd(), prompt: markers(prompt), sessionId });
       const insights = tag.startsWith('INSIGHTS-CLAUDE');
-      emit({ type: 'system', subtype: 'init', session_id: sessionId, model: insights ? 'claude-haiku-5-5' : model });
+      emit({ type: 'system', subtype: 'init', session_id: sessionId, model: insights || tag === 'CTX-1014' ? 'claude-haiku-5-5' : model });
       if (tag.startsWith('DUO-')) {
         const body = duoClaude(tag, prompt);
         setTimeout(() => finish(body), 220);
@@ -196,6 +206,24 @@ if (mode === '--version') {
         emit({ type: 'assistant', message: { id: randomUUID(), content: [{ type: 'tool_use', id, name: 'RenderReport', input: {} }] } });
         emit({ type: 'user', message: { content: [{ type: 'tool_result', tool_use_id: id, content: toolOutput }] } });
         finish(fixtureResponse(tag));
+      } else if (tag === 'GRANT-1014') {
+        // 1.0.14 · incidencia 18: el mismo `echo a > a.txt` dos veces, como Claude Code 2.1.325 tras aceptarlo
+        // «para la sesión» (la regla sugerida no cubre la redirección); después, un comando distinto.
+        grantAsk('g1', 'echo a > a.txt');
+      } else if (tag === 'CTX-1014') {
+        // 1.0.14 · incidencia 16: uso de cada petición (`message.usage`) durante el turno, sin ventana hasta el final.
+        let n = 0;
+        timer = setInterval(() => {
+          if (n < 3) emit({ type: 'assistant', message: { id: randomUUID(), model: 'claude-haiku-5-5', content: [],
+            usage: { input_tokens: 400, cache_read_input_tokens: 40000 + 20000 * n++, cache_creation_input_tokens: 0, output_tokens: 30 } } });
+          else if (released('CTX-1014')) {
+            clearInterval(timer);
+            emit({ type: 'assistant', message: { id: randomUUID(), content: [{ type: 'text', text: 'Contexto comprobado.' }] } });
+            emit({ type: 'result', subtype: 'success', is_error: false, errors: [], uuid: randomUUID(), session_id: sessionId,
+              usage: { input_tokens: 400, cache_read_input_tokens: 80000, cache_creation_input_tokens: 0, output_tokens: 30 },
+              modelUsage: { 'claude-haiku-5-5': { contextWindow: 200_000, maxOutputTokens: 8192 } }, duration_ms: 300, num_turns: 3 });
+          }
+        }, 250);
       } else if (tag.startsWith('PERMISSION')) {
         const tool = { type: 'tool_use', id: toolId, name: 'Write', input: { file_path: 'qa.txt', content: 'simulado' } };
         emit({ type: 'assistant', message: { id: randomUUID(), content: [tool] } });
@@ -209,6 +237,12 @@ if (mode === '--version') {
       } else {
         setTimeout(() => finish(fixtureResponse(tag) ?? 'Claude completó ' + tag), 220);
       }
+    } else if (msg.type === 'control_response' && tag === 'GRANT-1014') {
+      const r = msg.response.response;
+      log({ type: 'grant', request: msg.response.request_id, behavior: r.behavior, destinations: (r.updatedPermissions ?? []).map((x) => x.destination) });
+      const next = grantOrder.shift();
+      if (next) grantAsk(next[0], next[1]);
+      else finish('Claude procesó las autorizaciones');
     } else if (msg.type === 'control_response') {
       const declined = msg.response.response.behavior === 'deny';
       log({ type: 'permission', tag, decision: declined ? 'decline' : 'accept' });
@@ -285,6 +319,7 @@ if (mode === '--version') {
     notify('turn/completed', event);
   };
   const input = createInterface({ input: process.stdin });
+  const batchDecisions = [];
   const ask = (run, name, turnId = run.id) => emit({
     id: 'approval-' + name, method: 'item/commandExecution/requestApproval', params: {
       threadId: run.threadId, turnId, itemId: 'qa-' + name, command: 'Operación simulada',
@@ -293,8 +328,15 @@ if (mode === '--version') {
   });
   for await (const line of input) {
     const { id, method, params, result } = JSON.parse(line);
+    if (!method && typeof id === 'string' && id.startsWith('question-sync-')) {
+      const run = [...active.values()].find(r => id === 'question-sync-' + r.id);
+      log({ type: 'sync-answer', requestId: id, tag: run?.tag, turnId: run?.id, answers: result?.answers });
+      if (run) finish(run, 'completed', 'Pregunta síncrona respondida en el mismo turno.');
+      continue;
+    }
     if (!method && typeof id === 'string' && id.startsWith('approval-')) {
       log({ type: 'codex-permission', name: id, decision: result?.decision });
+      if (id.startsWith('approval-batch-')) batchDecisions.push(id);
       continue;
     }
     const reply = (result) => emit({ id, result });
@@ -364,7 +406,7 @@ if (mode === '--version') {
             testsRun: [{ command: 'npm test', result: 'passed' }], deviations: [], needsAuthorization: [] };
           finish(run, 'completed', 'Hecho.\n\n' + duoFence('duo-report', report));
         };
-        if (tag === 'DUO-HOLD' && phase === 'build') run.timer = setInterval(() => { if (released('DUO-HOLD-BUILD')) { clearInterval(run.timer); done(); } }, 40);
+        if (['DUO-HOLD', 'DUO-PARTIAL'].includes(tag) && phase === 'build') run.timer = setInterval(() => { if (released(tag + '-BUILD')) { clearInterval(run.timer); done(); } }, 40);
         else setTimeout(done, 400);
         continue;
       }
@@ -385,6 +427,49 @@ if (mode === '--version') {
           if (step < steps.length) {
             if (existsSync(join(root, 'MASCOT-STEP-' + step + '.release'))) steps[step++]();
           } else if (released('MASCOT-CODEX')) finish(run, 'completed', 'Listo: resta(a, b) añadida y probada.');
+        }, 60);
+        continue;
+      }
+      if (tag === 'ASK-SYNC-1014') {
+        emit({ id: 'question-sync-' + run.id, method: 'item/tool/requestUserInput', params: {
+          threadId, turnId: run.id, itemId: 'sync-question', questions: [{ id: 'database', header: 'Persistencia',
+            question: '¿Qué base de datos uso?', options: [{ label: 'SQLite', description: 'Archivo local' }, { label: 'PostgreSQL', description: 'Servidor' }] }] } });
+        continue;
+      }
+      if (tag === 'ASK-1014') {
+        // 1.0.14 · incidencias 1, 2, 4, 6 y 16: nota de trabajo, paso correcto, paso fallido, uso del contexto en
+        // vivo y una pregunta de `request_user_input_async` (agentMessage `delivery: async`). El turno sigue
+        // activo hasta que llega la respuesta por `turn/steer`.
+        const item = (it) => notify('item/completed', { threadId, turnId: run.id, item: it });
+        const steps = [
+          () => item({ id: 'k1', type: 'agentMessage', text: 'Reviso la configuración antes de elegir la base de datos.', phase: 'commentary' }),
+          () => item({ id: 'k2', type: 'commandExecution', command: 'Get-Content package.json', cwd: 'C:/qa', status: 'completed', aggregatedOutput: '{ "name": "qa" }', exitCode: 0, durationMs: 90, commandActions: [{ type: 'read', command: 'Get-Content package.json', name: 'package.json', path: 'C:/qa/package.json' }] }),
+          () => item({ id: 'k3', type: 'commandExecution', command: 'npm run db:check', cwd: 'C:/qa', status: 'failed', aggregatedOutput: 'Error: no hay ninguna base de datos configurada', exitCode: 2, durationMs: 310, commandActions: [] }),
+          () => reportTokens(run, 1, false),
+          () => item({ id: 'k4', type: 'agentMessage', text: '¿Qué base de datos uso?', phase: 'commentary', delivery: 'async',
+            questions: [{ title: '¿Qué base de datos uso?', options: ['SQLite (Recomendado)', 'PostgreSQL'] }] }),
+        ];
+        let at = 0;
+        run.timer = setInterval(() => { if (at < steps.length) steps[at++](); else clearInterval(run.timer); }, 220);
+        continue;
+      }
+      if (tag === 'STREAM-1014') {
+        // 1.0.14 · incidencia 3: tres ráfagas grandes (80, 144 y 33 caracteres) separadas por pausas.
+        const itemId = run.id + '-text';
+        const parts = ['La persistencia queda en SQLite con un único archivo junto al proyecto y migraciones ', 'versionadas. Las consultas pasan por una capa pequeña que valida cada entrada y devuelve errores claros cuando falta un dato obligatorio o el tipo ', 'no coincide. Las pruebas pasan.'];
+        let at = 0;
+        run.timer = setInterval(() => {
+          if (at < parts.length) notify('item/agentMessage/delta', { threadId, turnId: run.id, itemId, delta: parts[at++] });
+          else if (released('STREAM-1014')) finish(run, 'completed', parts.join(''));
+        }, 700);
+        continue;
+      }
+      if (tag === 'APPROVE-1014') {
+        // 1.0.14 · incidencia 17: tres comandos en paralelo, una solicitud por comando (como codex-cli 0.172).
+        for (const n of [1, 2, 3]) emit({ id: 'approval-batch-' + n, method: 'item/commandExecution/requestApproval', params: {
+          threadId, turnId: run.id, itemId: 'qa-batch-' + n, command: 'echo paso ' + n, availableDecisions: ['accept', 'decline'] } });
+        run.timer = setInterval(() => {
+          if (batchDecisions.length >= 3) finish(run, 'completed', 'Codex ejecutó los tres pasos autorizados.');
         }, 60);
         continue;
       }

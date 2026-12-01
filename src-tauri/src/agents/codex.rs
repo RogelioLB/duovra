@@ -740,6 +740,12 @@ pub fn normalize_item(item: &Value, completed: bool) -> Option<Value> {
             if let Some(phase) = item["phase"].as_str() {
                 v["phase"] = json!(phase);
             }
+            // Preguntas nativas del modo normal (`request_user_input_async`, codex-cli 0.172, 1.0.14): el
+            // App Server las publica como `agentMessage` con `delivery: async` y `questions`. La respuesta
+            // llega como un mensaje nuevo del usuario; Duovra muestra las opciones para elegir una.
+            if let Some(questions) = async_questions(item) {
+                v["questions"] = questions;
+            }
             v
         }
         "reasoning" => {
@@ -791,6 +797,20 @@ pub fn normalize_item(item: &Value, completed: bool) -> Option<Value> {
 }
 
 /// `moderation.display.mode` = `hide` o `block` (Codex 0.172): el texto no debe recuperarse.
+/// Preguntas asíncronas de un `agentMessage` (`delivery: async`), acotadas y normalizadas: título y
+/// hasta 6 opciones de texto por pregunta, como mucho 3 preguntas. `None` si no hay ninguna válida.
+pub fn async_questions(item: &Value) -> Option<Value> {
+    if item["delivery"].as_str() != Some("async") { return None; }
+    let list: Vec<Value> = item["questions"].as_array()?.iter().take(3).filter_map(|q| {
+        let title = q["title"].as_str().map(str::trim).filter(|t| !t.is_empty())?;
+        let options: Vec<String> = q["options"].as_array().into_iter().flatten()
+            .filter_map(|o| o.as_str().map(str::trim).filter(|o| !o.is_empty()).map(|o| o.chars().take(200).collect()))
+            .take(6).collect();
+        Some(json!({ "title": title.chars().take(600).collect::<String>(), "options": options }))
+    }).collect();
+    (!list.is_empty()).then(|| json!(list))
+}
+
 pub fn hidden_by_provider(item: &Value) -> bool {
     matches!(item["moderation"]["display"]["mode"].as_str(), Some("hide" | "block"))
 }
@@ -1327,6 +1347,24 @@ mod tests {
         assert!(known_methods("Invalid request: invalid type: string").is_none());
         assert_eq!(user_agent_version("duovra/0.169.0 (Windows 10.0.26300; x86_64)").as_deref(), Some("0.169.0"));
         assert!(user_agent_version("codex").is_none());
+    }
+
+    #[test]
+    fn las_preguntas_asincronas_del_modo_normal_llegan_con_sus_opciones() {
+        // Forma real de codex-cli 0.172 (`request_user_input_async`, API simulada, sin modelos).
+        let item = json!({"type":"agentMessage","id":"call_q1","text":"¿Qué base de datos uso?
+- SQLite
+- PostgreSQL","phase":"final_answer",
+            "delivery":"async","questions":[{"title":"¿Qué base de datos uso?","options":["SQLite (Recomendado)","PostgreSQL"]}]});
+        let v = normalize_item(&item, true).unwrap();
+        assert_eq!(v["kind"], "text");
+        assert_eq!(v["questions"][0]["title"], "¿Qué base de datos uso?");
+        assert_eq!(v["questions"][0]["options"], json!(["SQLite (Recomendado)", "PostgreSQL"]));
+        // Sin `delivery: async` o sin preguntas válidas no se inventa nada.
+        let plain = json!({"type":"agentMessage","id":"m2","text":"hola","questions":[{"title":"x","options":[]}]});
+        assert!(normalize_item(&plain, true).unwrap().get("questions").is_none());
+        let empty = json!({"type":"agentMessage","id":"m3","text":"hola","delivery":"async","questions":[{"title":"  "}]});
+        assert!(normalize_item(&empty, true).unwrap().get("questions").is_none());
     }
 
     #[test]

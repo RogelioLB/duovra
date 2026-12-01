@@ -57,9 +57,10 @@ pub fn allowed(from: &str, to: &str) -> bool {
         AWAITING_INTERVENTION => &[PLANNING, PREPARING, REVIEWING, VALIDATING, AWAITING_APPROVAL, INCOMPLETE, CANCELLED],
         PAUSED => &[PLANNING, PREPARING, REVIEWING, VALIDATING, AWAITING_APPROVAL, AWAITING_INTERVENTION, INCOMPLETE, CANCELLED],
         CANCELLING => &[CANCELLED],
-        // Repetir solo la revisión de una ejecución terminada sin éxito completo.
-        // Si la revisión repetida no puede empezar, la ejecución reabierta espera al usuario.
-        INCOMPLETE | COMPLETED_WITH_NOTES => &[REVIEWING, AWAITING_INTERVENTION],
+        // Repetir solo la revisión de una ejecución terminada sin éxito completo, o continuar (1.0.14):
+        // corregir lo pendiente desde el trabajo acumulado (preparar la transferencia de corrección).
+        // Si el paso reabierto no puede empezar, la ejecución reabierta espera al usuario.
+        INCOMPLETE | COMPLETED_WITH_NOTES => &[REVIEWING, PREPARING, AWAITING_INTERVENTION],
         _ => &[],
     };
     targets.contains(&to)

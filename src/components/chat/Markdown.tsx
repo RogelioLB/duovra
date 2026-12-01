@@ -1,8 +1,10 @@
-import { createContext, lazy, memo, Suspense, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { createContext, lazy, memo, Suspense, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import ReactMarkdown, { type Components } from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import { AppWindow, Check, CodeXml, Copy, Eye, Maximize, Maximize2, Network, PanelRightOpen } from 'lucide-react';
 import { openUrl } from '@tauri-apps/plugin-opener';
+import { useReducedMotionConfig } from 'motion/react';
+import { nextLength, safeCut } from '../../lib/smoothText';
 import { highlight } from '../../lib/highlight';
 import { activeRoot, activeSpace, useStore } from '../../state/store';
 import { basename, relativeTo } from '../../lib/format';
@@ -223,25 +225,49 @@ const components: Components = {
 };
 
 export const Markdown = memo(function Markdown({ text, streaming = false }: { text: string; streaming?: boolean }) {
-  // Un Markdown largo se vuelve a analizar desde el principio. Los deltas breves y el texto final
-  // salen directamente. Para un bloque largo en curso, publica la última versión cada 48 ms.
-  const batch = streaming && text.length >= 4096;
-  const latest = useRef(text);
-  const [sample, setSample] = useState<string | null>(null);
-  const shown = batch ? sample ?? text : text;
-  useLayoutEffect(() => { latest.current = text; }, [text]);
-  const pending = batch && text !== sample;
-  useEffect(() => {
-    if (!batch) {
-      setSample(null);
-      return;
-    }
-    if (!pending) return;
-    const timer = window.setTimeout(() => setSample(latest.current), 48);
-    return () => window.clearTimeout(timer);
-  }, [batch, pending, sample]);
-  return <MarkdownBody text={shown} streaming={streaming} />;
+  const shown = useSmoothText(text, streaming);
+  return <MarkdownBody text={shown} streaming={streaming || shown.length < text.length} />;
 });
+
+/**
+ * Revelado progresivo (1.0.14, ver `lib/smoothText`). Solo anima el texto que llega después de montar:
+ * al abrir una conversación con una respuesta en curso se muestra lo recibido sin repetirlo. Publica como
+ * mucho cada 33 ms (48 ms en textos largos, que se vuelven a analizar enteros) y respeta el movimiento
+ * reducido mostrando cada ráfaga tal cual.
+ */
+function useSmoothText(text: string, streaming: boolean): string {
+  const reduce = !!useReducedMotionConfig();
+  const [length, setLength] = useState(text.length);
+  const target = useRef({ text, streaming });
+  target.current = { text, streaming };
+  const behind = length < text.length;
+  const active = !reduce && (streaming || behind);
+  useEffect(() => {
+    if (!active) return;
+    let frame = 0;
+    let last = performance.now();
+    let published = last;
+    let current = length;
+    const tick = (now: number) => {
+      const { text: full, streaming: live } = target.current;
+      if (current > full.length) current = full.length;
+      current = nextLength(current, full.length, now - last, live);
+      last = now;
+      const interval = full.length >= 4096 ? 48 : 33;
+      if (now - published >= interval || current >= full.length) {
+        published = now;
+        setLength(current);
+      }
+      if (current < full.length || live) frame = requestAnimationFrame(tick);
+    };
+    frame = requestAnimationFrame(tick);
+    return () => cancelAnimationFrame(frame);
+    // `length` solo fija el punto de partida al (re)activarse.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [active]);
+  if (!active) return text;
+  return text.slice(0, safeCut(text, length));
+}
 
 const markdownPlugins = [remarkGfm];
 const MarkdownBody = memo(function MarkdownBody({ text, streaming }: { text: string; streaming: boolean }) {

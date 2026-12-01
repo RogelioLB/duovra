@@ -20,7 +20,7 @@ import {
   CircleSlash,
   MessageSquareText,
 } from 'lucide-react';
-import { memo, useContext, useMemo, useEffect, useState, type ReactNode } from 'react';
+import { memo, useContext, useMemo, useState, type ReactNode } from 'react';
 import type { FileChange, TimelineItem } from '../../lib/types';
 import { openVisualTab } from '../../lib/visual/tabs';
 import { toolVisuals } from '../../lib/visual/tool';
@@ -60,7 +60,8 @@ export function openTerminalTab(item: TimelineItem) {
 
 /**
  * Fila ligera de actividad (diseño Hilo): icono teñido por el agente, título, datos y, si tiene
- * detalle, un desplegable. Un fallo se despliega solo; un ítem en curso lleva el acento del agente.
+ * detalle, un desplegable. Siempre empieza contraída (1.0.14): un fallo se señala con su insignia y su
+ * color, y su salida se consulta al pulsar; un ítem en curso lleva el acento del agente.
  */
 export function Step({
   icon,
@@ -83,8 +84,7 @@ export function Step({
   openLabel?: string;
   defaultOpen?: boolean;
 }) {
-  const [open, setOpen] = useState(defaultOpen || status === 'failed');
-  useEffect(() => { if (status === 'failed') setOpen(true); }, [status]);
+  const [open, setOpen] = useState(defaultOpen);
   const reveal = useContext(RevealStep);
   const expanded = open || reveal;
   const expandable = !!children;
@@ -219,8 +219,8 @@ function verbIcon(kind: string) {
 }
 
 /**
- * `live`: el turno sigue en curso. Mientras trabaja, el diff de un cambio pequeño se despliega solo para
- * seguir lo que hace; en el historial queda recogido y la respuesta final manda.
+ * `live`: el turno sigue en curso (la nota de texto se escribe en streaming). Los comandos y los cambios
+ * de archivos quedan contraídos también mientras trabaja (1.0.14): se despliegan solo al pulsar.
  */
 export const TimelineEntry = memo(function TimelineEntry({ item, live = false }: { item: TimelineItem; live?: boolean }) {
   useTr();
@@ -281,7 +281,6 @@ export const TimelineEntry = memo(function TimelineEntry({ item, live = false }:
           title={<span className={running ? 'live-text' : undefined}>{title}</span>}
           extra={<span className="step-stats"><span className="add">+{total.added}</span><span className="del">−{total.removed}</span></span>}
           status={item.status}
-          defaultOpen={live && changes.length > 0 && changes.length <= 2 && item.status !== 'declined'}
         >
           <div className="flex flex-col gap-1.5">
             {changes.map((ch, i) => <DiffPreview key={i} ch={ch} root={root} max={changes.length > 1 ? 8 : 14} />)}

@@ -22,6 +22,9 @@ interface DuoStore {
   /** Modalidad elegida en el compositor por conversación (sin ella, la de Ajustes). */
   modality: Record<string, DuoModality>;
   busy: Record<string, boolean>;
+  /** 1.0.14: transferencias internas visibles por ejecución (ocultas por defecto). */
+  showTransfers: Record<string, boolean>;
+  toggleTransfers: (duoId: string) => void;
   load: (conversationId: string) => Promise<void>;
   loadRecent: () => Promise<void>;
   upsert: (view: DuoView) => void;
@@ -39,6 +42,10 @@ export const useDuo = create<DuoStore>((set, get) => ({
   recent: [],
   modality: {},
   busy: {},
+  showTransfers: {},
+  toggleTransfers(duoId) {
+    set((s) => ({ showTransfers: { ...s.showTransfers, [duoId]: !s.showTransfers[duoId] } }));
+  },
 
   async load(conversationId) {
     try {

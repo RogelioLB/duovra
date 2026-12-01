@@ -40,10 +40,17 @@ const LIVE_DAYS: i64 = 82;
 const MAX_VALUE: i64 = 1_000_000_000;
 const MAX_SAMPLES: i64 = 100_000;
 const VERSION: &str = env!("CARGO_PKG_VERSION");
+// 1.0.14: las versiones publicadas cuyos datos pueden seguir en el equipo al actualizar, y la actual.
+// Sin 1.0.13 aquí, la migración del esquema 2 (que etiqueta desde el 01/12 como 1.0.13) los borraría.
+const ACCEPTED_VERSIONS: [&str; 3] = ["1.0.12", "1.0.13", VERSION];
+// El esquema v2 no registraba la versión por fila. Conservamos las aportaciones con este
+// corte por día UTC, que aproxima la versión desde la publicación de 1.0.13.
+const LEGACY_V2_SPLIT_DAY: &str = "2026-12-01";
+const LEGACY_V2_VERSIONS: [&str; 2] = ["1.0.12", "1.0.13"];
 /// Versión del contrato de lote. La v1 (con identificador de instalación y horas) ya no se genera.
 const SCHEMA: u8 = 2;
-/// Esquema de la base local (`PRAGMA user_version`). La 2 elimina cualquier rastro del formato v1.
-const STORE_SCHEMA: i64 = 2;
+/// Esquema local. La v3 conserva la versión de origen de cada agregado y sesión.
+const STORE_SCHEMA: i64 = 3;
 /// Un lote pendiente se reintenta como máximo durante estos días y después se descarta sin enviarse.
 /// El servidor recuerda los UUID de lote 10 días, así que un reintento tardío nunca se cuenta dos veces.
 const PENDING_DAYS: i64 = 8;
@@ -285,7 +292,8 @@ fn valid_event(event: &WireEvent) -> bool {
 }
 impl Batch {
     fn valid(&self) -> bool {
-        self.schema == SCHEMA && self.version == VERSION && is_uuid(&self.batch_id) && !self.events.is_empty()
+        self.schema == SCHEMA && ACCEPTED_VERSIONS.contains(&self.version.as_str())
+            && is_uuid(&self.batch_id) && !self.events.is_empty()
             && self.events.len() <= MAX_BATCH && self.events.iter().all(valid_event)
             && (self.scope == Scope::Optional || self.events.iter().all(|e| AUTOMATIC_ELIGIBLE.contains(&e.metric.as_str())))
             && self.events.iter().enumerate().all(|(index,event)| !self.events[..index].iter()
@@ -296,12 +304,36 @@ impl Batch {
 
 /// Base local y métricas que la build declara automáticas (vacío = todo opcional).
 struct Store(Connection, Metrics);
+
+#[cfg(test)]
+fn restore_v2_tables(db: &Connection) -> Result<()> {
+    db.execute_batch("DROP TABLE aggregates; DROP TABLE session;
+        CREATE TABLE aggregates (day TEXT NOT NULL, metric TEXT NOT NULL, key TEXT NOT NULL,
+          value INTEGER NOT NULL DEFAULT 0,
+          h0 INTEGER NOT NULL DEFAULT 0,h1 INTEGER NOT NULL DEFAULT 0,h2 INTEGER NOT NULL DEFAULT 0,
+          h3 INTEGER NOT NULL DEFAULT 0,h4 INTEGER NOT NULL DEFAULT 0,h5 INTEGER NOT NULL DEFAULT 0,
+          h6 INTEGER NOT NULL DEFAULT 0,h7 INTEGER NOT NULL DEFAULT 0,h8 INTEGER NOT NULL DEFAULT 0,
+          PRIMARY KEY(day,metric,key));
+        CREATE TABLE session (singleton INTEGER PRIMARY KEY CHECK(singleton=1),
+          day TEXT NOT NULL, hour INTEGER NOT NULL, seconds INTEGER NOT NULL DEFAULT 0);
+        PRAGMA user_version=2;")?;
+    Ok(())
+}
+
 impl Store {
     #[cfg(test)]
     fn open(path: &Path) -> Result<Self> { Self::open_with(path, Metrics::default()) }
     fn open_with(path: &Path, automatic: Metrics) -> Result<Self> {
-        let db = Connection::open(path)?;
-        db.execute_batch("PRAGMA page_size=4096; PRAGMA secure_delete=ON; PRAGMA journal_mode=DELETE; PRAGMA synchronous=FULL;
+        let mut db = Connection::open(path)?;
+        // Valida antes de cambiar el journal: el modo es persistente incluso si después
+        // se rechaza el esquema o se deshace la transacción.
+        let schema: i64 = db.pragma_query_value(None, "user_version", |r| r.get(0))?;
+        ensure!(schema <= STORE_SCHEMA, "esquema de telemetría desconocido");
+        db.execute_batch("PRAGMA page_size=4096; PRAGMA secure_delete=ON; PRAGMA journal_mode=DELETE; PRAGMA synchronous=FULL;")?;
+        let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        let schema: i64 = tx.query_row("PRAGMA user_version", [], |r| r.get(0))?;
+        ensure!(schema <= STORE_SCHEMA, "esquema de telemetría desconocido");
+        tx.execute_batch("
             -- Decisión sobre las estadísticas opcionales. `installation_id` y `session_*` son columnas
             -- heredadas del formato v1: siempre NULL/0 desde el esquema 2.
             CREATE TABLE IF NOT EXISTS consent (singleton INTEGER PRIMARY KEY CHECK(singleton=1),
@@ -310,30 +342,38 @@ impl Store {
             -- Régimen automático: revisión del aviso mostrado (información, no consentimiento) y oposición.
             CREATE TABLE IF NOT EXISTS automatic (singleton INTEGER PRIMARY KEY CHECK(singleton=1),
               notice_revision INTEGER NOT NULL, objected INTEGER NOT NULL CHECK(objected IN (0,1)),
-              installation_id TEXT, id_day TEXT);
-            -- Sesión en curso: solo el día UTC de inicio y los segundos transcurridos (sin hora).
-            CREATE TABLE IF NOT EXISTS session (singleton INTEGER PRIMARY KEY CHECK(singleton=1),
-              day TEXT NOT NULL, hour INTEGER NOT NULL, seconds INTEGER NOT NULL DEFAULT 0);")?;
-        let schema: i64 = db.query_row("PRAGMA user_version", [], |r| r.get(0))?;
-        if schema < STORE_SCHEMA {
+              installation_id TEXT, id_day TEXT);")?;
+        if schema < 2 {
             // Formato v1: la cola y el lote pendiente llevaban el identificador de instalación y horas.
             // Se eliminan sin enviarse. Un rechazo previo se conserva; una aceptación previa no se reutiliza
             // porque las condiciones cambian materialmente: se vuelve a preguntar una vez.
-            db.execute_batch("BEGIN;
-                DROP TABLE IF EXISTS events; DROP TABLE IF EXISTS pending;
+            tx.execute_batch("DROP TABLE IF EXISTS events; DROP TABLE IF EXISTS pending;
+                DROP TABLE IF EXISTS aggregates; DROP TABLE IF EXISTS session;
                 DELETE FROM consent WHERE enabled<>0;
                 UPDATE consent SET installation_id=NULL, session_day=NULL, session_hour=NULL, session_seconds=0;
-                UPDATE automatic SET installation_id=NULL, id_day=NULL;
-                COMMIT;")?;
+                UPDATE automatic SET installation_id=NULL, id_day=NULL;")?;
         }
-        db.execute_batch("
+        // Los nombres originales se reutilizan para crear el esquema nuevo con las mismas
+        // definiciones que en un perfil vacío. Cada copia y su limpieza quedan en la transacción.
+        let migrate_aggregates = schema == 2 && Self::needs_version(&tx, "aggregates")?;
+        let migrate_session = schema == 2 && Self::needs_version(&tx, "session")?;
+        if migrate_aggregates {
+            tx.execute_batch("ALTER TABLE aggregates RENAME TO aggregates_v2;")?;
+        }
+        if migrate_session {
+            tx.execute_batch("ALTER TABLE session RENAME TO session_v2;")?;
+        }
+        tx.execute_batch("
+            -- Sesión en curso: día UTC, versión de origen y segundos transcurridos (sin hora).
+            CREATE TABLE IF NOT EXISTS session (singleton INTEGER PRIMARY KEY CHECK(singleton=1),
+              day TEXT NOT NULL, version TEXT NOT NULL, seconds INTEGER NOT NULL DEFAULT 0);
             -- Agregados diarios pendientes de enviar. Medidas: solo histograma (h0..h8); `value` vale 0.
-            CREATE TABLE IF NOT EXISTS aggregates (day TEXT NOT NULL, metric TEXT NOT NULL, key TEXT NOT NULL,
+            CREATE TABLE IF NOT EXISTS aggregates (day TEXT NOT NULL, metric TEXT NOT NULL, key TEXT NOT NULL, version TEXT NOT NULL,
               value INTEGER NOT NULL DEFAULT 0,
               h0 INTEGER NOT NULL DEFAULT 0,h1 INTEGER NOT NULL DEFAULT 0,h2 INTEGER NOT NULL DEFAULT 0,
               h3 INTEGER NOT NULL DEFAULT 0,h4 INTEGER NOT NULL DEFAULT 0,h5 INTEGER NOT NULL DEFAULT 0,
               h6 INTEGER NOT NULL DEFAULT 0,h7 INTEGER NOT NULL DEFAULT 0,h8 INTEGER NOT NULL DEFAULT 0,
-              PRIMARY KEY(day,metric,key));
+              PRIMARY KEY(day,metric,key,version));
             -- Un lote inmutable pendiente por categoría, con su día de creación para caducarlo.
             CREATE TABLE IF NOT EXISTS outbox (scope TEXT PRIMARY KEY CHECK(scope IN ('automatic','optional')),
               body TEXT NOT NULL, created_day TEXT NOT NULL);
@@ -341,11 +381,29 @@ impl Store {
             -- instalación nueva. Nunca sale del equipo.
             CREATE TABLE IF NOT EXISTS activity (singleton INTEGER PRIMARY KEY CHECK(singleton=1),
               last_day TEXT, last_month TEXT, installed INTEGER NOT NULL DEFAULT 0 CHECK(installed IN (0,1)));")?;
-        db.execute_batch(&format!("PRAGMA user_version={STORE_SCHEMA}"))?;
+        let [before, after] = LEGACY_V2_VERSIONS;
+        if migrate_aggregates {
+            tx.execute("INSERT INTO aggregates(day,metric,key,version,value,h0,h1,h2,h3,h4,h5,h6,h7,h8)
+                SELECT day,metric,key,CASE WHEN day<?1 THEN ?2 ELSE ?3 END,value,h0,h1,h2,h3,h4,h5,h6,h7,h8
+                FROM aggregates_v2", params![LEGACY_V2_SPLIT_DAY, before, after])?;
+            tx.execute_batch("DROP TABLE aggregates_v2;")?;
+        }
+        if migrate_session {
+            tx.execute("INSERT INTO session(singleton,day,version,seconds)
+                SELECT singleton,day,CASE WHEN day<?1 THEN ?2 ELSE ?3 END,seconds FROM session_v2",
+                params![LEGACY_V2_SPLIT_DAY, before, after])?;
+            tx.execute_batch("DROP TABLE session_v2;")?;
+        }
+        tx.pragma_update(None, "user_version", STORE_SCHEMA)?;
+        tx.commit()?;
         let pages:i64=db.query_row("PRAGMA max_page_count=8192",[],|r|r.get(0))?;
         let page_size:i64=db.query_row("PRAGMA page_size",[],|r|r.get(0))?;
         ensure!(pages.saturating_mul(page_size)<=32*1024*1024,"cola fuera del límite");
         Ok(Self(db, automatic))
+    }
+    fn needs_version(db: &Connection, table: &str) -> Result<bool> {
+        Ok(db.query_row("SELECT COUNT(*) > 0 AND COUNT(CASE WHEN name='version' THEN 1 END)=0
+            FROM pragma_table_info(?1)", [table], |row| row.get(0))?)
     }
     /// (revisión del aviso, oposición).
     fn automatic_row(db: &Connection) -> Result<Option<(i64, bool)>> {
@@ -423,6 +481,9 @@ impl Store {
         Ok(())
     }
     fn add_at(db: &Connection, day: &str, metric: &str, key: &str, value: i64) -> Result<()> {
+        Self::add_versioned(db, day, metric, key, value, VERSION)
+    }
+    fn add_versioned(db: &Connection, day: &str, metric: &str, key: &str, value: i64, version: &str) -> Result<()> {
         let histogram = histogram_edges(metric).map(|edges| {
             let mut bins = [0;9];
             bins[edges.iter().position(|&edge| value <= edge).unwrap_or(8)] = 1;
@@ -432,15 +493,15 @@ impl Store {
             value: histogram.is_none().then_some(value), histogram };
         ensure!(valid_event(&event), "métrica fuera de contrato");
         let (value, h) = (if histogram.is_some() { 0 } else { value }, histogram.unwrap_or([0;9]));
-        // La clave compuesta limita la cardinalidad a 82 días por categoría. Si se llega al límite de un
+        // La clave compuesta limita la cardinalidad a 82 días por categoría y versión. Si se llega al límite de un
         // acumulador se descarta la nueva observación.
-        db.execute("INSERT INTO aggregates(day,metric,key,value,h0,h1,h2,h3,h4,h5,h6,h7,h8)
-            VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13)
-            ON CONFLICT(day,metric,key) DO UPDATE SET value=value+excluded.value,
+        db.execute("INSERT INTO aggregates(day,metric,key,version,value,h0,h1,h2,h3,h4,h5,h6,h7,h8)
+            VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14)
+            ON CONFLICT(day,metric,key,version) DO UPDATE SET value=value+excluded.value,
             h0=h0+excluded.h0,h1=h1+excluded.h1,h2=h2+excluded.h2,h3=h3+excluded.h3,h4=h4+excluded.h4,
             h5=h5+excluded.h5,h6=h6+excluded.h6,h7=h7+excluded.h7,h8=h8+excluded.h8
-            WHERE value+excluded.value<=?14 AND h0+h1+h2+h3+h4+h5+h6+h7+h8+1<=?15",
-            params![day,metric,key,value,h[0],h[1],h[2],h[3],h[4],h[5],h[6],h[7],h[8],MAX_VALUE,MAX_SAMPLES])?;
+            WHERE value+excluded.value<=?15 AND h0+h1+h2+h3+h4+h5+h6+h7+h8+1<=?16",
+            params![day,metric,key,version,value,h[0],h[1],h[2],h[3],h[4],h[5],h[6],h[7],h[8],MAX_VALUE,MAX_SAMPLES])?;
         Ok(())
     }
     /// Contribución limitada por periodo: como máximo 1 instalación activa por día UTC y 1 por mes natural,
@@ -475,7 +536,9 @@ impl Store {
     }
     fn prune_aggregates(db: &Connection) -> Result<()> {
         // Incluso con cambios arbitrarios del reloj, la cola mantiene una cota absoluta.
-        db.execute("DELETE FROM aggregates WHERE day<?1 OR day>?2", params![utc_day(1-LIVE_DAYS),utc_day(0)])?;
+        let [oldest, previous, current] = ACCEPTED_VERSIONS;
+        db.execute("DELETE FROM aggregates WHERE day<?1 OR day>?2 OR version NOT IN (?3,?4,?5)",
+            params![utc_day(1-LIVE_DAYS), utc_day(0), oldest, previous, current])?;
         Ok(())
     }
     fn record_batch(&mut self, events: &[Event]) -> Result<()> {
@@ -513,12 +576,14 @@ impl Store {
         ensure!(!active.is_empty(), "sin régimen activo");
         let today = utc_day(0);
         let tx = self.0.transaction()?;
-        let prior: Option<(String, i64)> = tx.query_row("SELECT day,seconds FROM session WHERE singleton=1", [],
-            |r| Ok((r.get(0)?,r.get(1)?))).optional()?;
-        if let Some((day, seconds)) = prior.filter(|(d, _)| valid_day(d)) {
-            Self::add_gated(&tx,active,&today,"unexpected_closes","unclean",1)?;
-            if (0..=7_776_000).contains(&seconds) {
-                Self::add_gated(&tx,active,&day,"session_seconds","total",seconds)?;
+        let prior: Option<(String, i64, String)> = tx.query_row("SELECT day,seconds,version FROM session WHERE singleton=1", [],
+            |r| Ok((r.get(0)?,r.get(1)?,r.get(2)?))).optional()?;
+        if let Some((day, seconds, version)) = prior.filter(|(d, _, v)| valid_day(d) && ACCEPTED_VERSIONS.contains(&v.as_str())) {
+            if active.contains("unexpected_closes") {
+                Self::add_versioned(&tx,&today,"unexpected_closes","unclean",1,&version)?;
+            }
+            if active.contains("session_seconds") && (0..=7_776_000).contains(&seconds) {
+                Self::add_versioned(&tx,&day,"session_seconds","total",seconds,&version)?;
             }
         }
         Self::mark_active(&tx, active, &today)?;
@@ -527,8 +592,8 @@ impl Store {
         if let Some(ms) = startup_ms.filter(|ms| *ms <= 600_000) {
             Self::add_gated(&tx,active,&today,"startup_ms","total",ms.into())?;
         }
-        tx.execute("INSERT INTO session(singleton,day,hour,seconds) VALUES(1,?1,0,0)
-            ON CONFLICT(singleton) DO UPDATE SET day=excluded.day,hour=0,seconds=0", params![today])?;
+        tx.execute("INSERT INTO session(singleton,day,version,seconds) VALUES(1,?1,?2,0)
+            ON CONFLICT(singleton) DO UPDATE SET day=excluded.day,version=excluded.version,seconds=0", params![today, VERSION])?;
         Self::prune_aggregates(&tx)?;
         tx.commit()?;
         Ok(())
@@ -543,9 +608,12 @@ impl Store {
     fn close_session(&mut self, seconds: i64) -> Result<()> {
         let active = self.active()?;
         let tx = self.0.transaction()?;
-        let prior: Option<String> = tx.query_row("SELECT day FROM session WHERE singleton=1", [], |r| r.get(0)).optional()?;
-        if let Some(day) = prior.filter(|d| valid_day(d)) {
-            Self::add_gated(&tx,active,&day,"session_seconds","total",seconds.clamp(0,7_776_000))?;
+        if active.contains("session_seconds") {
+            let prior: Option<(String, String)> = tx.query_row("SELECT day,version FROM session WHERE singleton=1", [],
+                |r| Ok((r.get(0)?,r.get(1)?))).optional()?;
+            if let Some((day, version)) = prior.filter(|(d, v)| valid_day(d) && ACCEPTED_VERSIONS.contains(&v.as_str())) {
+                Self::add_versioned(&tx,&day,"session_seconds","total",seconds.clamp(0,7_776_000),&version)?;
+            }
         }
         tx.execute("DELETE FROM session", [])?;
         Self::prune_aggregates(&tx)?;
@@ -566,10 +634,14 @@ impl Store {
         for scope in [Scope::Automatic, Scope::Optional] {
             let metrics = Metrics(scope.metrics(self.1).0 & active.0);
             if metrics.is_empty() { continue; }
+            let keys = metrics.sql();
+            let version: Option<String> = tx.query_row(&format!("SELECT version FROM aggregates
+                WHERE day<=?1 AND metric IN ({keys}) ORDER BY day,version LIMIT 1"), [cutoff], |r| r.get(0)).optional()?;
+            let Some(version) = version else { continue; };
             let rows = {
                 let mut stmt = tx.prepare(&format!("SELECT day,metric,key,value,h0,h1,h2,h3,h4,h5,h6,h7,h8
-                    FROM aggregates WHERE day<=?1 AND metric IN ({}) ORDER BY day,metric,key LIMIT ?2", metrics.sql()))?;
-                let rows = stmt.query_map(params![cutoff, MAX_BATCH as i64], |r| {
+                    FROM aggregates WHERE day<=?1 AND version=?2 AND metric IN ({keys}) ORDER BY day,metric,key LIMIT ?3"))?;
+                let rows = stmt.query_map(params![cutoff, version, MAX_BATCH as i64], |r| {
                     let metric: String = r.get(1)?;
                     let measure = histogram_edges(&metric).is_some();
                     let value: i64 = r.get(3)?;
@@ -581,11 +653,12 @@ impl Store {
                 rows
             };
             for row in &rows {
-                tx.execute("DELETE FROM aggregates WHERE day=?1 AND metric=?2 AND key=?3", params![row.day,row.metric,row.key])?;
+                tx.execute("DELETE FROM aggregates WHERE day=?1 AND metric=?2 AND key=?3 AND version=?4",
+                    params![row.day,row.metric,row.key,version])?;
             }
             let events: Vec<_> = rows.into_iter().filter(valid_event).collect();
             if events.is_empty() { continue; }
-            let batch = Batch { schema: SCHEMA, batch_id: Uuid::new_v4().to_string(), version: VERSION.into(), scope, events };
+            let batch = Batch { schema: SCHEMA, batch_id: Uuid::new_v4().to_string(), version, scope, events };
             ensure!(batch.valid(), "lote inválido");
             tx.execute("INSERT INTO outbox(scope,body,created_day) VALUES(?1,?2,?3)",
                 params![scope.key(), serde_json::to_string(&batch)?, utc_day(0)])?;
@@ -1478,6 +1551,198 @@ mod tests {
         assert_eq!(b.events.len(),1);
         assert_eq!((b.events[0].day.as_str(),b.events[0].value),(utc_day(-1).as_str(),Some(2)));
         assert_eq!(count(&s,"SELECT value FROM aggregates WHERE metric='messages'"),3);
+    }
+    #[test]
+    fn batches_keep_the_origin_version_for_the_same_day_and_metric() {
+        let mut s = store();
+        s.set_consent(true).unwrap();
+        let day = utc_day(-1);
+        let previous = ACCEPTED_VERSIONS[0];
+        Store::add_versioned(&s.0, &day, "messages", "total", 2, previous).unwrap();
+        Store::add_at(&s.0, &day, "messages", "total", 3).unwrap();
+        Store::add_versioned(&s.0, &day, "messages", "total", 9, "0.0.0").unwrap();
+
+        for (version, expected) in [(previous, 2), (VERSION, 3)] {
+            let batch = s.batch().unwrap().unwrap();
+            assert_eq!(batch.version, version);
+            assert_eq!(batch.events.len(), 1);
+            assert_eq!(value(&batch, "messages", "total"), Some(expected));
+            s.acknowledge(&batch.batch_id).unwrap();
+        }
+        assert!(s.batch().unwrap().is_none());
+        assert_eq!(count(&s, "SELECT COUNT(*) FROM aggregates"), 0);
+    }
+    #[test]
+    fn la_actualizacion_conserva_lo_registrado_por_1_0_13() {
+        // 1.0.14: lo que 1.0.13 dejó en el equipo (agregados de esa versión) se envía con su versión.
+        let mut s = store();
+        s.set_consent(true).unwrap();
+        let day = utc_day(-1);
+        Store::add_versioned(&s.0, &day, "messages", "total", 4, "1.0.13").unwrap();
+        Store::prune_aggregates(&s.0).unwrap();
+        let batch = s.batch().unwrap().unwrap();
+        assert_eq!(batch.version, "1.0.13");
+        assert!(batch.valid());
+        assert_eq!(value(&batch, "messages", "total"), Some(4));
+        assert!(ACCEPTED_VERSIONS.contains(&VERSION));
+    }
+    #[test]
+    fn v2_upgrade_keeps_consent_activity_and_the_original_outbox() {
+        let db_file = TempDb::new();
+        let path = db_file.path();
+        let body = {
+            let mut s = Store::open(&path).unwrap();
+            s.set_consent(true).unwrap();
+            let day = utc_day(-1);
+            Store::add_versioned(&s.0, &day, "messages", "total", 2, ACCEPTED_VERSIONS[0]).unwrap();
+            let batch = s.batch().unwrap().unwrap();
+            restore_v2_tables(&s.0).unwrap();
+            s.0.execute("INSERT INTO aggregates(day,metric,key,value) VALUES(?1,'messages','total',3)", [&day]).unwrap();
+            s.0.execute("INSERT INTO session VALUES(1,?1,0,10)", [&day]).unwrap();
+            s.0.execute_batch("INSERT INTO activity(singleton,installed) VALUES(1,1);").unwrap();
+            serde_json::to_string(&batch).unwrap()
+        };
+        let mut s = Store::open(&path).unwrap();
+        assert_eq!(count(&s, "PRAGMA user_version"), STORE_SCHEMA);
+        assert_eq!(s.status().unwrap(), Consent::Enabled);
+        assert_eq!(count(&s, "SELECT installed FROM activity"), 1);
+        assert_eq!(count(&s, "SELECT SUM(value) FROM aggregates"), 3);
+        assert_eq!(count(&s, "SELECT seconds FROM session"), 10);
+        let batch = s.batch().unwrap().unwrap();
+        assert_eq!(serde_json::to_string(&batch).unwrap(), body);
+        s.acknowledge(&batch.batch_id).unwrap();
+        let migrated = s.batch().unwrap().unwrap();
+        assert_eq!(value(&migrated, "messages", "total"), Some(3));
+        assert_eq!(migrated.version, if utc_day(-1).as_str() < LEGACY_V2_SPLIT_DAY {
+            LEGACY_V2_VERSIONS[0]
+        } else {
+            LEGACY_V2_VERSIONS[1]
+        });
+        s.acknowledge(&migrated.batch_id).unwrap();
+        s.record_batch(&[Event::Message {}]).unwrap();
+        assert_eq!(s.batch().unwrap().unwrap().version, VERSION);
+    }
+    #[test]
+    fn v2_upgrade_preserves_counters_bins_and_version_cutoff_across_reopens() {
+        let temp = TempDb::new();
+        let path = temp.path();
+        let s = Store::open(&path).unwrap();
+        restore_v2_tables(&s.0).unwrap();
+        s.0.execute_batch("INSERT INTO aggregates(day,metric,key,value,h0,h4,h8) VALUES
+            ('2026-11-30','messages','total',1000000000,0,0,0),
+            ('2026-12-01','messages','total',5,0,0,0),
+            ('2026-11-30','startup_ms','total',0,2,7,9),
+            ('2026-12-01','startup_ms','total',0,1,3,99996);
+            INSERT INTO session VALUES(1,'2026-11-30',17,58);").unwrap();
+        let rows = |db: &Connection, sql: &str| {
+            db.prepare(sql).unwrap().query_map([], |r| {
+                Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, String>(2)?,
+                    r.get::<_, i64>(3)?, [r.get::<_, i64>(4)?, r.get(5)?, r.get(6)?, r.get(7)?,
+                        r.get(8)?, r.get(9)?, r.get(10)?, r.get(11)?, r.get(12)?]))
+            }).unwrap().collect::<rusqlite::Result<Vec<_>>>().unwrap()
+        };
+        let sql = "SELECT day,metric,key,value,h0,h1,h2,h3,h4,h5,h6,h7,h8 FROM aggregates ORDER BY day,metric,key";
+        let before = rows(&s.0, sql);
+        drop(s);
+
+        for _ in 0..2 {
+            let s = Store::open(&path).unwrap();
+            assert_eq!(rows(&s.0, sql), before);
+            assert_eq!(count(&s, "SELECT COUNT(*) FROM aggregates WHERE day='2026-11-30' AND version='1.0.12'"), 2);
+            assert_eq!(count(&s, "SELECT COUNT(*) FROM aggregates WHERE day='2026-12-01' AND version='1.0.13'"), 2);
+            assert_eq!(count(&s, "SELECT COUNT(*) FROM session WHERE day='2026-11-30' AND version='1.0.12' AND seconds=58"), 1);
+            assert!(!Store::needs_version(&s.0, "session").unwrap());
+        }
+    }
+    #[test]
+    fn v2_upgrade_keeps_activity_and_recovers_the_original_session_once() {
+        let temp = TempDb::new();
+        let path = temp.path();
+        let today = utc_day(0);
+        let mut s = Store::open(&path).unwrap();
+        s.set_consent(true).unwrap();
+        restore_v2_tables(&s.0).unwrap();
+        s.0.execute("INSERT INTO activity VALUES(1,?1,?2,1)", params![today, &today[..7]]).unwrap();
+        s.0.execute("INSERT INTO aggregates(day,metric,key,value) VALUES
+            (?1,'active_installations','day',1),(?1,'active_installations','month',1),
+            (?1,'new_installations','total',1)", [&today]).unwrap();
+        s.0.execute("INSERT INTO session VALUES(1,?1,0,58)", [&today]).unwrap();
+        drop(s);
+        let mut s = Store::open(&path).unwrap();
+        let prior_version: String = s.0.query_row("SELECT version FROM session", [], |r| r.get(0)).unwrap();
+        s.start_session(Language::Es, None).unwrap();
+        s.heartbeat(60).unwrap();
+        assert_eq!(count(&s, "SELECT SUM(value) FROM aggregates WHERE metric IN ('new_installations','active_installations')"), 3);
+        for (metric, column) in [("session_seconds", "h0"), ("unexpected_closes", "value")] {
+            let value: i64 = s.0.query_row(&format!("SELECT {column} FROM aggregates WHERE version=?1 AND metric=?2"),
+                params![prior_version, metric], |r| r.get(0)).unwrap();
+            assert_eq!(value, 1);
+        }
+        assert_eq!(count(&s, "SELECT COUNT(*) FROM activity WHERE installed=1 AND last_day IS NOT NULL AND last_month IS NOT NULL"), 1);
+    }
+    #[test]
+    fn v2_upgrade_rolls_back_after_an_invalid_session() {
+        let temp = TempDb::new();
+        let path = temp.path();
+        let s = Store::open(&path).unwrap();
+        restore_v2_tables(&s.0).unwrap();
+        s.0.execute_batch("INSERT INTO aggregates(day,metric,key,value) VALUES('2026-12-01','opens','total',11);
+            DROP TABLE session;
+            CREATE TABLE session(singleton INTEGER PRIMARY KEY, day TEXT, hour INTEGER, seconds INTEGER);
+            INSERT INTO session VALUES(1,'2026-12-01',0,NULL);").unwrap();
+        drop(s);
+        assert!(Store::open(&path).is_err());
+        let db = Connection::open(&path).unwrap();
+        assert_eq!(db.pragma_query_value(None, "user_version", |r| r.get::<_, i64>(0)).unwrap(), 2);
+        assert!(Store::needs_version(&db, "aggregates").unwrap());
+        assert!(Store::needs_version(&db, "session").unwrap());
+        assert_eq!(db.query_row("SELECT value FROM aggregates", [], |r| r.get::<_, i64>(0)).unwrap(), 11);
+        assert_eq!(db.query_row("SELECT seconds FROM session", [], |r| r.get::<_, Option<i64>>(0)).unwrap(), None);
+    }
+    #[test]
+    fn v2_upgrade_tolerates_missing_or_already_versioned_tables() {
+        let temp = TempDb::new();
+        let path = temp.path();
+        let db = Connection::open(&path).unwrap();
+        db.pragma_update(None, "user_version", 2).unwrap();
+        drop(db);
+        let s = Store::open(&path).unwrap();
+        assert_eq!(count(&s, "SELECT COUNT(*) FROM aggregates"), 0);
+        Store::add_at(&s.0, &utc_day(0), "messages", "total", 11).unwrap();
+        s.0.pragma_update(None, "user_version", 2).unwrap();
+        drop(s);
+        let s = Store::open(&path).unwrap();
+        assert_eq!(count(&s, "SELECT SUM(value) FROM aggregates"), 11);
+        s.0.pragma_update(None, "user_version", STORE_SCHEMA + 1).unwrap();
+        let journal: String = s.0.query_row("PRAGMA journal_mode=WAL", [], |r| r.get(0)).unwrap();
+        assert_eq!(journal, "wal");
+        drop(s);
+        assert!(Store::open(&path).is_err());
+        let db = Connection::open(&path).unwrap();
+        assert_eq!(db.pragma_query_value(None, "user_version", |r| r.get::<_, i64>(0)).unwrap(), STORE_SCHEMA + 1);
+        assert_eq!(db.pragma_query_value(None, "journal_mode", |r| r.get::<_, String>(0)).unwrap(), "wal");
+        assert_eq!(db.query_row("SELECT value FROM aggregates", [], |r| r.get::<_, i64>(0)).unwrap(), 11);
+    }
+    #[test]
+    fn v2_upgrade_leaves_retention_and_revocation_to_the_normal_paths() {
+        let temp = TempDb::new();
+        let path = temp.path();
+        let mut s = Store::open(&path).unwrap();
+        s.set_consent(true).unwrap();
+        restore_v2_tables(&s.0).unwrap();
+        s.0.execute("INSERT INTO aggregates(day,metric,key,value) VALUES
+            (?1,'opens','total',2),(?2,'opens','total',3)", params![utc_day(-LIVE_DAYS), utc_day(0)]).unwrap();
+        // Simula una revocación persistida antes de que terminara el borrado.
+        s.0.execute("UPDATE consent SET enabled=0", []).unwrap();
+        drop(s);
+        let mut s = Store::open(&path).unwrap();
+        assert_eq!(s.status().unwrap(), Consent::Disabled);
+        assert_eq!(count(&s, "SELECT SUM(value) FROM aggregates"), 5);
+        s.prune().unwrap();
+        assert_eq!(count(&s, "SELECT SUM(value) FROM aggregates"), 3);
+        s.set_consent(false).unwrap();
+        assert_eq!(count(&s, "SELECT COUNT(*) FROM aggregates"), 0);
+        assert!(s.batch().unwrap().is_none());
     }
     #[test]
     fn active_installations_contribute_once_per_day_and_once_per_month() {

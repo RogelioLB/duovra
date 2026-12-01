@@ -1,5 +1,6 @@
 /**
- * Ajustes → Duo Mode (1.0.13). Valores por defecto razonables y controles avanzados agrupados. Los
+ * Ajustes → Duo Mode (1.0.13, simplificado en 1.0.14). Arriba, lo que cualquiera necesita: modalidad y
+ * si Codex espera a que apruebes el plan. Modelos y límites, plegados en Opciones avanzadas. Los
  * modelos se eligen entre los catálogos reales de cada CLI; si el preferido no existe en la cuenta, se
  * indica el motivo y solo se usa un modelo alternativo si el usuario lo autoriza aquí.
  */
@@ -30,48 +31,53 @@ export function DuoSettings({ header }: { header: ReactNode }) {
   return (
     <>
       {header}
+      {/* 1.0.14: lo esencial arriba y en lenguaje llano; modelos y límites, en Opciones avanzadas. */}
       <Card title={<span className="flex items-center gap-2"><DuoGlyph size={16} active />{tr('Cómo trabaja Duo')}</span>}
-        description={tr('Claude piensa, Codex construye y Duovra los conecta. Duo usa las sesiones y permisos de las CLIs que ya tienes; no hay servidores ni cuentas nuevas. Duo comparte con ambos proveedores el contexto necesario de la conversación.')}>
-        <Field label={tr('Modalidad predeterminada')} hint={modalityHint(modality)}>
-          <Select label={tr('Modalidad predeterminada')} value={modality} onChange={(v) => void setSetting(DUO_KEYS.modality, v as DuoModality)}
-            options={DUO_MODALITIES.map((m) => ({ value: m, label: m === 'verified' ? `${modalityLabel(m)} · ${tr('recomendada')}` : modalityLabel(m) }))} />
+        description={tr('Claude planifica, Codex construye y Duovra los coordina con las CLIs que ya usas, sin servidores ni cuentas nuevas.')}>
+        <Field label={tr('Modalidad')} hint={modalityHint(modality)}>
+          <Segmented id="duo-modality" value={modality} onChange={(v) => void setSetting(DUO_KEYS.modality, v as DuoModality)}
+            options={DUO_MODALITIES.map((m) => ({ value: m, label: modalityLabel(m) }))} />
         </Field>
-        <Field label={tr('Aprobación del plan')} hint={limits.approval === 'manual'
-          ? tr('Codex no empieza hasta que apruebes el plan de Claude.')
-          : tr('Si el plan es válido y no tiene decisiones pendientes ni operaciones que no pediste, Codex empieza solo. Los permisos de las herramientas se siguen pidiendo.')}>
+        <Field label={tr('Inicio de la construcción')} hint={limits.approval === 'manual'
+          ? tr('Revisas y apruebas el plan de Claude antes de que Codex empiece.')
+          : tr('Codex empieza en cuanto el plan es válido. Duo se detiene igualmente si el plan tiene decisiones pendientes u operaciones que no pediste. Las autorizaciones de las herramientas se siguen pidiendo.')}>
           <Segmented id="duo-approval" value={limits.approval} onChange={(v) => void setSetting(DUO_KEYS.approval, v)}
-            options={[{ value: 'manual', label: tr('Revisar antes') }, { value: 'auto', label: tr('Continuar solo') }]} />
+            options={[{ value: 'manual', label: tr('Revisar el plan antes') }, { value: 'auto', label: tr('Empezar sin esperar') }]} />
         </Field>
+        <p className="duo-note">{tr('Los permisos de Codex en Duo son los de la conversación: se cambian desde el menú Duo del compositor. Duo comparte con ambos agentes el contexto necesario de la conversación.')}</p>
       </Card>
-      <Card title={tr('Modelos')} description={tr('Cada fase usa su propio modelo y esfuerzo. Duovra no cambia a otro modelo en silencio.')}>
-        <RoleField role="architect" title={tr('Arquitecto · planificación')} />
-        <RoleField role="builder" title={tr('Constructor · implementación')} />
-        <RoleField role="reviewer" title={tr('Revisor · revisión')} />
-      </Card>
-      <Card title={tr('Límites')} description={tr('Evitan ciclos sin fin. Al alcanzar un límite, Duo conserva todos los avances y muestra lo pendiente.')}>
-        <Field label={tr('Máximo de ciclos de corrección')} hint={tr('Solo en la modalidad Autónomo. Las sugerencias cosméticas nunca abren un ciclo.')}>
-          <Select label={tr('Máximo de ciclos de corrección')} value={String(limits.maxCycles)} onChange={num(DUO_KEYS.maxCycles)}
-            options={[1, 2, 3, 5, 10].map((n) => ({ value: String(n), label: String(n) }))} />
-        </Field>
-        <Field label={tr('Duración máxima')} hint={tr('Cuenta desde el inicio o desde tu última aprobación o reanudación.')}>
-          <Select label={tr('Duración máxima')} value={String(limits.maxMinutes)} onChange={num(DUO_KEYS.maxMinutes)}
-            options={[15, 30, 60, 120, 240].map((n) => ({ value: String(n), label: tr('{n} min', { n }) }))} />
-        </Field>
-        <Field label={tr('Reintentos de formato')} hint={tr('Si un plan o una revisión no cumple el contrato, Duovra pide corregir solo el formato.')}>
-          <Select label={tr('Reintentos de formato')} value={String(limits.maxRetries)} onChange={num(DUO_KEYS.maxRetries)}
-            options={[0, 1, 2, 3].map((n) => ({ value: String(n), label: String(n) }))} />
-        </Field>
-        <Field label={tr('Presupuesto de tokens')} hint={tr('Se aplica cuando los proveedores informan el consumo. No es un coste monetario.')}>
-          <Select label={tr('Presupuesto de tokens')} value={String(limits.tokenBudget ?? '')} onChange={num(DUO_KEYS.tokenBudget)}
-            options={[{ value: '', label: tr('Sin límite') }, ...[200_000, 500_000, 1_000_000, 2_000_000].map((n) => ({ value: String(n), label: n >= 1_000_000 ? `${n / 1_000_000} M` : `${n / 1000} k` }))]} />
-        </Field>
-      </Card>
-      <div className="flex justify-end">
-        <button type="button" className="btn" onClick={reset}><RotateCcw size={13} aria-hidden /> {tr('Restablecer los valores de Duo')}</button>
-      </div>
-      <p className="duo-note">{tr('Valores predeterminados: {modality}, aprobación manual, {cycles} ciclos y {minutes} min.', {
-        modality: modalityLabel(DUO_DEFAULTS.modality), cycles: DUO_DEFAULTS.maxCycles, minutes: DUO_DEFAULTS.maxMinutes,
-      })}</p>
+      <details className="settings-advanced">
+        <summary>{tr('Opciones avanzadas')}</summary>
+        <Card title={tr('Modelos')} description={tr('Cada fase usa su propio modelo y esfuerzo. Duovra no cambia a otro modelo en silencio.')}>
+          <RoleField role="architect" title={tr('Arquitecto · planificación')} />
+          <RoleField role="builder" title={tr('Constructor · implementación')} />
+          <RoleField role="reviewer" title={tr('Revisor · revisión')} />
+        </Card>
+        <Card title={tr('Límites')} description={tr('Duo no corta una tarea por su duración: si una fase pasa 20 minutos sin ninguna actividad del proveedor, se detiene y te pregunta. Al alcanzar un límite se conservan todos los avances.')}>
+          <Field label={tr('Máximo de ciclos de corrección')} hint={tr('Solo en la modalidad Automático. Las sugerencias cosméticas nunca abren un ciclo; «Continuar» autoriza uno más.')}>
+            <Select label={tr('Máximo de ciclos de corrección')} value={String(limits.maxCycles)} onChange={num(DUO_KEYS.maxCycles)}
+              options={[1, 2, 3, 5, 10].map((n) => ({ value: String(n), label: String(n) }))} />
+          </Field>
+          <Field label={tr('Duración máxima')} hint={tr('Opcional. Cuenta desde el inicio o desde tu última aprobación o reanudación.')}>
+            <Select label={tr('Duración máxima')} value={limits.maxMinutes == null ? '' : String(limits.maxMinutes)} onChange={num(DUO_KEYS.maxMinutes)}
+              options={[{ value: '', label: tr('Sin límite') }, ...[30, 60, 120, 240, 480].map((n) => ({ value: String(n), label: tr('{n} min', { n }) }))]} />
+          </Field>
+          <Field label={tr('Reintentos de formato')} hint={tr('Si un plan o una revisión no cumple el contrato, Duovra pide corregir solo el formato.')}>
+            <Select label={tr('Reintentos de formato')} value={String(limits.maxRetries)} onChange={num(DUO_KEYS.maxRetries)}
+              options={[0, 1, 2, 3].map((n) => ({ value: String(n), label: String(n) }))} />
+          </Field>
+          <Field label={tr('Presupuesto de tokens')} hint={tr('Se aplica cuando los proveedores informan el consumo. No es un coste monetario.')}>
+            <Select label={tr('Presupuesto de tokens')} value={String(limits.tokenBudget ?? '')} onChange={num(DUO_KEYS.tokenBudget)}
+              options={[{ value: '', label: tr('Sin límite') }, ...[200_000, 500_000, 1_000_000, 2_000_000].map((n) => ({ value: String(n), label: n >= 1_000_000 ? `${n / 1_000_000} M` : `${n / 1000} k` }))]} />
+          </Field>
+        </Card>
+        <div className="flex items-center justify-between gap-3">
+          <p className="duo-note">{tr('Valores predeterminados: {modality}, revisar el plan antes, {cycles} ciclos y sin límite de duración.', {
+            modality: modalityLabel(DUO_DEFAULTS.modality), cycles: DUO_DEFAULTS.maxCycles,
+          })}</p>
+          <button type="button" className="btn" onClick={reset}><RotateCcw size={13} aria-hidden /> {tr('Restablecer')}</button>
+        </div>
+      </details>
     </>
   );
 }

@@ -46,7 +46,7 @@ Pruebas reales del 2026-11-07 con **Haiku 5.5 (`haiku` → `claude-haiku-5-5`), 
 | Enviar y recibir con streaming | `stream_event` (`content_block_delta` de texto y razonamiento) | Verificado |
 | Modelo exacto | `system/init.model`; se guarda el resuelto y el alias elegido en `usage.requestedModel` | Verificado (`haiku → claude-haiku-5-5`) |
 | Herramientas | bloques `tool_use` / `tool_result` | Verificado con Write y PowerShell |
-| Permisos | `control_request` `can_use_tool` → `allow` / `deny` (+ `updatedPermissions` para la sesión) | Verificado: tarjeta en la conversación, «Permitir», archivo creado en disco |
+| Permisos | `control_request` `can_use_tool` → `allow` / `deny`; 1.0.14 recuerda la entrada exacta en memoria sin instalar `updatedPermissions` | Tarjeta y regresiones con CLI/API simulada; alcance por conversación, cuenta, perfil, sesión y permisos |
 | Cancelar | `control_request` `interrupt`; si no responde en 8 s, se termina el proceso | Verificado: detenido en 2,8 s, sin procesos huérfanos |
 | Continuar sesión | `--resume <session_id>` si la sesión existe en disco | Verificado tras reiniciar la aplicación: Claude recordó lo hablado en su sesión |
 | Contexto compartido | Claude → Codex y Codex → Claude | Verificado en ambos sentidos (Codex con GPT-6-Luna, razonamiento alto) |

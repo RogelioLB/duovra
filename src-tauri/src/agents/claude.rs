@@ -290,7 +290,7 @@ pub async fn execute(studio: Arc<Studio>, job: RunJob) -> Result<()> {
         let run = run.clone();
         let tx = tx.clone();
         tauri::async_runtime::spawn(async move {
-            let mut parser = StreamParser { resumed: resumable, fork: fork.map(|f| (f.session_id, f.last_seq)), config_dir: run.config_dir.clone(), ..Default::default() };
+            let mut parser = StreamParser { resumed: resumable, fork: fork.map(|f| (f.session_id, f.last_seq)), config_dir: run.config_dir.clone(), permission_mode, ..Default::default() };
             let mut lines = BufReader::new(stdout).lines();
             let mut got_result = false;
             while let Ok(Some(line)) = lines.next_line().await {
@@ -489,6 +489,8 @@ struct StreamParser {
     finals: HashSet<String>,
     /// Carpeta de configuración de la cuenta (para leer un plan que la CLI guardó en su archivo).
     config_dir: Option<String>,
+    /// Modo efectivo capturado al lanzar la CLI (también si provenía de Ajustes).
+    permission_mode: String,
     /// Ya se avisó de que la CLI atendió una petición con otro modelo.
     model_change_noticed: bool,
 }
@@ -923,6 +925,22 @@ impl StreamParser {
         }
         let preview = normalize_tool(tool_use_id.as_deref().unwrap_or("pending"), tool, &input);
         let suggestions = req.get("permission_suggestions").cloned().unwrap_or(Value::Null);
+        // 1.0.14 (incidencia 18): la misma solicitud ya aprobada «en esta sesión» no se vuelve a preguntar.
+        let session = run.state.lock().session_id.clone();
+        let restrictions = json!([req.get("decision_reason"), &suggestions]);
+        let grant = session.as_deref().filter(|_| self.permission_mode != "dontAsk")
+            .map(|sid| Studio::session_grant_key(run, sid, tool, &input, &self.permission_mode, &restrictions));
+        if grant.as_deref().is_some_and(|key| studio.session_granted(key)) {
+            let allow = json!({ "behavior": "allow", "updatedInput": input });
+            let response = json!({
+                "type": "control_response",
+                "response": { "subtype": "success", "request_id": request_id, "response": allow }
+            });
+            let _ = tx.send(response.to_string());
+            studio.item(run, json!({ "id": format!("session-grant-{}", tool_use_id.as_deref().unwrap_or(&request_id)), "kind": "notice", "status": "completed",
+                "text": format!("Duovra permitió «{tool}» sin volver a preguntar: ya lo aprobaste en esta sesión.") }));
+            return;
+        }
         let info = json!({
             "agent": "claude",
             "kind": preview["kind"],
@@ -939,7 +957,7 @@ impl StreamParser {
         if !studio.request_approval(
             run,
             PendingApproval::Claude {
-                run_id: run.id.clone(), stdin: tx.clone(), request_id: request_id.clone(), tool_use_id, input, suggestions,
+                run_id: run.id.clone(), stdin: tx.clone(), request_id: request_id.clone(), tool_use_id, input, suggestions, grant,
             },
             info,
         ) {

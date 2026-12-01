@@ -145,6 +145,9 @@ function scriptedRun(conversationId: string, agent: string, model: string, effor
     ? chars.slice(0, 56).join('').trimEnd() + (chars.length > 56 ? '…' : '') : null;
   if (renamedTitle && conversation) conversation.title = renamedTitle;
   const fail = /falla|error/i.test(text);
+  // 1.0.14 · QA visual: pregunta asíncrona de Codex con opciones, varias autorizaciones a la vez y uso en vivo.
+  const ask = agent === 'codex' && /pregunta/i.test(text);
+  const many = QS.has('multiapproval');
   const ev = (e: Record<string, unknown>) => emitFixture('run-event', { runId, conversationId, ...e });
   const items: Record<string, Record<string, unknown>> = {};
   const item = (it: Record<string, unknown>) => {
@@ -177,6 +180,20 @@ function scriptedRun(conversationId: string, agent: string, model: string, effor
       ev({ type: 'output', itemId: 'x1', delta: `> vitest run composer${NL}` });
     },
     () => item({ id: 'x1', kind: 'command', status: fail ? 'failed' : 'completed', exitCode: fail ? 1 : 0, durationMs: 2400, output: fail ? ['> vitest run composer', '✕ 1 test falló', '  expected true to be false'].join(NL) : ['> vitest run composer', '✓ 3 tests'].join(NL) }),
+    () => { if (agent === 'codex') ev({ type: 'usage', usage: { contextTokens: 61_000, contextWindow: 258_400 } }); },
+    ...(many ? [() => new Promise<void>((resolve) => {
+      const ids = ['a', 'b', 'c'].map((k) => `${approvalId}-${k}`);
+      let left = ids.length;
+      ids.forEach((id, i) => {
+        ev({ type: 'approval', approvalId: id, approval: { agent, kind: 'command', command: ['git status', 'npm run lint', 'npm test'][i], cwd: P, reason: null, options: ['accept', 'acceptForSession', 'decline'] } });
+        approvals.set(id, (decision: string) => {
+          approvals.delete(id);
+          ev({ type: 'approvalResolved', approvalId: id, decision });
+          if (--left === 0) resolve();
+        });
+      });
+    })] : []),
+    () => { if (agent === 'codex') ev({ type: 'usage', usage: { contextTokens: 97_000, contextWindow: 258_400 } }); },
     () => new Promise<void>((resolve) => {
       ev({ type: 'approval', approvalId, approval: { agent, kind: 'command', command: 'npm install --save-dev @testing-library/user-event', cwd: P, reason: 'Modifica package.json y package-lock.json.', options: agent === 'claude' ? ['accept', 'decline'] : ['accept', 'acceptForSession', 'decline'] } });
       const done = (decision: string) => {
@@ -191,6 +208,9 @@ function scriptedRun(conversationId: string, agent: string, model: string, effor
     () => { item({ id: 'w1', kind: 'text', status: 'running', text: '' }); ev({ type: 'delta', itemId: 'w1', kind: 'text', delta: PART1 }); },
     () => ev({ type: 'delta', itemId: 'w1', kind: 'text', delta: PART2 }),
     () => ev({ type: 'delta', itemId: 'w1', kind: 'text', delta: PART3 }),
+    ...(ask ? [() => item({ id: 'q1', kind: 'text', status: 'completed', phase: 'final_answer',
+      text: ['¿Qué base de datos uso?', '- SQLite (Recomendado)', '- PostgreSQL'].join(NL),
+      questions: [{ title: '¿Qué base de datos uso?', options: ['SQLite (Recomendado)', 'PostgreSQL'] }] })] : []),
   ];
   let stopped = false;
   runs.set(runId, () => { stopped = true; approvals.get(approvalId)?.('decline'); });
@@ -201,7 +221,7 @@ function scriptedRun(conversationId: string, agent: string, model: string, effor
       if (!stopped) await new Promise((r) => setTimeout(r, STEP));
     }
     const finalText = stopped ? String(items.w1?.text ?? '') : PART1 + PART2 + PART3;
-    if (finalText) items.w1 = { id: 'w1', kind: 'text', status: 'completed', text: finalText };
+    if (finalText) items.w1 = { ...items.w1, id: 'w1', kind: 'text', status: 'completed', text: finalText };
     const status = stopped ? 'interrupted' : fail ? 'failed' : 'done';
     Object.assign(asst, { content: finalText, items: Object.values(items), status, error: fail ? 'El comando de tests terminó con código 1.' : stopped ? 'Detenido por el usuario.' : null, usage: { inputTokens: 6400, outputTokens: 380, durationMs: Date.now() - t0 }, completedAt: Date.now() });
     runs.delete(runId);

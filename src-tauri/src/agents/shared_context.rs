@@ -87,7 +87,12 @@ pub fn native_window(history: &[Message], agent: &str, session: Option<&Provider
             json!({ "model": Value::Null, "updatedAt": compacted_at, "source": if tokens.is_some() { "compaction" } else { "none" } }));
     };
     let pos = |v: &Value| v.as_i64().filter(|n| *n > 0);
-    let window = pos(&m.usage["contextWindow"]);
+    // 1.0.14: un turno que terminó sin el resumen final del proveedor (Claude Code solo comunica la
+    // ventana en `result`) conserva la última ventana que el proveedor dio para el mismo modelo y sesión.
+    let window = pos(&m.usage["contextWindow"]).or_else(|| history.iter().rev().filter(|h| {
+        h.role == "assistant" && h.agent.as_deref() == Some(agent) && h.model == m.model
+            && h.usage["sessionId"].as_str() == Some(session.session_id.as_str())
+    }).find_map(|h| pos(&h.usage["contextWindow"])));
     let max_output = pos(&m.usage["maxOutputTokens"]);
     let finished = m.completed_at.unwrap_or(m.created_at);
     let (tokens, source, updated) = match compacted_at {
@@ -466,6 +471,20 @@ mod tests {
 
     fn session(sid: &str, native: Value) -> ProviderSession {
         ProviderSession { conversation_id: "c".into(), agent: "claude".into(), session_id: sid.into(), last_seq: 2, account_id: None, uncertain_seq: None, native_context: native }
+    }
+
+    #[test]
+    fn un_turno_sin_ventana_conserva_la_ultima_del_mismo_modelo() {
+        // Claude Code comunica la ventana en `result`; un turno sin él solo trae los tokens.
+        let mut other = assistant(3, json!({ "sessionId": "s1", "contextTokens": 1, "contextWindow": 9 }), 150);
+        other.model = Some("claude-opus-5-5".into());
+        let h = vec![
+            assistant(2, json!({ "sessionId": "s1", "contextTokens": 50_000, "contextWindow": 200_000 }), 100),
+            other,
+            assistant(4, json!({ "sessionId": "s1", "contextTokens": 80_000 }), 200),
+        ];
+        let (w, _) = native_window(&h, "claude", Some(&session("s1", json!({}))));
+        assert_eq!((w.context_tokens, w.context_window), (Some(80_000), Some(200_000)), "la de otro modelo no cuenta");
     }
 
     #[test]

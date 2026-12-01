@@ -1,5 +1,13 @@
 # Duo Mode · Duovra 1.0.13
 
+## Cambios en 1.0.14 · Experience & Efficiency
+
+El menú usa «Rápido», «Con revisión» y «Automático». La opción «Empezar sin esperar mi aprobación» permite comenzar la construcción cuando el plan es válido; las decisiones bloqueantes y las operaciones fuera de lo solicitado siguen requiriendo intervención. Modelos y límites están en Opciones avanzadas.
+
+No hay límite de duración por defecto; se mantiene la protección de 20 minutos sin actividad del proveedor. El resultado se deriva de los requisitos: los parciales o pendientes de verificar no se anuncian como cumplidos. «Continuar y resolver lo pendiente» parte del trabajo existente. Las transferencias internas se ocultan por defecto y pueden consultarse en Detalles.
+
+La revisión usa una sesión nueva y las fases evitan reenviar su propia ejecución como historial. Una comparación real por versión observó 260.000 → 153.000 tokens de entrada y 156 → 101 segundos; es una muestra, sin garantía de reducción. Duo tampoco garantiza resultados libres de errores. [Validación de 1.0.14](duovra-1.0.14.md).
+
 **Claude piensa. Codex construye. Duovra los conecta.**
 
 Duo Mode (en español, Modo Duo) es una modalidad de ejecución integrada en las conversaciones de Duovra. Con una sola solicitud, Claude Code analiza el proyecto y prepara un plan, Codex lo implementa y, según la modalidad, Claude revisa los cambios efectivos y Codex corrige lo que encuentre. Duovra coordina cada fase dentro de la misma conversación.
@@ -168,7 +176,7 @@ Esto es reiniciar una fase desde un punto seguro, no recuperar la ejecución del
 | Límite | Predeterminado | Efecto |
 |---|---|---|
 | Ciclos de corrección | 3 (0–10) | Al agotarse: «Incompleto» con los hallazgos pendientes. |
-| Duración máxima | 60 min (5–480) | Cuenta desde el inicio o desde la última aprobación o reanudación del usuario. Al vencer se detiene la fase activa y la ejecución queda «Incompleta». |
+| Duración máxima | 60 min (5–480). **1.0.14: opcional, sin límite por defecto**; la protección habitual es la detención tras 20 min sin actividad del proveedor (ver `docs/duovra-1.0.14.md`) | Cuenta desde el inicio o desde la última aprobación o reanudación del usuario. Al vencer se detiene la fase activa y la ejecución queda «Incompleta». |
 | Reintentos de formato | 1 (0–3) | Por fase de plan o revisión. |
 | Presupuesto de tokens | sin límite | Solo cuando los proveedores informan tokens. |
 

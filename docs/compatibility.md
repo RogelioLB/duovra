@@ -1,5 +1,11 @@
 # Compatibilidad con Claude Code y Codex
 
+## Experience & Efficiency · 1.0.14
+
+Codex 0.172.0: las preguntas asíncronas llegan como `agentMessage` con `delivery: async` y `questions`. La respuesta se entrega mediante `turn/steer` mientras el turno admita intervención; si no la admite, la tarjeta espera en lugar de encolarla hasta el final. Las preguntas síncronas de `item/tool/requestUserInput` mantienen su respuesta nativa por identificador RPC.
+
+Claude Code 2.1.325: «Aprobar en esta sesión» conserva únicamente una autorización exacta en memoria de Duovra. La clave incluye conversación, cuenta, perfil, sesión, herramienta, entrada y restricciones efectivas. No instala comodines ni permisos permanentes en la CLI. Reiniciar Duovra elimina esta memoria. Las barreras de solo lectura de Duo se comprueban antes de consultarla.
+
 Este documento separa lo que está **verificado en la documentación oficial** de lo que sigue **pendiente de prueba en ejecución**.
 
 ## Duo Mode · 1.0.13

@@ -250,6 +250,8 @@ pub struct RunState {
     declined_claude_tools: HashSet<String>,
     last_flush: Option<Instant>,
     dirty_progress: bool,
+    /// Último evento del proveedor (ms). Lo usa la vigilancia de inactividad de Duo (1.0.14).
+    pub last_activity_ms: i64,
 }
 
 impl RunState {
@@ -403,6 +405,8 @@ pub enum PendingApproval {
         tool_use_id: Option<String>,
         input: Value,
         suggestions: Value,
+        /// Clave de esta solicitud en la sesión de Claude (ver `Studio::session_grant_key`).
+        grant: Option<String>,
     },
 }
 
@@ -431,6 +435,10 @@ pub struct Studio {
     runs: Mutex<HashMap<String, Arc<Run>>>,
     conv_runs: Mutex<HashMap<String, String>>,
     approvals: Mutex<HashMap<String, PendingApproval>>,
+    /// Solicitudes exactas que el usuario aprobó «en esta sesión» (1.0.14, incidencia 18), por sesión de
+    /// Claude Code. La CLI vuelve a preguntar por el mismo comando cuando la regla que sugiere no lo cubre
+    /// (p. ej. con redirecciones); Duovra no repite la pregunta. Solo en memoria: no sobrevive al cierre.
+    session_grants: Mutex<HashSet<String>>,
     /// Planes y preguntas cuya solicitud nativa sigue abierta (fase 4): interacción → canal de respuesta.
     pub(crate) live: Mutex<HashMap<String, interact::Live>>,
     installing_update: Mutex<bool>,
@@ -459,6 +467,11 @@ impl Drop for WorkspaceMutation<'_> {
     }
 }
 
+/// JSON conserva los límites de cada campo, incluso si un identificador contiene separadores.
+fn grant_key(scope: &Value, session: &str, tool: &str, input: &Value) -> String {
+    json!([scope, session, tool, input]).to_string()
+}
+
 impl Studio {
     pub fn new(app: AppHandle, db: Arc<Db>) -> Arc<Self> {
         Arc::new(Studio {
@@ -467,6 +480,7 @@ impl Studio {
             runs: Mutex::new(HashMap::new()),
             conv_runs: Mutex::new(HashMap::new()),
             approvals: Mutex::new(HashMap::new()),
+            session_grants: Mutex::new(HashSet::new()),
             live: Mutex::new(HashMap::new()),
             installing_update: Mutex::new(false),
             lifecycle: Mutex::new(()),
@@ -495,6 +509,12 @@ impl Studio {
         if let Some(analytics)=self.app.try_state::<crate::telemetry::Telemetry>() {
             analytics.register_agent(child);
         }
+    }
+
+    /// La ejecución espera al usuario: una autorización o una pregunta/plan nativo abiertos.
+    pub fn run_waiting_user(&self, run_id: &str) -> bool {
+        self.approvals.lock().values().any(|p| p.run_id() == run_id)
+            || self.live.lock().values().any(|l| l.run_id == run_id)
     }
 
     pub fn run(&self, run_id: &str) -> Option<Arc<Run>> {
@@ -661,10 +681,12 @@ impl Studio {
         }
         let (account_id, config_dir) = (target.account_id, target.config_dir);
         let stored = self.db.get_provider_session(&conv.id, &req.agent)?;
-        let session = stored.clone().filter(|s| s.account_id == account_id);
+        // Revisión Duo (1.0.14): sesión nueva, sin el contexto acumulado de la planificación.
+        let fresh = req.duo.as_ref().is_some_and(|d| d.fresh_session);
+        let session = stored.clone().filter(|s| s.account_id == account_id && !fresh);
         // Bifurcación o importación pendiente (fase 3): la conversación aún no tiene sesión propia de este
         // agente y su origen permite bifurcar la sesión nativa de la que procede, con la misma cuenta.
-        let fork = if stored.is_none() { pending_fork(&conv.origin["native"][&req.agent], account_id.as_deref()) } else { None };
+        let fork = if stored.is_none() && !fresh { pending_fork(&conv.origin["native"][&req.agent], account_id.as_deref()) } else { None };
         if stored.is_none() && fork.is_none() && conv.origin["native"][&req.agent]["state"] == "pending" {
             // Otra cuenta: nunca se cambia de cuenta para bifurcar; se reconstruye el contexto.
             let _ = self.db.resolve_native_origin(&conv.id, &req.agent, "rebuilt", None, Some("otherAccount"));
@@ -691,7 +713,13 @@ impl Studio {
         let fresh_text;
         (user_text, fresh_text) = interact::plan_texts(user_text, approved.as_ref(), &req.agent, session.as_ref().map(|s| s.session_id.as_str()));
 
-        let (resume_plan, fresh_plan) = self.context_plans(&conv, &req.agent, &history, plan_session.as_ref(), &user_text, &fresh_text, &root)?;
+        // Fases Duo (1.0.14): la transferencia ya contiene la solicitud, el plan, el informe y las
+        // evidencias. Los mensajes de la propia ejecución no se reenvían como historial compartido.
+        let shared_history = match &req.duo {
+            Some(duo) => crate::duo::without_run(&history, &duo.duo_id),
+            None => history.clone(),
+        };
+        let (resume_plan, fresh_plan) = self.context_plans(&conv, &req.agent, &shared_history, plan_session.as_ref(), &user_text, &fresh_text, &root)?;
         let mut provisional_note = resume_plan.as_ref().map(|p| p.note.clone()).unwrap_or(fresh_plan.note.clone());
         if let Some(purpose) = &req.purpose {
             provisional_note["purpose"] = json!(purpose);
@@ -840,6 +868,7 @@ impl Studio {
         let merged = {
             let mut state = run.state.lock();
             if run.is_finished() { return; }
+            state.last_activity_ms = crate::util::now_ms();
             state.upsert(item)
         };
         self.emit(json!({ "type": "item", "runId": run.id, "conversationId": run.conversation_id, "item": merged }));
@@ -850,6 +879,7 @@ impl Studio {
         {
             let mut state = run.state.lock();
             if run.is_finished() { return; }
+            state.last_activity_ms = crate::util::now_ms();
             state.append_text(item_id, kind, delta);
         }
         self.emit(json!({
@@ -863,6 +893,7 @@ impl Studio {
         {
             let mut state = run.state.lock();
             if run.is_finished() { return; }
+            state.last_activity_ms = crate::util::now_ms();
             state.append_output(item_id, delta);
         }
         self.emit(json!({
@@ -972,6 +1003,16 @@ impl Studio {
         true
     }
 
+    /// La aprobación exacta nunca cruza conversación/proyecto, cuenta, perfil ni permisos.
+    pub fn session_grant_key(run: &Run, session: &str, tool: &str, input: &Value, mode: &str, restrictions: &Value) -> String {
+        grant_key(&json!([run.conversation_id, run.account_id, run.config_dir, run.permissions, run.plan_mode, mode, restrictions]), session, tool, input)
+    }
+
+    /// ¿El usuario ya aprobó esta solicitud exacta «en esta sesión»?
+    pub fn session_granted(&self, key: &str) -> bool {
+        self.session_grants.lock().contains(key)
+    }
+
     pub async fn respond_approval(&self, approval_id: &str, decision: &str) -> Result<()> {
         let run_id = self.approvals.lock().get(approval_id).map(|pending| pending.run_id().to_owned())
             .ok_or_else(|| anyhow!("La solicitud de permiso ya no está activa"))?;
@@ -995,16 +1036,12 @@ impl Studio {
                 let result = codex::approval_response(&method, &params, decision);
                 server.respond(rpc_id, result).await
             }
-            PendingApproval::Claude { stdin, request_id, tool_use_id, input, suggestions, .. } => {
+            PendingApproval::Claude { stdin, request_id, tool_use_id, input, grant, .. } => {
                 let response = match decision {
                     "accept" => json!({ "behavior": "allow", "updatedInput": input }),
-                    "acceptForSession" => {
-                        let mut r = json!({ "behavior": "allow", "updatedInput": input });
-                        if suggestions.as_array().is_some_and(|a| !a.is_empty()) {
-                            r["updatedPermissions"] = suggestions;
-                        }
-                        r
-                    }
+                    // La memoria de Duovra autoriza esta entrada exacta. Las sugerencias de la CLI
+                    // pueden ser comodines o directorios enteros: no se instalan, ni siquiera en sesión.
+                    "acceptForSession" => json!({ "behavior": "allow", "updatedInput": input }),
                     _ => {
                         if let Some(id) = tool_use_id {
                             run.state.lock().declined_claude_tools.insert(id);
@@ -1016,7 +1053,14 @@ impl Studio {
                     "type": "control_response",
                     "response": { "subtype": "success", "request_id": request_id, "response": response }
                 });
-                stdin.send(line.to_string()).map_err(|_| anyhow!("El proceso de Claude Code ya terminó"))
+                // El lector no puede recibir la repetición antes de registrar la autorización, y un
+                // canal cerrado nunca deja una autorización que no llegó a entregarse.
+                let mut grants = self.session_grants.lock();
+                let sent = stdin.send(line.to_string()).map_err(|_| anyhow!("El proceso de Claude Code ya terminó"));
+                if sent.is_ok() && decision == "acceptForSession" {
+                    if let Some(key) = grant { grants.insert(key); }
+                }
+                sent
             }
         };
         if let Err(err) = response {
@@ -1504,6 +1548,23 @@ fn auto_title(text: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn aprobacion_exacta_no_comparte_alcances_ni_comandos() {
+        let scope = json!(["conversation-a", "account-a", "profile-a", {"mode":"manual"}, false, "manual", null]);
+        let input = json!({"command":"echo a > a.txt"});
+        let key = grant_key(&scope, "session-a", "Bash", &input);
+        assert_eq!(key, grant_key(&scope, "session-a", "Bash", &input));
+        for i in 0..scope.as_array().unwrap().len() {
+            let mut other = scope.clone();
+            other[i] = json!("different");
+            assert_ne!(key, grant_key(&other, "session-a", "Bash", &input), "campo {i}");
+        }
+        assert_ne!(key, grant_key(&scope, "session-b", "Bash", &input));
+        assert_ne!(key, grant_key(&scope, "session-a", "PowerShell", &input));
+        assert_ne!(key, grant_key(&scope, "session-a", "Bash", &json!({"command":"echo a > b.txt"})));
+        assert_ne!(grant_key(&scope, "a|b", "c", &input), grant_key(&scope, "a", "b|c", &input));
+    }
 
     fn request(agent: &str) -> SendRequest {
         SendRequest {
