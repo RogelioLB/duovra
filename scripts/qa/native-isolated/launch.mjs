@@ -689,6 +689,8 @@ try {
         window.__qaDuoSend=[];
         const trace=window.__qaDuoSend;
         const ipc=window.__TAURI_INTERNALS__;
+        const descriptor=Object.getOwnPropertyDescriptor(ipc,'invoke');
+        trace.push({invokeWritable:descriptor?.writable,invokeSetter:!!descriptor?.set});
         const invoke=ipc.invoke.bind(ipc);
         ipc.invoke=async(command,args,...rest)=>{
           const watched=['duo_start','set_draft','set_conversation_duo'].includes(command);
@@ -767,10 +769,26 @@ try {
   if(failPage&&trustedBrowser&&!pressure){
     try{
       await failPage.screenshot({path:join(out,basename(evidence,'.json')+'-fallo.png')});
-      result.failureDom=await failPage.evaluate(()=>({duoBtn:document.querySelector('.duo-btn')?.outerHTML?.slice(0,1500)??null,
+      result.failureDom=await failPage.evaluate(()=>{const b=document.querySelector('.send-btn');const ta=document.querySelector('.composer-input');
+        const props=e=>e?.[Object.keys(e).find(k=>k.startsWith('__reactProps$'))];
+        let fiber=b?.[Object.keys(b).find(k=>k.startsWith('__reactFiber$'))];
+        while(fiber&&!fiber.memoizedProps?.conv)fiber=fiber.return;
+        const hooks=[];let h=fiber?.memoizedState;
+        while(h&&hooks.length<200){const s=h.memoizedState;hooks.push(s==null||['boolean','string','number'].includes(typeof s)?s:
+          s&&'current' in s?{ref:s.current==null||['boolean','string','number'].includes(typeof s.current)?s.current:'element-or-object'}:'other');h=h.next;}
+        return {duoBtn:document.querySelector('.duo-btn')?.outerHTML?.slice(0,1500)??null,
         composer:document.querySelector('.composer')?.innerText?.slice(0,800)??null,cards:document.querySelectorAll('.duo-card').length,
         dialog:!!document.querySelector('dialog[open]'),send:document.querySelector('.send-btn')?.outerHTML,
-        sendTrace:window.__qaDuoSend??null,toasts:[...document.querySelectorAll('[role="status"],[role="alert"]')].map(e=>e.textContent.trim()).filter(Boolean).slice(0,6)}));
+        react:{inputValue:props(ta)?.value,buttonDisabled:props(b)?.disabled,clickHandler:String(props(b)?.onClick),conv:fiber?.memoizedProps?.conv,hooks},
+        sendTrace:window.__qaDuoSend??null,toasts:[...document.querySelectorAll('[role="status"],[role="alert"]')].map(e=>e.textContent.trim()).filter(Boolean).slice(0,6)};});
+      if(/conversación Duo parcial/.test(result.error)){
+        // Sonda adicional, sin convertir el fallo original en éxito: un Enter nativo activa el mismo botón.
+        await failPage.evaluate(()=>document.querySelector('.send-btn')?.focus());
+        await failPage.keyboard.press('Enter');
+        await delay(1500);
+        result.failureDom.keyboardProbe=await failPage.evaluate(()=>({value:document.querySelector('.composer-input')?.value,
+          cards:document.querySelectorAll('.duo-card').length,trace:window.__qaDuoSend}));
+      }
     }catch(e){result.failureDom={error:String(e)};}
   }
   // Diagnóstico: si un fixture de proveedor no arranca, se reproduce con el mismo Node y el mismo entorno
