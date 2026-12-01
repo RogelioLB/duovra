@@ -1036,7 +1036,7 @@ impl Studio {
                 let result = codex::approval_response(&method, &params, decision);
                 server.respond(rpc_id, result).await
             }
-            PendingApproval::Claude { stdin, request_id, tool_use_id, input, .. } => {
+            PendingApproval::Claude { stdin, request_id, tool_use_id, input, grant, .. } => {
                 let response = match decision {
                     "accept" => json!({ "behavior": "allow", "updatedInput": input }),
                     // La memoria de Duovra autoriza esta entrada exacta. Las sugerencias de la CLI
@@ -1053,7 +1053,14 @@ impl Studio {
                     "type": "control_response",
                     "response": { "subtype": "success", "request_id": request_id, "response": response }
                 });
-                stdin.send(line.to_string()).map_err(|_| anyhow!("El proceso de Claude Code ya terminó"))
+                // El lector no puede recibir la repetición antes de registrar la autorización, y un
+                // canal cerrado nunca deja una autorización que no llegó a entregarse.
+                let mut grants = self.session_grants.lock();
+                let sent = stdin.send(line.to_string()).map_err(|_| anyhow!("El proceso de Claude Code ya terminó"));
+                if sent.is_ok() && decision == "acceptForSession" {
+                    if let Some(key) = grant { grants.insert(key); }
+                }
+                sent
             }
         };
         if let Err(err) = response {
@@ -1062,11 +1069,6 @@ impl Studio {
                 approvals.insert(approval_id.to_owned(), pending);
             }
             return Err(err);
-        }
-        if decision == "acceptForSession" {
-            if let PendingApproval::Claude { grant: Some(key), .. } = pending {
-                self.session_grants.lock().insert(key);
-            }
         }
         self.emit(json!({ "type": "approvalResolved", "runId": run_id, "approvalId": approval_id, "decision": decision }));
         Ok(())
