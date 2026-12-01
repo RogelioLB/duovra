@@ -659,7 +659,11 @@ try {
       await finished(cid);
       const all=rows14().filter(r=>r.type==='grant');
       assert.deepEqual(all.map(g=>g.request),['g1','g2','g3']);
-      assert(await page.evaluate(()=>document.body.innerText.includes('sin volver a preguntar')),'nota visible de la aprobación automática');
+      // La nota queda en la actividad del turno, contraída por defecto (incidencia 1): se comprueba guardada y al desplegarla.
+      const saved=(await invoke('list_messages',{conversationId:cid,includeSessions:false})).messages.filter(m=>m.role==='assistant').at(-1);
+      assert((saved.items??[]).some(i=>i.kind==='notice'&&/sin volver a preguntar/.test(i.text??'')),'nota guardada de la aprobación automática');
+      await page.evaluate(()=>[...document.querySelectorAll('.activity-head')].at(-1)?.click());
+      await until(()=>page.evaluate(()=>document.body.innerText.includes('sin volver a preguntar')),'nota visible al desplegar la actividad',5000);
       await shot14('permiso-sesion-resuelto');
       result.v1014.grants=all.map(g=>g.request+':'+g.behavior+':'+g.destinations.join('|'));
     });
