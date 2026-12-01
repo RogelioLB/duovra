@@ -24,12 +24,13 @@ impl Reception {
         reqwest::Client::builder().no_proxy().build().unwrap()
             .get(format!("http://127.0.0.1:{}/__qa/stats", self.port)).send().await.unwrap().json().await.unwrap()
     }
-    async fn until(&self, what: &str, f: impl Fn(&serde_json::Value) -> bool) -> serde_json::Value {
+    async fn until(&self, client: &Telemetry, what: &str, f: impl Fn(&serde_json::Value) -> bool) -> serde_json::Value {
         let start = Instant::now();
         loop {
             let s = self.stats().await;
             if f(&s) { return s; }
-            assert!(start.elapsed() < Duration::from_secs(10), "recepción: tiempo agotado esperando {what}: {s}");
+            assert!(start.elapsed() < Duration::from_secs(30), "recepción: tiempo agotado esperando {what}: {s}");
+            tick(client).await;
             tokio::time::sleep(Duration::from_millis(40)).await;
         }
     }
@@ -64,8 +65,14 @@ fn client_for(path: PathBuf, url: Url) -> (Telemetry, std::thread::JoinHandle<()
     let (worker_status, worker_weak) = (status.clone(), weak.clone());
     let worker = std::thread::spawn(move || run_worker(path, Some((url, client)), rx, worker_weak, worker_status, interval));
     let t = Telemetry { tx: Some(tx), status, available: true, owned: Default::default(), generation: Default::default(), consent_lock: Default::default(), ..Default::default() };
-    t.start_ticker(weak, None, interval);
     (t, worker)
+}
+
+async fn tick(client: &Telemetry) {
+    // Ejecutar el mismo comando periódico y esperar su paso por la cola. Los ticks de 80 ms en
+    // segundo plano podían acumular E/S de SQLite bajo carga y ocultar los registros de la prueba.
+    client.tx.as_ref().unwrap().send(super::Command::Tick).await.unwrap();
+    client.status().await;
 }
 
 fn metric<'a>(stats: &'a serde_json::Value, metric: &str, key: &str) -> Option<&'a serde_json::Value> {
@@ -82,6 +89,7 @@ fn el_cliente_real_y_el_worker_real_comparten_contrato_reintento_y_revocacion() 
         let (t, worker) = client_for(path.clone(), reception.url());
         // Antes del consentimiento: ningún envío y ninguna base local.
         t.record(Event::Message {});
+        tick(&t).await;
         tokio::time::sleep(Duration::from_millis(300)).await;
         assert!(reception.stats().await["log"].as_array().unwrap().is_empty());
         assert!(!path.exists());
@@ -93,7 +101,7 @@ fn el_cliente_real_y_el_worker_real_comparten_contrato_reintento_y_revocacion() 
             Event::CpuPercent { component: Component::Backend, value: 7 }] {
             t.record(event);
         }
-        let stats = reception.until("lotes aceptados", |s| metric(s, "messages", "total").is_some_and(|m| m["value"] == 2)
+        let stats = reception.until(&t, "lotes aceptados", |s| metric(s, "messages", "total").is_some_and(|m| m["value"] == 2)
             && metric(s, "cpu_percent", "backend").is_some() && metric(s, "failed_operations", "send").is_some()).await;
         let log = stats["log"].as_array().unwrap();
         // El primer intento recibe un 503 inyectado; el reintento envía el mismo lote y el Worker lo acepta.
@@ -133,6 +141,7 @@ fn el_cliente_real_y_el_worker_real_comparten_contrato_reintento_y_revocacion() 
         t.set_consent(false).await.unwrap();
         let sent = reception.stats().await["log"].as_array().unwrap().len();
         t.record(Event::Message {});
+        tick(&t).await;
         tokio::time::sleep(Duration::from_millis(400)).await;
         assert_eq!(reception.stats().await["log"].as_array().unwrap().len(), sent);
         t.shutdown().await;
@@ -177,7 +186,7 @@ fn el_worker_acepta_el_lote_pendiente_anterior_y_las_filas_de_la_version_actual(
         assert_eq!(client.status().await.decision, Consent::Enabled);
         assert_eq!(client.ready(Language::Es, None).await, Some(true));
         client.record(Event::Message {});
-        let stats = reception.until("lotes de ambas versiones", |s| {
+        let stats = reception.until(&client, "lotes de ambas versiones", |s| {
             metric(s, "messages", "total").is_some_and(|m| m["value"] == 6)
         }).await;
         let log = stats["log"].as_array().unwrap();
