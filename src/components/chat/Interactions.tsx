@@ -4,6 +4,7 @@ import { useId, useRef, useState } from 'react';
 import type { AgentId, Message, TimelineItem } from '../../lib/types';
 import {
   answerComplete, answerText, planActionable, planBody, questionAnswerable,
+  asyncAnswerText, asyncQuestions,
   type Answer, type Interaction, type PlanInteraction, type Question, type QuestionInteraction,
 } from '../../lib/interactions';
 import { AGENT_NAME } from '../../lib/format';
@@ -296,6 +297,96 @@ function QuestionCard({ question }: { question: QuestionInteraction }) {
         <button type="button" className="ia-link" disabled={busy} onClick={() => { setBusy(true); void dismiss(question).finally(() => setBusy(false)); }}>
           {tr('No responder')}
         </button>
+      </div>
+    </motion.section>
+  );
+}
+
+/**
+ * Preguntas asíncronas de Codex en el modo normal (1.0.14): el agente pregunta con opciones y sigue o
+ * termina su turno; la respuesta viaja como un mensaje nuevo, igual que si el usuario la escribiera. Una
+ * vez que hay un mensaje posterior del usuario la tarjeta queda como respondida.
+ */
+export function AsyncQuestionCard({ item, message }: { item: TimelineItem; message: Message }) {
+  useTr();
+  const questions = asyncQuestions(item.questions);
+  const send = useStore((s) => s.send);
+  const agent = useStore((s) => s.prefs[message.conversationId]?.agent);
+  const later = useStore((s) => {
+    const list = s.messages[message.conversationId] ?? [];
+    const at = list.findIndex((m) => m.id === message.id);
+    return at >= 0 ? list.slice(at + 1).find((m) => m.role === 'user') ?? null : null;
+  });
+  const [index, setIndex] = useState(0);
+  const [answers, setAnswers] = useState<Answer[]>(() => questions.map(() => ({ selected: [], custom: '' })));
+  const [busy, setBusy] = useState(false);
+  const label = tr('{agent} pregunta', { agent: AGENT_NAME.codex });
+  if (!questions.length) return null;
+  if (later) {
+    return (
+      <section className="ia-card ia-summary" data-kind="question" data-status="answered" aria-label={label}>
+        <header className="ia-head">
+          <MessageCircleQuestion size={15} aria-hidden className="ia-icon" />
+          <span className="ia-title">{label}</span>
+          <span className="ia-status" data-status="answered">{tr('Respondida')}</span>
+        </header>
+        <dl className="ia-answers">
+          {questions.map((q) => (
+            <div key={q.id} className="ia-answer-row"><dt>{q.question}</dt></div>
+          ))}
+          <div className="ia-answer-row"><dd>{later.content.length > 240 ? later.content.slice(0, 240) + '…' : later.content}</dd></div>
+        </dl>
+      </section>
+    );
+  }
+  const q = questions[index];
+  const complete = questions.every((qq, i) => answerComplete(qq, answers[i]));
+  const wrongAgent = agent !== 'codex';
+  const update = (next: Answer) => setAnswers((list) => list.map((a, i) => (i === index ? next : a)));
+  const submit = async () => {
+    if (!complete || busy || wrongAgent) return;
+    setBusy(true);
+    try {
+      await send(message.conversationId, asyncAnswerText(questions, answers), []);
+    } finally {
+      setBusy(false);
+    }
+  };
+  const last = index === questions.length - 1;
+  return (
+    <motion.section className="ia-card" data-kind="question" data-status="pending" aria-label={label}
+      initial={{ opacity: 0, y: 6 }} animate={{ opacity: 1, y: 0 }} transition={SPRING.enter}
+      onKeyDown={(event) => {
+        if (event.key === 'Enter' && (event.ctrlKey || event.metaKey)) { event.preventDefault(); void submit(); }
+      }}>
+      <header className="ia-head">
+        <MessageCircleQuestion size={15} aria-hidden className="ia-icon" />
+        <span className="ia-title">{label}</span>
+        {questions.length > 1 && (
+          <nav className="ia-steps" aria-label={tr('Preguntas')}>
+            {questions.map((qq, i) => (
+              <button key={qq.id} type="button" className="ia-step" aria-current={i === index ? 'step' : undefined}
+                data-done={answerComplete(qq, answers[i]) || undefined} aria-label={tr('Pregunta {n} de {total}', { n: i + 1, total: questions.length })}
+                onClick={() => setIndex(i)} />
+            ))}
+          </nav>
+        )}
+      </header>
+      <QuestionBody q={q} value={answers[index]} onChange={update} />
+      <div className="ia-actions">
+        {questions.length > 1 && index > 0 && (
+          <button type="button" className="btn" onClick={() => setIndex(index - 1)}><ChevronLeft size={14} aria-hidden /> {tr('Anterior')}</button>
+        )}
+        {!last ? (
+          <button type="button" className="btn approval-primary" disabled={!answerComplete(q, answers[index])} onClick={() => setIndex(index + 1)}>
+            {tr('Siguiente')} <ChevronRight size={14} aria-hidden />
+          </button>
+        ) : (
+          <button type="button" className="btn approval-primary" disabled={!complete || busy || wrongAgent} onClick={() => void submit()} aria-keyshortcuts="Control+Enter">
+            <Check size={14} aria-hidden /> {tr('Responder')}
+          </button>
+        )}
+        {wrongAgent && <span className="ia-note">{tr('Elige Codex en el compositor para responder.')}</span>}
       </div>
     </motion.section>
   );

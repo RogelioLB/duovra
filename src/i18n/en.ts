@@ -4,6 +4,8 @@
  * Ordenado por área para facilitar la revisión.
  */
 export const EN: Record<string, string> = {
+  // 1.0.14 · Experience & Efficiency
+  'Elige Codex en el compositor para responder.': 'Choose Codex in the composer to reply.',
   // Duo Mode (1.0.13)
   'superada': 'passed',
   'fallida': 'failed',

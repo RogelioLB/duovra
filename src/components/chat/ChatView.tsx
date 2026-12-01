@@ -118,6 +118,19 @@ export const ChatView = memo(function ChatView({ intensity }: { intensity: Inten
     if (el && stick.current) el.scrollTop = el.scrollHeight;
   }, [messages, activity.activity]);
 
+  // El texto en streaming se revela poco a poco dentro de cada mensaje (1.0.14): sus cambios de altura no
+  // pasan por `messages`. Si el usuario está abajo, la vista lo acompaña; si subió, no se mueve nada.
+  useEffect(() => {
+    const el = scroller.current;
+    const column = el?.firstElementChild;
+    if (!el || !column || typeof ResizeObserver === 'undefined') return;
+    const observer = new ResizeObserver(() => {
+      if (stick.current) el.scrollTop = el.scrollHeight;
+    });
+    observer.observe(column);
+    return () => observer.disconnect();
+  }, [convId]);
+
   useLayoutEffect(() => {
     stick.current = !useStore.getState().chatFind;
     setShowJump(false);

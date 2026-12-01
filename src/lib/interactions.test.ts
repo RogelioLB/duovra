@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { answerComplete, answerText, planBody, type Question } from './interactions';
+import { answerComplete, answerText, asyncAnswerText, asyncQuestions, planBody, type Question } from './interactions';
 
 const q = (over: Partial<Question> = {}): Question => ({
   id: '0', question: '¿Qué base?', header: 'Base', multiSelect: false, custom: true, secret: false,
@@ -27,5 +27,24 @@ describe('planes', () => {
     expect(planBody('# Migrar\n\n1. Paso', 'Migrar')).toBe('1. Paso');
     expect(planBody('# Otro\n1. Paso', 'Migrar')).toBe('# Otro\n1. Paso');
     expect(planBody('1. Paso', null)).toBe('1. Paso');
+  });
+});
+
+describe('preguntas asíncronas de Codex (1.0.14)', () => {
+  const list = [{ title: '¿Qué base de datos uso?', options: ['SQLite (Recomendado)', 'PostgreSQL'] }];
+  it('se adaptan a la tarjeta común con texto libre', () => {
+    const qs = asyncQuestions(list);
+    expect(qs[0]).toMatchObject({ question: '¿Qué base de datos uso?', multiSelect: false, custom: true });
+    expect(qs[0].options.map((o) => o.label)).toEqual(['SQLite (Recomendado)', 'PostgreSQL']);
+    expect(answerComplete(qs[0], { selected: ['PostgreSQL'], custom: '' })).toBe(true);
+    expect(answerComplete(qs[0], { selected: [], custom: 'MySQL' })).toBe(true);
+    expect(answerComplete(qs[0], { selected: ['Otra'], custom: '' })).toBe(false);
+  });
+  it('responde con la opción elegida o asocia cada pregunta con su respuesta', () => {
+    const one = asyncQuestions(list);
+    expect(asyncAnswerText(one, [{ selected: ['PostgreSQL'], custom: '' }])).toBe('PostgreSQL');
+    const two = asyncQuestions([...list, { title: '¿Con pruebas?', options: ['Sí', 'No'] }]);
+    expect(asyncAnswerText(two, [{ selected: ['SQLite (Recomendado)'], custom: '' }, { selected: [], custom: 'Solo unitarias' }]))
+      .toBe('¿Qué base de datos uso?\n→ SQLite (Recomendado)\n\n¿Con pruebas?\n→ Solo unitarias');
   });
 });

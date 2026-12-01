@@ -1,5 +1,5 @@
 import { AnimatePresence, motion } from 'motion/react';
-import { ArrowUp, ChevronDown, ChevronUp, CircleSlash, ClipboardList, FileText, Folder, Gauge, Hammer, Image as ImageIcon, Info, ListPlus, Paperclip, Send, Square, StepForward, Terminal, TriangleAlert, X, Zap } from 'lucide-react';
+import { ArrowUp, ChevronDown, ChevronUp, CircleSlash, ClipboardList, FileText, Folder, Hammer, Image as ImageIcon, Info, ListPlus, Paperclip, Send, Square, StepForward, Terminal, TriangleAlert, X, Zap } from 'lucide-react';
 import { memo, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type RefObject } from 'react';
 import { open as openDialog } from '@tauri-apps/plugin-dialog';
 import { canDispatch, catalogModels, draftOf, draftStillIs, useStore, workModeFor } from '../../state/store';
@@ -577,8 +577,6 @@ export const Composer = memo(function Composer({ conv, attachments, setAttachmen
               aria-controls={picker === 'agent' ? agentMenuId : undefined}
             >
               <Mascot agent={agent} state="idle" size={22} animated={false} />
-              <span className="agent-label">{AGENT_NAME[agent]}</span>
-              <ChevronDown size={11} aria-hidden className="picker-chevron" />
             </button>
             <Popover composerMotion open={picker === 'agent'} onClose={() => setPicker(null)} anchor={agentBtn.current}
               placement="top-start" width={160} menuId={agentMenuId} ariaLabel={tr('Agente para el próximo mensaje')} className="composer-popup">
@@ -626,7 +624,6 @@ export const Composer = memo(function Composer({ conv, attachments, setAttachmen
                   aria-expanded={picker === 'effort'}
                   aria-controls={picker === 'effort' ? effortMenuId : undefined}
                 >
-                  <Gauge size={13} aria-hidden />
                   <span className="effort-label">{effort ? effortLabel(effort) : tr('Esfuerzo')}</span>
                   <ChevronDown size={11} aria-hidden className="picker-chevron" />
                 </button>
@@ -648,10 +645,16 @@ export const Composer = memo(function Composer({ conv, attachments, setAttachmen
                   )}
                 </Popover>
 
+            </>)}
+          </div>
+
+          <div className="composer-send-actions">
+            {/* 1.0.14: modo de trabajo y permisos, a la derecha y solo con icono (nombre en la ayuda). */}
+            {!duoOn && (<>
             <button
               ref={permBtn}
               type="button"
-              className="perm-btn composer-picker"
+              className="perm-btn composer-picker composer-icon-picker"
               data-risk={shield.risk}
               data-restricted={shield.restricted || undefined}
               onClick={() => setPicker(picker === 'perm' ? null : 'perm')}
@@ -662,10 +665,9 @@ export const Composer = memo(function Composer({ conv, attachments, setAttachmen
               aria-controls={picker === 'perm' ? permMenuId : undefined}
             >
               <shield.Icon size={15} strokeWidth={1.7} aria-hidden />
-              <ChevronDown size={11} aria-hidden className="picker-chevron" />
             </button>
             <Popover composerMotion open={picker === 'perm'} onClose={() => setPicker(null)} anchor={permBtn.current}
-              placement="top-start" width={318} menuId={permMenuId} role="menu" ariaLabel={tr('Permisos')} className="composer-popup">
+              placement="top-end" width={318} menuId={permMenuId} role="menu" ariaLabel={tr('Permisos')} className="composer-popup">
               <PermissionMenu key={agent} open={picker === 'perm'} agent={agent} value={permissions} busy={busy} onChange={(next) => {
                 if (!samePermissions(next, permissions)) setPermissions(conv.id, agent, next);
                 setPicker(null);
@@ -676,7 +678,7 @@ export const Composer = memo(function Composer({ conv, attachments, setAttachmen
             <button
               ref={modeBtn}
               type="button"
-              className="mode-btn composer-picker"
+              className="mode-btn composer-picker composer-icon-picker"
               data-mode={workMode}
               onClick={() => setPicker(picker === 'mode' ? null : 'mode')}
               aria-label={tr('Modo de trabajo: {mode}', { mode: workMode === 'plan' ? tr('Planificar') : tr('Construir') })}
@@ -685,12 +687,10 @@ export const Composer = memo(function Composer({ conv, attachments, setAttachmen
               aria-expanded={picker === 'mode'}
               aria-controls={picker === 'mode' ? modeMenuId : undefined}
             >
-              {workMode === 'plan' ? <ClipboardList size={14} strokeWidth={1.8} aria-hidden /> : <Hammer size={14} strokeWidth={1.8} aria-hidden />}
-              <span className="mode-label" aria-hidden="true"><span data-inactive={workMode !== 'build' || undefined}>{tr('Construir')}</span><span data-inactive={workMode !== 'plan' || undefined}>{tr('Planificar')}</span></span>
-              <ChevronDown size={11} aria-hidden className="picker-chevron" />
+              {workMode === 'plan' ? <ClipboardList size={15} strokeWidth={1.8} aria-hidden /> : <Hammer size={15} strokeWidth={1.8} aria-hidden />}
             </button>
             <Popover composerMotion open={picker === 'mode'} onClose={() => setPicker(null)} anchor={modeBtn.current}
-              placement="top-start" width={272} menuId={modeMenuId} ariaLabel={tr('Modo de trabajo')} className="composer-popup">
+              placement="top-end" width={272} menuId={modeMenuId} ariaLabel={tr('Modo de trabajo')} className="composer-popup">
               <MenuLabel>{tr('Modo de trabajo · {agent}', { agent: AGENT_NAME[agent] })}</MenuLabel>
               {(['build', 'plan'] as WorkMode[]).map((mode) => (
                 <MenuItem
@@ -714,9 +714,6 @@ export const Composer = memo(function Composer({ conv, attachments, setAttachmen
               </div>
             </Popover>
             </>)}
-          </div>
-
-          <div className="composer-send-actions">
             <ContextIndicator conv={conv} agent={agent} busy={busy} openSignal={ctxSignal} />
             {agentHasFast && (
               <>

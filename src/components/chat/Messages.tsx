@@ -16,7 +16,7 @@ import { SPRING } from '../../lib/motion';
 import { visualFile } from '../../lib/visual/types';
 import { tr, useTr } from '../../i18n';
 import { openMessageMenu } from '../context/MessageMenu';
-import { DecisionSegment, OrphanInteractions } from './Interactions';
+import { AsyncQuestionCard, DecisionSegment, OrphanInteractions } from './Interactions';
 import { normalizeError, type ErrorAction } from '../../lib/agentErrors';
 import { trBackend } from '../../i18n/backend';
 import { openSessionDialog } from '../sessions/SessionDialogHost';
@@ -478,6 +478,10 @@ export const AssistantMessage = memo(function AssistantMessage({ m, run }: { m: 
             run={live && index === turn.segments.length - 1 ? run : undefined} />
         ) : segment.kind === 'decision' ? (
           <DecisionSegment key={segment.key} item={segment.item} message={m} live={live} />
+        ) : segment.item.questions?.length ? (
+          <div key={segment.key} data-find-id={findId(m.id, segment.item.id)}>
+            <AsyncQuestionCard item={segment.item} message={m} />
+          </div>
         ) : (
           // Notas de progreso y respuesta comparten componente: si un texto que se estaba escribiendo
           // pasa a ser nota porque llega otra operación, conserva su nodo y no parpadea.

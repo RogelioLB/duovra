@@ -105,3 +105,32 @@ export function answerComplete(q: Question, a: Answer | undefined): boolean {
   if (custom && !q.custom) return false;
   return a.selected.every((s) => q.options.some((o) => o.label === s));
 }
+
+/** Pregunta asíncrona de Codex (`request_user_input_async`, 1.0.14): título y opciones de texto. */
+export interface AsyncQuestion {
+  title: string;
+  options: string[];
+}
+
+/** Adapta las preguntas asíncronas al formato común de la tarjeta (siempre admiten texto libre). */
+export function asyncQuestions(list: AsyncQuestion[] | null | undefined): Question[] {
+  return (list ?? []).map((q, i) => ({
+    id: `async-${i}`,
+    question: q.title,
+    header: null,
+    options: q.options.map((label) => ({ label, description: null })),
+    multiSelect: false,
+    custom: true,
+    secret: false,
+  }));
+}
+
+/**
+ * Mensaje con el que se responde a Codex. Con una pregunta, solo la respuesta; con varias, cada pregunta
+ * con su respuesta para que el modelo las asocie sin ambigüedad.
+ */
+export function asyncAnswerText(questions: Question[], answers: Answer[]): string {
+  const values = answers.map((a) => answerText({ selected: a.selected, custom: a.custom?.trim() || null }));
+  if (questions.length === 1) return values[0] ?? '';
+  return questions.map((q, i) => `${q.question}\n→ ${values[i] ?? ''}`).join('\n\n');
+}
