@@ -602,6 +602,12 @@ try {
     });
     await step('1.0.14 · streaming con revelado progresivo',async()=>{
       await newChat14('codex');
+      // Los runners de Windows Server desactivan las animaciones del sistema (WebView2: prefers-reduced-motion:
+      // reduce) y Duovra muestra entonces cada ráfaga tal cual, por diseño. Se emula la preferencia de un equipo
+      // con animaciones para medir el revelado y se restaura al terminar.
+      const systemReduced=await page.evaluate(()=>matchMedia('(prefers-reduced-motion: reduce)').matches);
+      await page.emulateReducedMotion('no-preference');
+      await until(()=>page.evaluate(()=>!matchMedia('(prefers-reduced-motion: reduce)').matches),'movimiento sin reducir',3000);
       await page.evaluate(()=>{
         window.__qaStream={samples:[],stop:false};
         const tick=()=>{const p=[...document.querySelectorAll('.turn-prose[data-role="answer"], .turn-prose')].at(-1);
@@ -620,7 +626,8 @@ try {
       assert(stats.increments>=10,'revelado progresivo: '+JSON.stringify(stats));
       assert(stats.max<80,'sin saltos del tamaño de una ráfaga: '+JSON.stringify(stats));
       await shot14('streaming');
-      result.v1014.streaming=stats;
+      await page.emulateReducedMotion('');
+      result.v1014.streaming={...stats,systemReduced,emulated:'no-preference'};
     });
     await step('1.0.14 · permisos: varias solicitudes de Codex a la vez',async()=>{
       await newChat14('codex');

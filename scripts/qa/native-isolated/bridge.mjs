@@ -61,6 +61,8 @@ export async function connectBridge(port, token, { timeout = 5000 } = {}) {
       return r.result?.value;
     },
     keyboard: { async press(combo) { for (const e of keyEvents(combo)) await call('Input.dispatchKeyEvent', e); } },
+    /** Emula `prefers-reduced-motion` ('' restaura la del sistema). Única emulación que admite el backend. */
+    async emulateReducedMotion(value) { await call('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-reduced-motion', value }] }); },
     async screenshot({ path }) { const r = await call('Page.captureScreenshot', { format: 'png' }); writeFileSync(path, Buffer.from(r.data, 'base64')); },
   };
   const browser = {

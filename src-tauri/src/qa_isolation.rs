@@ -373,9 +373,11 @@ pub fn qa_activate(token: String) -> Result<(), String> {
     current().ok_or("QA: instancia no aislada")?.activate(&token).map_err(|e| e.to_string())
 }
 
-/// Métodos CDP que admite el puente de QA: evaluar en la página, teclado y captura. Nada más.
+/// Métodos CDP que admite el puente de QA: evaluar en la página, teclado, captura y la emulación de
+/// `prefers-reduced-motion` (1.0.14: los runners de Windows Server desactivan las animaciones del sistema
+/// y el revelado progresivo del streaming solo se puede medir con la preferencia emulada). Nada más.
 #[cfg(feature = "qa-isolation")]
-const BRIDGE_METHODS: [&str; 4] = ["Runtime.evaluate", "Input.dispatchKeyEvent", "Page.captureScreenshot", "Page.getLayoutMetrics"];
+const BRIDGE_METHODS: [&str; 5] = ["Runtime.evaluate", "Input.dispatchKeyEvent", "Page.captureScreenshot", "Page.getLayoutMetrics", "Emulation.setEmulatedMedia"];
 
 /// Tamaño máximo de una línea del puente: la autenticación es mínima; una petición, el código de
 /// una función de prueba. Una línea mayor cierra la conexión sin acumular memoria.
@@ -397,6 +399,7 @@ fn bridge_params(method: &str, params: &serde_json::Map<String, Value>) -> Resul
         "Input.dispatchKeyEvent" => &["type", "modifiers", "key", "code", "windowsVirtualKeyCode", "nativeVirtualKeyCode", "text", "unmodifiedText", "autoRepeat", "isKeypad"],
         "Page.captureScreenshot" => &["format", "quality"],
         "Page.getLayoutMetrics" => &[],
+        "Emulation.setEmulatedMedia" => &["features"],
         _ => bail!("QA: método CDP no autorizado"),
     };
     ensure!(params.keys().all(|k| keys.contains(&k.as_str())), "QA: parámetros CDP no autorizados");
@@ -411,6 +414,11 @@ fn bridge_params(method: &str, params: &serde_json::Map<String, Value>) -> Resul
         "Input.dispatchKeyEvent" => ensure!(params.get("type").and_then(Value::as_str)
             .is_some_and(|t| matches!(t, "keyDown" | "keyUp" | "rawKeyDown" | "char")), "QA: evento de teclado inválido"),
         "Page.captureScreenshot" => ensure!(params.get("format").is_none_or(|f| matches!(f.as_str(), Some("png" | "jpeg"))), "QA: formato inválido"),
+        // Solo la preferencia de movimiento: ni tipo de medio, ni esquema de color, ni otras características.
+        "Emulation.setEmulatedMedia" => ensure!(params.get("features").and_then(Value::as_array).is_some_and(|f| f.iter().all(|x| {
+            x.as_object().is_some_and(|o| o.len() == 2 && o.get("name").and_then(Value::as_str) == Some("prefers-reduced-motion")
+                && matches!(o.get("value").and_then(Value::as_str), Some("" | "no-preference" | "reduce")))
+        })), "QA: emulación no autorizada"),
         _ => {}
     }
     Ok(())
@@ -527,6 +535,21 @@ mod tests {
             r#"{"id":1,"method":"Page.captureScreenshot","params":{"clip":{"x":0,"y":0,"width":100000,"height":100000,"scale":10}}}"#,
             r#"{"id":1,"method":"Page.captureScreenshot","params":{"format":"webp"}}"#,
             r#"{"id":1,"method":"Page.getLayoutMetrics","params":{"x":1}}"#] {
+            assert!(bridge_request(bad, &all).is_err(), "{bad}");
+        }
+    }
+    #[test]
+    fn el_puente_cdp_solo_emula_la_preferencia_de_movimiento() {
+        let all = ["Emulation.setEmulatedMedia"];
+        for good in [r#"{"id":1,"method":"Emulation.setEmulatedMedia","params":{"features":[{"name":"prefers-reduced-motion","value":"no-preference"}]}}"#,
+            r#"{"id":2,"method":"Emulation.setEmulatedMedia","params":{"features":[{"name":"prefers-reduced-motion","value":""}]}}"#] {
+            assert!(bridge_request(good, &all).is_ok(), "{good}");
+        }
+        for bad in [r#"{"id":1,"method":"Emulation.setEmulatedMedia","params":{"media":"print","features":[]}}"#,
+            r#"{"id":1,"method":"Emulation.setEmulatedMedia","params":{"features":[{"name":"prefers-color-scheme","value":"light"}]}}"#,
+            r#"{"id":1,"method":"Emulation.setEmulatedMedia","params":{"features":[{"name":"prefers-reduced-motion","value":"x"}]}}"#,
+            r#"{"id":1,"method":"Emulation.setEmulatedMedia","params":{}}"#,
+            r#"{"id":1,"method":"Emulation.setUserAgentOverride","params":{"userAgent":"x"}}"#] {
             assert!(bridge_request(bad, &all).is_err(), "{bad}");
         }
     }
