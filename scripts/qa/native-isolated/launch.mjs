@@ -741,7 +741,11 @@ try {
       await typeComposer('[QA:DUO-PARTIAL] Crea hola.txt con un saludo · '+marker);
       await sendComposer();
       const cid=await until(async()=>(await invoke('search_conversations',{query:marker})).find(r=>r.conversationId)?.conversationId,'conversación Duo parcial',15000);
-      const progress=await until(()=>page.evaluate(()=>{const n=document.querySelector('.duo-card .duo-now');if(!n)return null;const lh=parseFloat(getComputedStyle(n).lineHeight)||16;return {text:n.textContent.trim(),lines:Math.round(n.getBoundingClientRect().height/lh)};}),'progreso de Duo',10000).catch(()=>null);
+      await until(async()=>(await duoRun(cid))?.run.state==='building','inicio automático de la construcción sin aprobación manual',15000);
+      const progress=await until(()=>page.evaluate(()=>{const n=document.querySelector('.duo-card .duo-now');if(!n)return null;const lh=parseFloat(getComputedStyle(n).lineHeight)||16;return {text:n.textContent.trim(),lines:Math.round(n.getBoundingClientRect().height/lh)};}),'progreso de Duo',10000);
+      assert.equal(progress.lines,1,'progreso compacto: '+JSON.stringify(progress));
+      await shot14('duo-progreso-compacto');
+      writeFileSync(join(spec.root,'DUO-PARTIAL-BUILD.release'),'');
       const partial=await duoUntil(cid,['completed','completedWithNotes','incomplete','awaitingIntervention','failed'],'resultado parcial');
       assert.equal(partial.run.state,'incomplete','objetivo parcial: '+partial.run.state);
       assert.equal(partial.run.config?.maxMinutes??null,null,'sin límite de duración por defecto');
@@ -750,14 +754,20 @@ try {
       assert.equal(hidden,0,'transferencias internas ocultas por defecto');
       await page.evaluate(()=>document.querySelector('.duo-card .duo-expand')?.click());
       const order=await until(()=>page.evaluate(()=>{const d=document.querySelector('.duo-card .duo-details');return d?[...d.querySelectorAll('h4')].map(h=>h.textContent.trim()):null;}),'detalles',5000);
-      // 12: jerarquía Requisitos → Fases → Evidencias → Hallazgos.
+      // 12: jerarquía Requisitos → Fases → Evidencias → Hallazgos, solo si hay hallazgos.
       const from=order.findIndex(t=>t.startsWith('Requisitos'));
-      const idx=['Fases','Evidencias','Hallazgos'].map(h=>order.findIndex((t,i)=>i>from&&t.startsWith(h)));
+      const idx=['Fases','Evidencias'].map(h=>order.findIndex((t,i)=>i>from&&t.startsWith(h)));
       assert(from>=0&&idx.every(i=>i>from)&&idx.every((v,i,a)=>!i||v>a[i-1]),'orden de los detalles: '+JSON.stringify(order));
+      const lastReview=partial.phases.filter(p=>p.kind==='review'&&p.status==='done').at(-1);
+      const findings=lastReview?.contract?.findings??[];
+      const findingsIndex=order.findIndex(t=>t.startsWith('Hallazgos'));
+      assert.equal(findingsIndex>=0,findings.length>0,'la sección de hallazgos corresponde a la revisión');
+      if(findings.length)assert(findingsIndex>idx.at(-1),'hallazgos después de evidencias');
       await page.evaluate(()=>document.querySelector('.duo-card').scrollIntoView({block:'center'}));
       await shot14('duo-parcial-detalles');
       assert(await clickText('.duo-card button',/^Continuar y resolver lo pendiente$/),'Continuar');
       await until(()=>clickText('.duo-card button',/^Continuar ahora$/),'confirmar Continuar',5000);
+      await until(async()=>{const v=await duoRun(cid);return v?.run.revision>partial.run.revision&&v.phases.some(p=>p.kind==='fix');},'Continuar aceptado con nueva fase y revisión de estado',10000);
       const done=await duoUntil(cid,['completed','completedWithNotes','incomplete','awaitingIntervention','failed'],'tras Continuar',30000);
       assert.equal(done.run.state,'completed','tras continuar: '+done.run.state);
       assert.deepEqual(done.phases.map(p=>p.kind),['plan','build','review','fix','review']);

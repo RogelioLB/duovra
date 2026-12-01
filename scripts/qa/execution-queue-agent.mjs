@@ -406,7 +406,7 @@ if (mode === '--version') {
             testsRun: [{ command: 'npm test', result: 'passed' }], deviations: [], needsAuthorization: [] };
           finish(run, 'completed', 'Hecho.\n\n' + duoFence('duo-report', report));
         };
-        if (tag === 'DUO-HOLD' && phase === 'build') run.timer = setInterval(() => { if (released('DUO-HOLD-BUILD')) { clearInterval(run.timer); done(); } }, 40);
+        if (['DUO-HOLD', 'DUO-PARTIAL'].includes(tag) && phase === 'build') run.timer = setInterval(() => { if (released(tag + '-BUILD')) { clearInterval(run.timer); done(); } }, 40);
         else setTimeout(done, 400);
         continue;
       }
