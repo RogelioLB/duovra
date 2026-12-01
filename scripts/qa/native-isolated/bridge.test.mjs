@@ -46,3 +46,22 @@ test('handshake con token, errores de método y cierre', async (t) => {
   await assert.rejects(browser.page.evaluate(() => 1), /cerrado/);
   assert.deepEqual(seen.filter((m) => m.token).map((m) => m.token), ['otro', 'secreto'], 'el token erróneo no abre sesión');
 });
+
+test('un cierre abrupto (ECONNRESET) rechaza lo pendiente sin tumbar el proceso', async (t) => {
+  // 1.0.14: la supervisión de recursos detiene la aplicación y el socket llega como ECONNRESET.
+  const server = createServer((socket) => {
+    const lines = createInterface({ input: socket });
+    let authed = false;
+    lines.on('line', (line) => {
+      const m = JSON.parse(line);
+      if (!authed) { authed = true; socket.write('{"ready":true}\n'); return; }
+      if (m.params?.expression?.includes('location.href')) return socket.write(JSON.stringify({ id: m.id, result: { result: { value: 'http://tauri.localhost/' } } }) + '\n');
+      socket.resetAndDestroy();
+    });
+  });
+  await new Promise((r) => server.listen(0, '127.0.0.1', r));
+  t.after(() => server.close());
+  const browser = await connectBridge(server.address().port, 'secreto');
+  await assert.rejects(browser.page.evaluate(() => 1), /cerrado/);
+  await new Promise((r) => setTimeout(r, 50));
+});

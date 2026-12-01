@@ -44,6 +44,10 @@ export async function connectBridge(port, token, { timeout = 5000 } = {}) {
     waiting.delete(msg.id);
     msg.error ? w.reject(new Error(msg.error)) : w.resolve(msg.result);
   });
+  // Un cierre abrupto (la supervisión de recursos detiene la aplicación) llega como ECONNRESET: se trata como
+  // cierre y las peticiones pendientes fallan, en lugar de un 'error' sin manejar que tumbe al lanzador.
+  socket.on('error', () => socket.destroy());
+  lines.on('error', () => {});
   socket.on('close', () => { closed = true; ready.reject(new Error('QA: puente cerrado')); for (const w of waiting.values()) w.reject(new Error('QA: puente cerrado')); waiting.clear(); });
   socket.write(JSON.stringify({ token }) + '\n');
   await Promise.race([readyP, new Promise((_, r) => setTimeout(() => r(new Error('QA: puente sin autorización')), timeout).unref())]);
