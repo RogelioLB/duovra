@@ -684,6 +684,22 @@ try {
       result.v1014.claudeContext={before:known,live:[...seen]};
     });
     await step('1.0.14 · Duo: configuración, progreso compacto, objetivo parcial y Continuar',async()=>{
+      // Traza acotada al perfil sintético: distingue un clic perdido de un rechazo IPC o del coordinador.
+      await page.evaluate(()=>{
+        window.__qaDuoSend=[];
+        const trace=window.__qaDuoSend;
+        const ipc=window.__TAURI_INTERNALS__;
+        const invoke=ipc.invoke.bind(ipc);
+        ipc.invoke=async(command,args,...rest)=>{
+          const watched=['duo_start','set_draft','set_conversation_duo'].includes(command);
+          if(watched)trace.push({command,stage:'start',args});
+          try{const result=await invoke(command,args,...rest);if(watched)trace.push({command,stage:'done'});return result;}
+          catch(error){if(watched)trace.push({command,stage:'error',error:String(error)});throw error;}
+        };
+        document.addEventListener('click',event=>{if(event.target.closest?.('.send-btn'))trace.push({click:true,button:event.target.closest('.send-btn').outerHTML,text:document.querySelector('.composer-input')?.value});},true);
+        window.addEventListener('unhandledrejection',event=>trace.push({rejection:String(event.reason)}));
+        window.addEventListener('error',event=>trace.push({error:event.message}));
+      });
       await closeOverlays();
       await newDuoChat();
       await page.evaluate(()=>document.querySelector('.duo-btn').click());
@@ -753,7 +769,8 @@ try {
       await failPage.screenshot({path:join(out,basename(evidence,'.json')+'-fallo.png')});
       result.failureDom=await failPage.evaluate(()=>({duoBtn:document.querySelector('.duo-btn')?.outerHTML?.slice(0,1500)??null,
         composer:document.querySelector('.composer')?.innerText?.slice(0,800)??null,cards:document.querySelectorAll('.duo-card').length,
-        dialog:!!document.querySelector('dialog[open]'),toasts:[...document.querySelectorAll('[role="status"],[role="alert"]')].map(e=>e.textContent.trim()).filter(Boolean).slice(0,6)}));
+        dialog:!!document.querySelector('dialog[open]'),send:document.querySelector('.send-btn')?.outerHTML,
+        sendTrace:window.__qaDuoSend??null,toasts:[...document.querySelectorAll('[role="status"],[role="alert"]')].map(e=>e.textContent.trim()).filter(Boolean).slice(0,6)}));
     }catch(e){result.failureDom={error:String(e)};}
   }
   // Diagnóstico: si un fixture de proveedor no arranca, se reproduce con el mismo Node y el mismo entorno
