@@ -214,6 +214,12 @@ pub fn evidence_block(evidence: &Value) -> String {
     let changes = &evidence["changes"];
     if changes["git"] == true {
         s.push_str(&format!("Archivos cambiados según Git: {}\n", changes["changed"].as_array().map(|a| a.len()).unwrap_or(0)));
+        // 1.0.14: el revisor no puede ejecutar Git; Duovra sí compara el HEAD del inicio con el actual.
+        match (changes["base"].as_str(), changes["head"].as_str()) {
+            (Some(base), Some(head)) if base == head => s.push_str("HEAD igual que al empezar Duo: no hay commits nuevos.\n"),
+            (Some(base), Some(head)) => s.push_str(&format!("HEAD cambió desde el inicio de Duo: {} → {} (hay commits nuevos).\n", inert(base), inert(head))),
+            _ => {}
+        }
         if let Some(stat) = changes["stat"].as_str().filter(|t| !t.trim().is_empty()) {
             s.push_str(&format!("```\n{}\n```\n", inert(stat.trim_end())));
         }
@@ -445,6 +451,18 @@ mod tests {
         assert!(compact.len() < indented.len());
         let back: Plan = serde_json::from_str(&compact).unwrap();
         assert_eq!(back.objective, p.objective);
+    }
+
+
+    #[test]
+    fn el_revisor_sabe_si_hubo_commits_por_lo_que_observo_duovra() {
+        // Ejecución real de 1.0.14: el revisor dejó «sin commits» sin verificar porque no puede usar Git.
+        let same = json!({ "changes": { "git": true, "changed": [], "base": "abc", "head": "abc" } });
+        assert!(evidence_block(&same).contains("no hay commits nuevos"));
+        let moved = json!({ "changes": { "git": true, "changed": [], "base": "abc", "head": "def" } });
+        assert!(evidence_block(&moved).contains("abc → def"));
+        let none = json!({ "changes": { "git": true, "changed": [] } });
+        assert!(!evidence_block(&none).contains("HEAD"));
     }
 
 }

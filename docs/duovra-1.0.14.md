@@ -1,6 +1,6 @@
 # Duovra 1.0.14 · Experience & Efficiency
 
-Estado: **en desarrollo** en el worktree `Duovra-1.0.14`, rama `feat/duovra-1.0.14`. Sin publicar.
+Estado: **implementada y validada en local** en el worktree `Duovra-1.0.14`, rama `feat/duovra-1.0.14` (sin publicar ni subir). Pendiente: QA de la aplicación compilada en GitHub Actions y prueba del instalador en Sandbox, que requieren autorización.
 
 ## Procedencia
 
@@ -58,6 +58,77 @@ Duovra ya muestra `item/tool/requestUserInput`, pero Codex 0.172 solo ofrece esa
 7. **Notificaciones**: identidad registrada para el AUMID y limpieza segura del acceso directo heredado.
 8. **Analytics**: corrección de `maint/analytics-reliability-1.0.13` integrada; compatibilidad con 1.0.14.
 
-## Validación
+## Validación (01-12-2026, este equipo: Windows 11, 8 GB)
 
-Pendiente. Se completará con los resultados reales de cada comprobación.
+| Comprobación | Resultado |
+|---|---|
+| `cargo test --locked --lib` (paralelo, como CI; caché de Rust de 1.0.12) | **289 superadas, 0 fallos**, 4 ignoradas (las mismas de 1.0.13). Después se añadió una regresión más: `duo::` 58/58. |
+| `npx vitest run` | **65 archivos, 370 pruebas superadas** |
+| `npx tsc --noEmit` | sin errores |
+| Contratos Node de QA (`scripts/qa/*.test.mjs`, `native-isolated`) | 54/54 |
+| `services/analytics` (`node --test`, con `dashboard/dist` generado en local) | 32/32 |
+| QA visual de Duo (`scripts/qa/duo-visual.mjs`, arnés simulado) | 29/29: escenas, ventanas 920×640 y 720×560, escala 125 %, inglés, matiz alternativo y movimiento reducido |
+| Sondas con CLI reales y API simulada, sin modelos (`codex-questions-probe`, `codex-approvals-probe`, `claude-approvals-probe`) | ver incidencias 2, 17 y 18 |
+| Duo con proveedores reales, **una ejecución** «economy» (Claude Haiku 5.5 / Medio y Codex `gpt-6-luna` / Alto; IDs comprobados con `check-test-models.mjs`) | superada; ver abajo |
+
+### Ejecución real de Duo: 1.0.13 frente a 1.0.14
+
+Mismo arnés (`src-tauri/src/duo/real_tests.rs`), misma tarea (`clamp.mjs`), modalidad Verificado. Una ejecución por versión: es una muestra, no una medición estadística.
+
+| | 1.0.13 (30-11-2026) | 1.0.14 |
+|---|---|---|
+| Transferencia de construcción / revisión | 8 018 / 10 123 caracteres | 5 635 / 8 137 |
+| Respuesta del arquitecto (plan) | 5 598 caracteres | 3 538 |
+| Entrada procesada: plan / construcción / revisión | 25,0 k / 194,3 k / 40,8 k tokens | 16,9 k / 115,8 k / 20,2 k |
+| Contexto de la revisión | 21,2 k (sesión de la planificación) | 10,6 k (sesión nueva, comprobado por su `sessionId`) |
+| Total de entrada / salida | 260,0 k / 6,8 k | 152,9 k / 6,0 k |
+| Duración | 156 s | 101 s |
+| Resultado | completada con observaciones, 4/4 criterios cumplidos | completada con observaciones; objetivo **pendiente de verificar**: el revisor añadió `REQ1` desde la solicitud original y dejó 2 criterios sin verificar (no puede usar Git) |
+
+A raíz de esta ejecución, la transferencia de revisión indica ahora si el HEAD cambió desde el inicio (dato que Duovra ya observaba), con la regresión `el_revisor_sabe_si_hubo_commits_por_lo_que_observo_duovra`. No se repitió con proveedores reales para no consumir más.
+
+### Estimación sobre tus ejecuciones reales (copia de solo lectura)
+
+Un script local (fuera del repositorio) reconstruye con los tamaños de las dos ejecuciones con Opus/Sol: plan transferido un 13-14 % menor por ir en JSON compacto (en dos fases), 9,7-12 k caracteres de historial duplicado que ya no se envían por fase, y hasta 1,7-2,2 M tokens de contexto heredado que la revisión ya no reprocesa (114-198 k por turno × 11-15 turnos; cota superior, en su mayor parte en caché). No es una medición de 1.0.14 con esos modelos.
+
+### Streaming (incidencia 3)
+
+Arnés simulado, mismo guion (257 caracteres en 3 ráfagas), medido en el DOM por fotograma con Playwright: 1.0.13 pinta **3 saltos** (80, 144 y 33 caracteres); 1.0.14, **46 incrementos** (mediana 4, máximo 26) a lo largo de ~3,5 s.
+
+## Relación de incidencias
+
+| # | Incidencia | Estado | Validación | Limitaciones |
+|---|---|---|---|---|
+| 1 | Vista detallada desplegada sola | Corregida | `Step` sin apertura automática; arnés | — |
+| 2 | Preguntas de Codex con opciones | Corregida | Sonda con codex-cli 0.172 real (API simulada): en modo normal publica `agentMessage` con `delivery: async` y `questions`; regresiones Rust y vitest; tarjeta probada en el arnés | No acreditado con un modelo real que decida preguntar |
+| 3 | Respuestas bruscas | Corregida | A/B medido y pruebas de `smoothText` | Con movimiento reducido se muestra cada ráfaga tal cual |
+| 4 | Notas de Codex en gris | Corregida | `--text-primary` (sigue el tema); arnés | — |
+| 5 | Compositor recargado | Corregida | Arnés y QA visual (compositor estrecho) | — |
+| 6 | Errores de comandos desplegados | Corregida | Insignia «código N» visible; el turno fallido sigue a la vista | — |
+| 7 | Configuración de Duo | Corregida | Menú y Ajustes rehechos; QA visual ES/EN | Facilidad de uso: pendiente de tu prueba |
+| 8 | Barra de progreso de Duo | Corregida | Una línea, sin líneas sobre el texto; QA visual | — |
+| 9 | Límites de duración | Corregida | Sin límite por defecto; vigilancia de 20 min sin actividad; pruebas Rust | Vigilancia no provocada con un proveedor real |
+| 10 | Continuar tras terminar | Corregida | Simulación de extremo a extremo | Sin ejecución real de «Continuar» |
+| 11 | Transferencias internas | Corregida | Ocultas por defecto, interruptor en Detalles; fases resumidas | — |
+| 12 | Panel de detalles | Corregida | Requisitos → Fases → Evidencias → Hallazgos; filas de una línea | — |
+| 13 | Modalidad automática y permisos | Corregida | Interruptor visible y permisos de Codex en el menú, con las confirmaciones de siempre | — |
+| 14 | Consumo de Duo | Optimizada | Causas medidas en tus ejecuciones; A/B real (−41 % de entrada en esa muestra) | Una muestra por versión; sin reducción garantizada |
+| 15 | Contexto de Claude | Corregida | Ventana conservada del mismo modelo y sesión (Rust) y cálculo en vivo (vitest) | No reproduje un caso real sin porcentaje |
+| 16 | Contexto en vivo | Corregida | `message.usage` (Claude) y `thread/tokenUsage/updated` (Codex); arnés | Con Claude, solo si ya hubo una ventana del mismo modelo |
+| 17 | Muchas autorizaciones | Mejorada | Sondas reales: una solicitud por comando, también en paralelo; Codex en Windows pide incluso `echo`. Barra «Aprobar las N / Rechazar todas», probada en el arnés | Las CLI siguen pidiendo una por comando |
+| 18 | Solicitudes duplicadas | Corregida (causa) | Ningún `tool_use` se pide dos veces; «Aprobar en esta sesión» de 1.0.13 guardaba reglas en `.claude/settings.local.json`; ahora queda en la sesión (medido) | Con redirecciones, Claude Code puede volver a preguntar |
+| 19 | Tareas dadas por completadas | Corregida | Caso real reproducido en simulación; ejecución real con objetivo «pendiente de verificar» | — |
+| 20 | Workbench | Corregida | Errores contraídos, error acotado, datos a 340 px | — |
+| 21 | Datos y diagnóstico | Corregida | Controles primero, resumen y política enlazada | — |
+| 22 | Procedencia técnica en cuotas | Corregida | Retirada; se conservan fiabilidad, plan y fecha | — |
+| 23 | Estadísticas | Corregida | Tasa de éxito, tiempo legible, duración media; coste plegado | — |
+| 24 | Textos de cuentas | Corregida | Cabecera de una frase | — |
+| 25 | Notificaciones | Corregida en el instalador | Causa comprobada aquí; ganchos verificados contra la plantilla de la CLI | **Sin probar con un instalador real ni actualizando desde 1.0.13** |
+| — | Analytics (`4a00524`) | Integrada | 289 pruebas Rust (con regresión de conservación de 1.0.13); contrato 1.0.14: 32/32 | Ingestión **no desplegada** |
+
+## Qué no se ha hecho
+
+- QA de la aplicación compilada: en este equipo la compilación nativa se detuvo por memoria en 1.0.13; se hace con `.github/workflows/qa-native.yml`, que requiere subir la rama.
+- Instalador y actualización 1.0.13 → 1.0.14 en Sandbox (incidencia 25).
+- Despliegue del contrato de ingestión de Analytics en Cloudflare.
+- Publicación, etiqueta y web.

@@ -168,7 +168,7 @@ Esto es reiniciar una fase desde un punto seguro, no recuperar la ejecución del
 | Límite | Predeterminado | Efecto |
 |---|---|---|
 | Ciclos de corrección | 3 (0–10) | Al agotarse: «Incompleto» con los hallazgos pendientes. |
-| Duración máxima | 60 min (5–480) | Cuenta desde el inicio o desde la última aprobación o reanudación del usuario. Al vencer se detiene la fase activa y la ejecución queda «Incompleta». |
+| Duración máxima | 60 min (5–480). **1.0.14: opcional, sin límite por defecto**; la protección habitual es la detención tras 20 min sin actividad del proveedor (ver `docs/duovra-1.0.14.md`) | Cuenta desde el inicio o desde la última aprobación o reanudación del usuario. Al vencer se detiene la fase activa y la ejecución queda «Incompleta». |
 | Reintentos de formato | 1 (0–3) | Por fase de plan o revisión. |
 | Presupuesto de tokens | sin límite | Solo cuando los proveedores informan tokens. |
 
