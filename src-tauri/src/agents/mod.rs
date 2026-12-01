@@ -1541,7 +1541,7 @@ mod tests {
         // Sugerencias reales de Claude Code 2.1.325 (API simulada, sin modelos).
         let suggestions = json!([
             { "type": "addRules", "rules": [{ "toolName": "Bash", "ruleContent": "echo a *" }], "behavior": "allow", "destination": "localSettings" },
-            { "type": "addDirectories", "directories": ["C:\p"], "destination": "session" }
+            { "type": "addDirectories", "directories": ["C:/p"], "destination": "session" }
         ]);
         let scoped = session_scoped(&suggestions);
         assert!(scoped.as_array().unwrap().iter().all(|s| s["destination"] == "session"));

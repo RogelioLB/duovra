@@ -170,3 +170,19 @@
   :is(.telemetry-notice, .telemetry-notice::backdrop) { animation-duration: 1ms; }
   .telemetry-notice-actions .btn:active:not(:disabled) { transform: none; }
 }
+
+/* Ajustes → Datos y diagnóstico (1.0.14): controles primero, resumen breve y detalle plegado. */
+.telemetry-controls { display: grid; gap: 10px; }
+.telemetry-control { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 14px; padding: 10px 12px; border: 1px solid var(--hairline); border-radius: 10px; background: var(--surface-sunken); }
+.telemetry-control > div { flex: 1 1 260px; }
+.telemetry-control-title { margin: 0; color: var(--text-strong); font-size: var(--fs-sm); font-weight: 600; }
+.telemetry-control-state { margin: 2px 0 0; color: var(--text-secondary); font-size: 12.5px; }
+.telemetry-control-list { margin: 4px 0 0; color: var(--text-tertiary); font-size: 12px; line-height: 1.45; }
+.telemetry-service { margin: 0; color: var(--text-tertiary); font-size: 12px; }
+.telemetry-essentials { display: grid; gap: 6px; margin: 14px 0 0; padding: 0; list-style: none; color: var(--text-secondary); font-size: 12.5px; line-height: 1.45; }
+.telemetry-essentials li { display: flex; gap: 8px; }
+.telemetry-essentials svg { flex: none; margin-top: 2px; color: var(--accent); }
+.telemetry-essentials strong { color: var(--text-primary); font-weight: 600; }
+.telemetry-links { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 12px; }
+.telemetry-links .btn { display: inline-flex; align-items: center; gap: 6px; }
+.telemetry-more { margin-top: 10px; }

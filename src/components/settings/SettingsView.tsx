@@ -620,7 +620,7 @@ function AgentModels({ agent }: { agent: AgentId }) {
 function Accounts() {
   return (
     <>
-      <Header title={tr('Cuentas')} text={tr('Cada cuenta es un directorio de configuración de la CLI (CODEX_HOME para Codex, CLAUDE_CONFIG_DIR para Claude Code). El inicio de sesión lo hace siempre la CLI oficial; la aplicación no ve ni almacena tokens.')} />
+      <Header title={tr('Cuentas')} text={tr('El inicio de sesión lo hace siempre la CLI oficial; Duovra no ve ni guarda tus credenciales.')} />
       <AccountCard agent="claude" />
       <AccountCard agent="codex" />
     </>
@@ -862,9 +862,11 @@ function Usage() {
               {snap.primary && <QuotaBar w={snap.primary} />}
               {snap.secondary && <QuotaBar w={snap.secondary} />}
               {!snap.primary && !snap.secondary && <p className="text-[13px] muted">{tr('Codex no informa ventanas de uso para esta cuenta.')}</p>}
-              <p className="mb-1 mt-1 text-[12px] faint">
-                {tr('Fuente:')} account/rateLimits/read{snap.planType ? ', ' + tr('plan {plan}', { plan: snap.planType }) : ''}{snap.credits ? ', ' + tr('créditos {value}', { value: snap.credits.hasCredits ? (snap.credits.balance ?? tr('sí')) : tr('no') }) : ''}
-              </p>
+              {/* 1.0.14: sin la procedencia técnica (método del protocolo); el plan y los créditos sí ayudan. */}
+              {(snap.planType || snap.credits) && <p className="mb-1 mt-1 text-[12px] faint">
+                {[snap.planType ? tr('plan {plan}', { plan: snap.planType }) : null,
+                  snap.credits ? tr('créditos {value}', { value: snap.credits.hasCredits ? (snap.credits.balance ?? tr('sí')) : tr('no') }) : null].filter(Boolean).join(' · ')}
+              </p>}
             </>
           )}
         </div>
@@ -910,10 +912,8 @@ function ClaudeQuota() {
             {snapshot.accountLabel ?? tr('Configuración predeterminada de Claude Code')} · {tr('recibido {date}', { date: fmt.dateTime(snapshot.receivedAt, { dateStyle: 'short', timeStyle: 'short' }) })}
             {stale && ' · ' + tr('la ventana se renovó desde entonces; se actualizará con el próximo turno')}
           </p>
-          <p className="mb-1 text-[12px] faint">{tr('Fuente:')} rate_limit_event (Claude Code, stream-json).</p>
         </>}
         {others.length > 0 && <p className="mb-1 text-[12px] faint">{others.length === 1 ? tr('También hay datos de otra cuenta; se muestran al activarla.') : tr('También hay datos de {n} otras cuentas; se muestran al activarlas.', { n: others.length })}</p>}
-        <p className="mb-1 mt-2 text-[12px] leading-relaxed faint">{tr('El coste por mensaje del historial es la estimación que calcula la CLI a precios de API: con suscripción no corresponde a un cargo real.')}</p>
       </div>
     </Card>
   );

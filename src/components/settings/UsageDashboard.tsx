@@ -86,21 +86,24 @@ function StatsBody({ period, buckets, grain, sums, models }: {
 }) {
   const all = sums.all;
   const tokens = usedTokens(all);
-  const cost = all.reported.count ? { value: insightCost(all.reported.value), note: tr('comunicado por el proveedor') }
-    : all.estimated.count ? { value: '≈ ' + insightCost(all.estimated.value), note: tr('estimado por la CLI') } : null;
   if (!all.runs) {
     return <div className="stats-empty" role="status">
       <strong>{periodEmpty(period)}</strong>
       <p>{tr('Las ejecuciones de Claude Code y Codex aparecerán aquí en cuanto terminen.')}</p>
     </div>;
   }
+  // 1.0.14: cuatro cifras que responden a «¿cuánto y qué tal?»: turnos con su tasa de éxito, tiempo
+  // de trabajo, duración media de un turno y tokens. El coste (una estimación a precio de API que con
+  // suscripción no se factura) y el desglose técnico de tokens pasan a «Detalles de consumo».
+  const success = all.runs ? Math.round((all.completed / all.runs) * 100) : null;
+  const average = all.duration.count ? all.duration.value / all.duration.count : null;
   return <>
     <section className="stats-tiles" aria-label={tr('Resumen del periodo')}>
       <Tile label={tr('Turnos realizados')} value={insightNumber(all.runs)}
-        note={tr('{n} completados', { n: all.completed }) + (all.failed ? ' · ' + tr('{n} fallidos', { n: all.failed }) : '')} />
-      <Tile label={tr('Tiempo de ejecución')} value={all.duration.count ? fmtDuration(all.duration.value) : '—'} note={coverage(all.duration, all.runs)} />
+        note={success != null ? tr('{p} % completados', { p: success }) + (all.failed ? ' · ' + tr('{n} fallidos', { n: all.failed }) : '') : ''} />
+      <Tile label={tr('Tiempo de trabajo')} value={all.duration.count ? fmtWorkTime(all.duration.value) : '—'} note={coverage(all.duration, all.runs)} />
+      <Tile label={tr('Duración media')} value={average != null ? fmtWorkTime(average) : '—'} note={tr('por turno')} />
       <Tile label={tr('Tokens utilizados')} value={tokens.count ? fmtTokens(tokens.value) : '—'} note={coverage(tokens, all.runs)} />
-      <Tile label={tr('Coste')} value={cost?.value ?? '—'} note={cost?.note ?? tr('Sin dato de coste')} />
     </section>
 
     <section className="stats-card" aria-labelledby="stats-activity">
@@ -111,16 +114,17 @@ function StatsBody({ period, buckets, grain, sums, models }: {
       <ActivityChart buckets={buckets} grain={grain} />
     </section>
 
-    <div className="stats-grid">
-      <section className="stats-card" aria-labelledby="stats-agents">
-        <div className="stats-card-head"><h3 id="stats-agents">{tr('Claude Code y Codex')}</h3></div>
-        <AgentComparison sums={sums} />
-      </section>
-      <section className="stats-card" aria-labelledby="stats-tokens">
-        <div className="stats-card-head"><h3 id="stats-tokens">Tokens</h3></div>
-        <TokenBars sums={sums} />
-      </section>
-    </div>
+    <section className="stats-card" aria-labelledby="stats-agents">
+      <div className="stats-card-head"><h3 id="stats-agents">{tr('Claude Code y Codex')}</h3></div>
+      <AgentComparison sums={sums} />
+    </section>
+
+    <details className="settings-advanced stats-more">
+      <summary>{tr('Detalles de consumo')}</summary>
+    <section className="stats-card" aria-labelledby="stats-tokens">
+      <div className="stats-card-head"><h3 id="stats-tokens">Tokens</h3></div>
+      <TokenBars sums={sums} />
+    </section>
 
     <section className="stats-card" aria-labelledby="stats-cost">
       <div className="stats-card-head"><h3 id="stats-cost">Costes</h3></div>
@@ -133,7 +137,17 @@ function StatsBody({ period, buckets, grain, sums, models }: {
     </section>
 
     <ModelBreakdown rows={models} />
+    </details>
   </>;
+}
+
+/** Tiempo de trabajo legible: «79 h 21 min» en lugar de «4761 min 5 s». */
+export function fmtWorkTime(ms: number): string {
+  const minutes = Math.round(ms / 60_000);
+  if (minutes < 60) return fmtDuration(ms);
+  const h = Math.floor(minutes / 60);
+  const m = minutes % 60;
+  return m ? tr('{h} h {m} min', { h, m }) : tr('{h} h', { h });
 }
 
 function coverage(measure: Measure, runs: number) {

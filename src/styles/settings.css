@@ -783,3 +783,4 @@
   .caps-summary { flex-direction: column; }
   .caps-side { flex-direction: row; align-items: center; }
 }
+.stats-more { margin-bottom: 12px; }

@@ -83,3 +83,7 @@
   :is(.mascot-actor, .mascot-actor > .mascot, .mascot-floor, .mascot-bubble) { transition: none; }
 }
 :root[data-mascots='off'] .mascot-floor { display: none; }
+
+/* 1.0.14: con la mascota visible, el final del chat queda por encima de ella y de su bocadillo, que
+   antes tapaban los botones de la última tarjeta (por ejemplo, «Rechazar» en una autorización). */
+:root:not([data-mascots='off']) .chat-column { padding-bottom: 92px; }
