@@ -1,10 +1,12 @@
 # Distribución para Windows
 
-Duovra 1.0.11 es compatible con Windows 11 x64 y requiere Microsoft Edge WebView2 Evergreen Runtime. Cada agente requiere su CLI instalada y una sesión iniciada. [Descargas de WebView2](https://developer.microsoft.com/en-us/microsoft-edge/webview2/)
+Duovra es compatible con Windows 11 x64 y requiere Microsoft Edge WebView2 Evergreen Runtime. Cada agente requiere su CLI instalada y una sesión iniciada. [Descargas de WebView2](https://developer.microsoft.com/en-us/microsoft-edge/webview2/)
 
 ## Instalar y actualizar
 
-**1.0.11** está publicada. En una instalación de **1.0.10**, respalda el perfil y busca la actualización en **Ajustes → Actualizaciones y avisos**. El actualizador verifica la firma Tauri y la versión firmada antes de abrir el instalador. Si usas el ZIP portátil, descarga y extrae la nueva versión. [Última versión en GitHub](https://github.com/yagues1/duovra/releases/latest)
+En una instalación estable anterior, respalda el perfil y busca la actualización en **Ajustes → Actualizaciones y avisos**. El actualizador verifica la firma Tauri y la versión firmada antes de abrir el instalador. Si usas el ZIP portátil, descarga y extrae la nueva versión. [Última versión publicada en GitHub](https://github.com/yagues1/duovra/releases/latest)
+
+**Recuperación al pasar de 1.0.13 a 1.0.14.** Cierra Duovra y guarda una copia completa del perfil antes de actualizar, incluida la base de telemetría y los archivos WAL/SHM si existen. Conserva también los directorios de configuración de tus CLI por separado. 1.0.14 migra la telemetría al esquema 3 y conserva los agregados de 1.0.12 y 1.0.13 con su versión de origen. 1.0.13 no comprende ese esquema: una reinstalación directa no es una recuperación acreditada. Si necesitas volver, conserva primero una copia completa del perfil posterior y restaura el respaldo completo anterior en un directorio sin WAL ajenos. Los datos creados después del respaldo permanecen en la copia posterior; no mezcles las dos bases manualmente.
 
 Para pasar de **1.0.0 a 1.0.1**, cierra Duovra, respalda toda la carpeta `%APPDATA%\dev.duovra.studio.beta` e instala manualmente `Duovra-1.0.1-windows-x64-setup.exe` desde GitHub Releases cuando esté disponible. Cuando el asistente detecte 1.0.0, elige **No desinstalar** para instalar encima. El instalador NSIS por usuario reutiliza el perfil de Windows, con sus proyectos, conversaciones, borradores y ajustes. El actualizador de 1.0.0 está desactivado. [GitHub Releases](https://github.com/yagues1/duovra/releases)
 

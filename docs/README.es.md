@@ -24,21 +24,29 @@
 
 Duovra es una aplicación de escritorio gratuita y de código abierto para las CLI oficiales de Claude Code y Codex. Elige agente, modelo y esfuerzo en el compositor. Duovra pasa el contexto reciente cuando cambias de agente y guarda tus proyectos, borradores e historial de conversaciones en tu equipo.
 
-## Duo Mode · 1.0.13
+## Experience & Efficiency · 1.0.14
+
+Chat más fluido y Duo más sencillo: streaming progresivo, detalles de comandos contraídos, compositor y Workbench más limpios, aprobaciones agrupadas e indicadores de contexto en vivo. Duo envía menos contexto innecesario, distingue los objetivos parciales y permite continuar desde el trabajo realizado.
+
+«Aprobar en esta sesión» recuerda solo la solicitud exacta dentro de su conversación, cuenta, sesión del proveedor y alcance de permisos. No instala reglas amplias en la CLI. Las estadísticas voluntarias conservan los agregados de versiones anteriores al migrar al esquema 3. Consulta las [notas de versión](../CHANGELOG.md#1014) y el [registro de validación](duovra-1.0.14.md).
+
+Una ejecución por versión mostró menos entrada y duración en Duo; no es un ahorro garantizado. Los resultados de la revisión siguen necesitando tu criterio.
+
+## Duo Mode
 
 **Claude planifica. Codex construye. Claude verifica. Duovra coordina.**
 
-Una solicitud, dos agentes: **Claude piensa, Codex construye y Duovra los conecta.** Activa Duo en el compositor y Claude Code planifica sin tocar tu proyecto, Codex implementa el plan aprobado y, en las modalidades *Verificado* y *Autónomo*, Claude revisa los cambios efectivos y Codex corrige lo que encuentre. Cada fase queda en tu conversación con su agente, modelo y evidencias. Sin servidores ni cuentas nuevas: Duo usa las CLI oficiales que ya tienes.
+Una solicitud, dos agentes: **Claude piensa, Codex construye y Duovra los conecta.** Activa Duo en el compositor y Claude Code planifica sin tocar tu proyecto, Codex implementa el plan aprobado y, en las modalidades *Con revisión* y *Automático*, Claude revisa los cambios efectivos y Codex corrige lo que encuentre. Cada fase queda en tu conversación con su agente, modelo y evidencias. Sin servidores ni cuentas nuevas: Duo usa las CLI oficiales que ya tienes.
 
-- **Planificar y construir:** Claude analiza el proyecto y prepara un plan que puedes aprobar; Codex lo implementa. Es la más rápida, sin revisión independiente.
-- **Verificado** (recomendada): además, Claude revisa los cambios efectivos que hizo Codex.
-- **Autónomo:** Codex corrige lo que encuentre la revisión de Claude y Claude vuelve a revisar, hasta cumplir los criterios de aceptación o alcanzar tu límite de ciclos (3 por defecto).
+- **Rápido:** Claude analiza el proyecto y prepara un plan que puedes aprobar; Codex lo implementa. Sin revisión independiente.
+- **Con revisión** (recomendada): además, Claude revisa los cambios efectivos que hizo Codex.
+- **Automático:** Codex corrige lo que encuentre la revisión de Claude y Claude vuelve a revisar, dentro de tu límite de ciclos (3 por defecto). Los criterios incompletos o sin verificar siguen visibles.
 
 Una revisión superada significa que los cambios cumplen los criterios que Claude revisó, no que estén libres de errores. Consulta [Duo Mode](duo-mode-1.0.13.md) y las [notas de la versión](../CHANGELOG.md#1013).
 
-<p><img src="screenshots/1.0.13/nativa-menu.png" width="760" alt="El menú de Duo Mode en el compositor con las tres modalidades, Verificado seleccionada, y el modelo de cada fase."></p>
+<p><img src="screenshots/1.0.14/duo-menu-es.png" width="760" alt="Menú simplificado de Duo con Rápido, Con revisión y Automático, inicio sin esperar aprobación y permisos de Codex."></p>
 
-La captura de Duo Mode procede de una build de QA aislada de 1.0.13 con un proyecto de prueba.
+La captura de Duo Mode procede de una build de QA aislada de 1.0.14 con un proyecto de prueba.
 
 ## Agent Experience · 1.0.11
 

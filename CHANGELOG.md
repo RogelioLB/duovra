@@ -4,34 +4,36 @@ All notable changes to Duovra are documented here. Older entries keep their orig
 
 ## 1.0.14
 
-**Experience & Efficiency** · sin publicar
+**Experience & Efficiency**
 
 ### Español
 
 - **Chat más tranquilo.** Comandos, ediciones y errores de comandos aparecen contraídos (el fallo se ve en su insignia y se despliega al pulsar); las notas de progreso de Codex y Claude usan el mismo color principal; las respuestas se revelan de forma progresiva sobre el streaming real, sin saltos de desplazamiento.
-- **Preguntas de Codex con opciones.** Cuando Codex pregunta con su herramienta nativa, eliges la respuesta en una tarjeta y se envía como tu siguiente mensaje.
+- **Preguntas de Codex con opciones.** La tarjeta entrega las respuestas asíncronas al turno activo mediante `turn/steer`; las preguntas síncronas usan su respuesta nativa.
 - **Compositor más limpio.** El agente se identifica por su mascota junto a modelo y esfuerzo; modo de trabajo y permisos pasan a iconos junto a Enviar.
 - **Duo Mode más sencillo.** Modalidades en lenguaje llano (*Rápido*, *Con revisión*, *Automático*), inicio sin esperar la aprobación del plan y permisos de Codex en el propio menú de Duo; modelos y límites, en Opciones avanzadas. Progreso de una línea, transferencias internas ocultas por defecto y respuestas de cada fase resumidas. Sin límite de duración por defecto: si una fase pasa 20 minutos sin actividad del proveedor, Duo se detiene y pregunta.
 - **Objetivos honestos y continuar.** El resultado depende de los requisitos (cumplido, parcial, bloqueado o pendiente de verificar), no solo del veredicto del revisor. «Continuar y resolver lo pendiente» corrige desde el trabajo hecho, también lo menor.
 - **Menos consumo en Duo.** La revisión empieza en una sesión nueva, las fases no reenvían su propia ejecución como historial, el plan viaja compacto y es más conciso, y el constructor parte de los archivos ya identificados.
 - **Contexto en vivo.** El indicador muestra la ocupación durante la respuesta, también con Claude Code cuando el proveedor da datos fiables.
-- **Autorizaciones.** Varias solicitudes a la vez se aprueban o rechazan juntas (solo para ese uso). «Aprobar en esta sesión» ya no guarda reglas permanentes en el proyecto.
+- **Autorizaciones.** Varias solicitudes a la vez se aprueban o rechazan juntas (solo para ese uso). «Aprobar en esta sesión» recuerda la solicitud exacta con su cuenta, conversación, sesión y permisos, sin instalar reglas amplias ni permanentes.
 - **Ajustes y Workbench.** Privacidad con los controles primero y la política enlazada; cuotas y cuentas sin detalles técnicos; estadísticas más útiles; Workbench con errores contraídos.
 - **Notificaciones.** Nombre «Duovra» y logotipo actual también si quedaba el acceso directo de la beta.
+- **Inicio de conversaciones.** Consultar de nuevo el estado de la aplicación conserva la conversación provisional abierta; la limpieza de chats vacíos se hace solo al arrancar. Corrige el envío de Duo tras cambiar su aprobación automática.
 - **Estadísticas voluntarias.** Al actualizar se conservan, con su versión de origen, los datos que 1.0.13 dejó en el equipo.
 
 ### English
 
 - **Calmer chat.** Commands, edits and command errors start collapsed (failures keep a visible badge); Codex and Claude progress notes share the primary text colour; answers are revealed progressively over the real stream without scroll jumps.
-- **Codex questions with options.** When Codex asks through its native tool, you pick an answer in a card and it is sent as your next message.
+- **Codex questions with options.** The card delivers asynchronous answers into the active turn through `turn/steer`; synchronous questions use their native response.
 - **Cleaner composer.** The agent is shown by its mascot next to model and effort; work mode and permissions become icons next to Send.
 - **Simpler Duo Mode.** Plain-language modes (*Quick*, *With review*, *Automatic*), start without waiting for plan approval and Codex permissions right in the Duo menu; models and limits under Advanced options. One-line progress, internal hand-offs hidden by default and phase answers summarised. No time limit by default: if a phase spends 20 minutes without provider activity, Duo stops and asks.
 - **Honest goals and continue.** The outcome follows the requirements (met, partial, blocked or pending verification), not only the reviewer's verdict. “Continue and resolve what's pending” fixes from the work already done, minor items included.
 - **Lower Duo usage.** The review starts in a fresh session, phases no longer resend their own run as history, the plan travels compact and is more concise, and the builder starts from the files already identified.
 - **Live context.** The indicator updates while the agent responds, Claude Code included when the provider reports reliable data.
-- **Approvals.** Several pending requests can be approved or declined together (for that use only). “Approve for this session” no longer writes permanent rules into the project.
+- **Approvals.** Several pending requests can be approved or declined together (for that use only). “Approve for this session” remembers the exact request within its account, conversation, session and permissions, without installing broad or permanent rules.
 - **Settings and Workbench.** Privacy with controls first and the published policy linked; quotas and accounts without technical details; more useful statistics; Workbench with collapsed errors.
 - **Notifications.** “Duovra” name and current logo even if the beta shortcut was still present.
+- **Conversation initialization.** Refreshing the application snapshot preserves the open provisional conversation; empty-chat cleanup runs only at startup. This fixes Duo submission after changing automatic plan approval.
 - **Voluntary statistics.** Data left on the device by 1.0.13 is kept, with its original version, when updating.
 
 ## 1.0.13
