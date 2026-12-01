@@ -148,6 +148,78 @@ fn el_cliente_real_y_el_worker_real_comparten_contrato_reintento_y_revocacion() 
     });
 }
 
+#[test]
+fn el_worker_acepta_el_lote_pendiente_anterior_y_las_filas_de_la_version_actual() {
+    tauri::async_runtime::block_on(async {
+        let reception = Reception::start(1);
+        let dir = std::env::temp_dir().join(format!("duovra-telemetry-upgrade-{}", Uuid::new_v4()));
+        std::fs::create_dir(&dir).unwrap();
+        let path = dir.join("telemetry.sqlite3");
+        let previous = ACCEPTED_VERSIONS[0];
+        let legacy_day = utc_day(-1);
+        let legacy_version = if legacy_day.as_str() < LEGACY_V2_SPLIT_DAY {
+            LEGACY_V2_VERSIONS[0]
+        } else {
+            LEGACY_V2_VERSIONS[1]
+        };
+        let body = {
+            let mut store = Store::open(&path).unwrap();
+            store.set_consent(true).unwrap();
+            Store::add_versioned(&store.0, &legacy_day, "messages", "total", 2, previous).unwrap();
+            let body = serde_json::to_string(&store.batch().unwrap().unwrap()).unwrap();
+            restore_v2_tables(&store.0).unwrap();
+            store.0.execute("INSERT INTO aggregates(day,metric,key,value) VALUES(?1,'messages','total',3)", [&legacy_day]).unwrap();
+            body
+        };
+
+        let (client, worker) = client_for(path.clone(), reception.url());
+        // El frontend consulta el estado antes de ready. Espera a que el worker cargue el perfil.
+        assert_eq!(client.status().await.decision, Consent::Enabled);
+        assert_eq!(client.ready(Language::Es, None).await, Some(true));
+        client.record(Event::Message {});
+        let stats = reception.until("lotes de ambas versiones", |s| {
+            metric(s, "messages", "total").is_some_and(|m| m["value"] == 6)
+        }).await;
+        let log = stats["log"].as_array().unwrap();
+        assert_eq!(log[0]["status"], 503);
+        assert_eq!(log[0]["body"], body);
+        let mut previous_receipts = 0;
+        let mut observed_legacy = false;
+        let mut observed_current = false;
+        for entry in &log[1..] {
+            assert_eq!(entry["status"], 202);
+            let submitted: Batch = serde_json::from_str(entry["body"].as_str().unwrap()).unwrap();
+            if entry["body"] == body {
+                assert_eq!(submitted.version, previous);
+                previous_receipts += 1;
+            } else {
+                for event in submitted.events.iter().filter(|event| event.metric == "messages") {
+                    if event.day == legacy_day {
+                        assert_eq!(submitted.version, legacy_version);
+                        assert_eq!(event.value, Some(3));
+                        assert!(!observed_legacy);
+                        observed_legacy = true;
+                    } else {
+                        assert_eq!(submitted.version, VERSION);
+                        assert_eq!(event.value, Some(1));
+                        assert!(!observed_current);
+                        observed_current = true;
+                    }
+                }
+            }
+        }
+        assert_eq!(previous_receipts, 1);
+        assert!(observed_legacy && observed_current);
+        assert_eq!(stats["receipts"], stats["accepted"]);
+        client.shutdown().await;
+        worker.join().unwrap();
+        let store = Store::open(&path).unwrap();
+        assert_eq!(store.0.query_row("SELECT COUNT(*) FROM outbox", [], |r| r.get::<_, i64>(0)).unwrap(), 0);
+        drop(store);
+        let _ = std::fs::remove_dir_all(&dir);
+    });
+}
+
 /// Contadores del proceso actual: tiempo de CPU (100 ns), conjunto de trabajo y su pico (bytes).
 #[cfg(windows)]
 fn process_counters() -> (u64, usize, usize) {

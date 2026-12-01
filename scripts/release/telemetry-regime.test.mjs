@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import { automaticMetrics, clientContract, collectionReady, loadLegalBasis, pendingRequirements, regimeProblems, REQUIREMENTS } from './telemetry-regime.mjs';
-import { AUTOMATIC_METRICS, METRICS } from '../../services/analytics/contract.mjs';
+import { AUTOMATIC_METRICS, METRICS, VERSION, VERSIONS } from '../../services/analytics/contract.mjs';
 
 const basis = loadLegalBasis();
 const contract = clientContract();
@@ -38,6 +38,22 @@ test('una métrica no elegible nunca puede pasar a automática', () => {
     const problems = regimeProblems(accredit(clone(), [name]), { contract, privacy: complete });
     assert.ok(problems.some((p) => p.includes(name) && /AUTOMATIC_ELIGIBLE/.test(p)), name);
   }
+});
+test('el Worker admite las versiones que el cliente conserva en su cola', () => {
+  const rust = readFileSync(new URL('../../src-tauri/src/telemetry.rs', import.meta.url), 'utf8');
+  const manifest = readFileSync(new URL('../../src-tauri/Cargo.toml', import.meta.url), 'utf8');
+  const current = manifest.match(/^version\s*=\s*"([^"]+)"\s*$/m)?.[1];
+  assert.equal(current, VERSION);
+  const list = rust.match(/const ACCEPTED_VERSIONS[^=]*=\s*\[([^\]]+)\]/)?.[1];
+  assert.ok(list, 'lista cerrada de versiones en Rust');
+  const accepted = list.split(',').map(entry => entry.trim()).filter(Boolean)
+    .map(entry => entry === 'VERSION' ? current : JSON.parse(entry));
+  assert.ok(accepted.includes(current));
+  assert.ok(accepted.every(version => VERSIONS.includes(version)), accepted.join(', '));
+  const legacyList = rust.match(/const LEGACY_V2_VERSIONS[^=]*=\s*\[([^\]]+)\]/)?.[1];
+  assert.ok(legacyList, 'lista de versiones de la migración v2');
+  const legacy = JSON.parse(`[${legacyList}]`);
+  assert.ok(legacy.every(version => accepted.includes(version)), legacy.join(', '));
 });
 test('sin acreditación ni requisitos generales la activación automática queda bloqueada', () => {
   const unaccredited = clone();
