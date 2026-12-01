@@ -474,6 +474,9 @@ fn grant_key(scope: &Value, session: &str, tool: &str, input: &Value) -> String 
 
 impl Studio {
     pub fn new(app: AppHandle, db: Arc<Db>) -> Arc<Self> {
+        // Solo antes de que exista la interfaz o un turno activo. Hacerlo en bootstrap borraba
+        // conversaciones provisionales abiertas cuando se consultaba de nuevo la instantánea.
+        let _ = db.purge_empty_conversations();
         Arc::new(Studio {
             app,
             db,

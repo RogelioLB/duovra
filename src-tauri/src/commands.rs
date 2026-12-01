@@ -33,10 +33,8 @@ pub async fn bootstrap(app: AppHandle) -> Res<Value> {
     )?;
     tauri::async_runtime::spawn_blocking(move || {
         let db = &studio.db;
-        // Los chats provisionales que se abandonaron sin contenido no sobreviven a un reinicio.
-        if studio.active_runs().is_empty() {
-            let _ = db.purge_empty_conversations();
-        }
+        // Esta instantánea también se consulta durante la sesión. La limpieza de provisionales
+        // pertenece al arranque de Studio: repetir bootstrap no debe borrar el chat abierto.
         Ok(json!({
             "projects": db.list_projects().map_err(e)?,
             "conversations": db.list_conversations().map_err(e)?,

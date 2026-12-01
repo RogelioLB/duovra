@@ -708,6 +708,14 @@ try {
       await finished(first);
       result.v1014.claudeContext={before:known,live:[...seen]};
     });
+    await step('1.0.14 · repetir bootstrap conserva una conversación provisional abierta',async()=>{
+      const current=await invoke('create_conversation',{projectId:'qa-project',title:null,worktreeId:null});
+      for(let i=0;i<3;i++)assert((await invoke('bootstrap')).conversations.some(c=>c.id===current.id),'bootstrap borró el provisional');
+      await invoke('set_draft',{conversationId:current.id,draft:'borrador conservado'});
+      assert.equal((await invoke('bootstrap')).conversations.find(c=>c.id===current.id)?.draft,'borrador conservado');
+      await invoke('set_draft',{conversationId:current.id,draft:''});
+      assert.equal(await invoke('discard_empty_conversation',{id:current.id}),true,'descarte explícito del provisional de prueba');
+    });
     await step('1.0.14 · Duo: configuración, progreso compacto, objetivo parcial y Continuar',async()=>{
       // Traza acotada al perfil sintético. Tauri protege `invoke` (no writable): no se sustituye.
       await page.evaluate(()=>{
@@ -787,36 +795,10 @@ try {
   if(failPage&&trustedBrowser&&!pressure){
     try{
       await failPage.screenshot({path:join(out,basename(evidence,'.json')+'-fallo.png')});
-      result.failureDom=await failPage.evaluate(()=>{const b=document.querySelector('.send-btn');const ta=document.querySelector('.composer-input');
-        const props=e=>e?.[Object.keys(e).find(k=>k.startsWith('__reactProps$'))];
-        let fiber=b?.[Object.keys(b).find(k=>k.startsWith('__reactFiber$'))];
-        while(fiber&&!fiber.memoizedProps?.conv)fiber=fiber.return;
-        const hooks=[];let h=fiber?.memoizedState;
-        while(h&&hooks.length<200){const s=h.memoizedState;hooks.push(s==null||['boolean','string','number'].includes(typeof s)?s:
-          s&&'current' in s?{ref:s.current==null||['boolean','string','number'].includes(typeof s.current)?s.current:'element-or-object'}:'other');h=h.next;}
-        return {duoBtn:document.querySelector('.duo-btn')?.outerHTML?.slice(0,1500)??null,
+      result.failureDom=await failPage.evaluate(()=>({duoBtn:document.querySelector('.duo-btn')?.outerHTML?.slice(0,1500)??null,
         composer:document.querySelector('.composer')?.innerText?.slice(0,800)??null,cards:document.querySelectorAll('.duo-card').length,
         dialog:!!document.querySelector('dialog[open]'),send:document.querySelector('.send-btn')?.outerHTML,
-        react:{inputValue:props(ta)?.value,buttonDisabled:props(b)?.disabled,clickHandler:String(props(b)?.onClick),conv:fiber?.memoizedProps?.conv,hooks},
-        sendTrace:window.__qaDuoSend??null,toasts:[...document.querySelectorAll('[role="status"],[role="alert"]')].map(e=>e.textContent.trim()).filter(Boolean).slice(0,6)};});
-      if(/conversación Duo parcial/.test(result.error)){
-        // Sonda adicional, sin convertir el fallo original en éxito: un Enter nativo activa el mismo botón.
-        await failPage.evaluate(()=>document.querySelector('.send-btn')?.focus());
-        await failPage.keyboard.press('Enter');
-        await delay(1500);
-        result.failureDom.keyboardProbe=await failPage.evaluate(()=>({value:document.querySelector('.composer-input')?.value,
-          cards:document.querySelectorAll('.duo-card').length,trace:window.__qaDuoSend}));
-        // Petición diagnóstica con la configuración del recorrido, siempre en el recinto y con fixtures.
-        // Sigue siendo un fallo: esta vía no sustituye al envío desde la interfaz.
-        try{
-          const c=result.failureDom.react.conv;
-          const boot=await failPage.evaluate(()=>window.__TAURI_INTERNALS__.invoke('bootstrap'));
-          const config={architect:{model:'opus',effort:'high'},builder:{model:'gpt-6.2-sol',effort:'high'},reviewer:{model:'opus',effort:'high'},approval:'auto',maxMinutes:null,
-            builderPermissions:c.permissionPrefs?.codex??{sandbox:boot.settings['codex.sandbox']??'workspace-write',approval:boot.settings['codex.approvalPolicy']??'on-request'}};
-          const v=await failPage.evaluate(request=>window.__TAURI_INTERNALS__.invoke('duo_start',{request}),{conversationId:c.id,text:result.failureDom.react.inputValue,modality:'verified',config});
-          result.failureDom.directProbe={state:v.run.state,id:v.run.id};
-        }catch(error){result.failureDom.directProbe={error:String(error)};}
-      }
+        sendTrace:window.__qaDuoSend??null,toasts:[...document.querySelectorAll('[role="status"],[role="alert"]')].map(e=>e.textContent.trim()).filter(Boolean).slice(0,6)}));
     }catch(e){result.failureDom={error:String(e)};}
   }
   // Diagnóstico: si un fixture de proveedor no arranca, se reproduce con el mismo Node y el mismo entorno

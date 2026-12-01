@@ -608,6 +608,20 @@ async fn la_recuperacion_de_un_turno_codex_completado_avanza_el_cursor_de_la_mis
     assert_eq!(lines.lines().filter(|l| l.contains("\"turn/start\"")).count(), 1, "la recuperación no reenvía el turno");
 }
 
+#[test]
+fn el_arranque_limpia_provisionales_abandonados_antes_de_crear_chats_nuevos() {
+    let sim = Sim::new("1014-bootstrap");
+    sim.studio.db.create_conversation("abandoned", &sim.project, None).unwrap();
+    sim.studio.db.create_conversation("draft", &sim.project, None).unwrap();
+    sim.studio.db.set_draft("draft", "conservar borrador").unwrap();
+    let restarted = Studio::new(app(), sim.studio.db.clone());
+    assert!(restarted.db.get_conversation("abandoned").is_err());
+    assert_eq!(restarted.db.get_conversation("draft").unwrap().draft, "conservar borrador");
+    assert!(restarted.db.get_conversation(&sim.conversation).is_ok(), "conserva conversaciones iniciadas");
+    restarted.db.create_conversation("current", &sim.project, None).unwrap();
+    assert!(restarted.db.list_conversations().unwrap().iter().any(|c| c.id == "current"));
+}
+
 #[tokio::test]
 async fn una_solicitud_identica_aprobada_en_esta_sesion_no_se_vuelve_a_preguntar() {
     // 1.0.14, incidencia 18: Claude Code 2.1.325 vuelve a pedir el mismo `echo a > a.txt` tras aceptarlo
