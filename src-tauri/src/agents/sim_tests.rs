@@ -612,8 +612,7 @@ async fn la_recuperacion_de_un_turno_codex_completado_avanza_el_cursor_de_la_mis
 async fn una_solicitud_identica_aprobada_en_esta_sesion_no_se_vuelve_a_preguntar() {
     // 1.0.14, incidencia 18: Claude Code 2.1.325 vuelve a pedir el mismo `echo a > a.txt` tras aceptarlo
     // «para la sesión» (la regla que sugiere no cubre la redirección; scripts/qa/claude-approvals-probe.mjs).
-    // Duovra responde a la repetición sin abrir otra solicitud y con las reglas limitadas a la sesión; un
-    // comando distinto sí se pregunta.
+    // Duovra responde a la repetición sin instalar reglas de la CLI; un comando distinto sí se pregunta.
     let sim = Sim::new("1014-grant");
     let stdin_log = sim.marker("stdin.ndjson");
     sim.agent("claude", &format!(r#"{CLAUDE_PRELUDE}{STDIN_READER}
@@ -642,7 +641,7 @@ await sleep(20000);
     let log = std::fs::read_to_string(&stdin_log).unwrap();
     let r2: Vec<&str> = log.lines().filter(|l| l.contains("control_response") && l.contains("\"r2\"")).collect();
     assert_eq!(r2.len(), 1, "una única respuesta automática para la repetición: {log}");
-    assert!(r2[0].contains("\"allow\"") && r2[0].contains("\"session\"") && !r2[0].contains("localSettings"), "{}", r2[0]);
+    assert!(r2[0].contains("\"allow\"") && !r2[0].contains("updatedPermissions"), "{}", r2[0]);
     sim.studio.respond_approval(&third, "accept").await.unwrap();
     let done = sim.until("fin del turno", Duration::from_secs(20), |s| {
         let m = s.message(&msg_id);
@@ -651,6 +650,7 @@ await sleep(20000);
     assert_eq!(done.status, "done");
     let log = std::fs::read_to_string(&stdin_log).unwrap();
     assert_eq!(log.lines().filter(|l| l.contains("control_response")).count(), 3, "{log}");
+    assert!(!log.contains("updatedPermissions"), "no instala comodines ni permisos permanentes: {log}");
     let notes = done.items.as_array().map(|a| a.iter().filter(|i| i["text"].as_str().is_some_and(|t| t.contains("sin volver a preguntar"))).count()).unwrap_or(0);
     assert_eq!(notes, 1, "una nota visible de la aprobación automática");
 }

@@ -653,7 +653,7 @@ try {
       const next=await until(()=>page.evaluate(()=>{const a=[...document.querySelectorAll('.approval')];return a.length===1&&a[0].textContent.includes('echo b')?a[0].textContent:null;}),'solicitud de otro comando',10000);
       const grants=rows14().filter(r=>r.type==='grant');
       assert.equal(grants.length,2,JSON.stringify(grants));
-      assert(grants.every(g=>g.behavior==='allow'&&g.destinations.length&&g.destinations.every(d=>d==='session')),'solo reglas de la sesión: '+JSON.stringify(grants));
+      assert(grants.every(g=>g.behavior==='allow'&&!g.destinations.length),'aprobaciones exactas sin instalar reglas amplias: '+JSON.stringify(grants));
       assert(next.includes('echo b'));
       assert(await clickText('.approval button',/^Aprobar$/),'Aprobar');
       await finished(cid);

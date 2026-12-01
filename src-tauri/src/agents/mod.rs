@@ -467,16 +467,9 @@ impl Drop for WorkspaceMutation<'_> {
     }
 }
 
-/// «Permitir en esta sesión» (1.0.14): Claude Code sugiere sus reglas con destino `localSettings`, que
-/// las guardaría para siempre en `.claude/settings.local.json` del proyecto. Duovra las limita a la sesión
-/// (medido con la CLI real en `scripts/qa/claude-approvals-probe.mjs`: evita igual la repetición y no
-/// escribe nada en el proyecto). Nunca amplía lo que la CLI propuso: solo acorta su vigencia.
-pub fn session_scoped(suggestions: &Value) -> Value {
-    Value::Array(suggestions.as_array().into_iter().flatten().map(|s| {
-        let mut s = s.clone();
-        if s.get("destination").is_some() { s["destination"] = json!("session"); }
-        s
-    }).collect())
+/// JSON conserva los límites de cada campo, incluso si un identificador contiene separadores.
+fn grant_key(scope: &Value, session: &str, tool: &str, input: &Value) -> String {
+    json!([scope, session, tool, input]).to_string()
 }
 
 impl Studio {
@@ -1010,9 +1003,9 @@ impl Studio {
         true
     }
 
-    /// Clave de una solicitud de Claude en su sesión: misma sesión, misma herramienta y la misma entrada exacta.
-    pub fn session_grant_key(session: &str, tool: &str, input: &Value) -> String {
-        format!("{session}|{tool}|{input}")
+    /// La aprobación exacta nunca cruza conversación/proyecto, cuenta, perfil ni permisos.
+    pub fn session_grant_key(run: &Run, session: &str, tool: &str, input: &Value, mode: &str, restrictions: &Value) -> String {
+        grant_key(&json!([run.conversation_id, run.account_id, run.config_dir, run.permissions, run.plan_mode, mode, restrictions]), session, tool, input)
     }
 
     /// ¿El usuario ya aprobó esta solicitud exacta «en esta sesión»?
@@ -1043,19 +1036,12 @@ impl Studio {
                 let result = codex::approval_response(&method, &params, decision);
                 server.respond(rpc_id, result).await
             }
-            PendingApproval::Claude { stdin, request_id, tool_use_id, input, suggestions, grant, .. } => {
+            PendingApproval::Claude { stdin, request_id, tool_use_id, input, .. } => {
                 let response = match decision {
                     "accept" => json!({ "behavior": "allow", "updatedInput": input }),
-                    "acceptForSession" => {
-                        if let Some(key) = grant {
-                            self.session_grants.lock().insert(key);
-                        }
-                        let mut r = json!({ "behavior": "allow", "updatedInput": input });
-                        if suggestions.as_array().is_some_and(|a| !a.is_empty()) {
-                            r["updatedPermissions"] = session_scoped(&suggestions);
-                        }
-                        r
-                    }
+                    // La memoria de Duovra autoriza esta entrada exacta. Las sugerencias de la CLI
+                    // pueden ser comodines o directorios enteros: no se instalan, ni siquiera en sesión.
+                    "acceptForSession" => json!({ "behavior": "allow", "updatedInput": input }),
                     _ => {
                         if let Some(id) = tool_use_id {
                             run.state.lock().declined_claude_tools.insert(id);
@@ -1076,6 +1062,11 @@ impl Studio {
                 approvals.insert(approval_id.to_owned(), pending);
             }
             return Err(err);
+        }
+        if decision == "acceptForSession" {
+            if let PendingApproval::Claude { grant: Some(key), .. } = pending {
+                self.session_grants.lock().insert(key);
+            }
         }
         self.emit(json!({ "type": "approvalResolved", "runId": run_id, "approvalId": approval_id, "decision": decision }));
         Ok(())
@@ -1557,18 +1548,20 @@ mod tests {
     use super::*;
 
     #[test]
-    fn permitir_en_la_sesion_no_guarda_reglas_permanentes() {
-        // Sugerencias reales de Claude Code 2.1.325 (API simulada, sin modelos).
-        let suggestions = json!([
-            { "type": "addRules", "rules": [{ "toolName": "Bash", "ruleContent": "echo a *" }], "behavior": "allow", "destination": "localSettings" },
-            { "type": "addDirectories", "directories": ["C:/p"], "destination": "session" }
-        ]);
-        let scoped = session_scoped(&suggestions);
-        assert!(scoped.as_array().unwrap().iter().all(|s| s["destination"] == "session"));
-        // Las reglas propuestas no cambian: solo su vigencia.
-        assert_eq!(scoped[0]["rules"], suggestions[0]["rules"]);
-        assert_eq!(scoped[0]["behavior"], "allow");
-        assert_eq!(session_scoped(&Value::Null), json!([]));
+    fn aprobacion_exacta_no_comparte_alcances_ni_comandos() {
+        let scope = json!(["conversation-a", "account-a", "profile-a", {"mode":"manual"}, false, "manual", null]);
+        let input = json!({"command":"echo a > a.txt"});
+        let key = grant_key(&scope, "session-a", "Bash", &input);
+        assert_eq!(key, grant_key(&scope, "session-a", "Bash", &input));
+        for i in 0..scope.as_array().unwrap().len() {
+            let mut other = scope.clone();
+            other[i] = json!("different");
+            assert_ne!(key, grant_key(&other, "session-a", "Bash", &input), "campo {i}");
+        }
+        assert_ne!(key, grant_key(&scope, "session-b", "Bash", &input));
+        assert_ne!(key, grant_key(&scope, "session-a", "PowerShell", &input));
+        assert_ne!(key, grant_key(&scope, "session-a", "Bash", &json!({"command":"echo a > b.txt"})));
+        assert_ne!(grant_key(&scope, "a|b", "c", &input), grant_key(&scope, "a", "b|c", &input));
     }
 
     fn request(agent: &str) -> SendRequest {
