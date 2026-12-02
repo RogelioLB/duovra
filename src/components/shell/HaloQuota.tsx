@@ -8,7 +8,7 @@ import { AGENT_NAME, fmtRelative } from '../../lib/format';
 import { besideDock } from '../activity/ActivityCenter';
 import { Popover } from '../ui/Popover';
 import { PROVIDER_LOGO_PATH } from '../ui/ProviderLogo';
-import { fmt, tr, useTr } from '../../i18n';
+import { fmt, tr, useLocale, useTr } from '../../i18n';
 
 /**
  * Orbes Halo del Dock (1.0.15): uno por proveedor, con su logotipo en el centro y dos anillos
@@ -47,6 +47,8 @@ function useClaudeQuota(): Detail {
   const stored = useStore((s) => s.settings['quota.claude']) as Record<string, ClaudeSnapshot> | undefined;
   const activeId = useStore((s) => s.settings['accounts.active.claude']) as string | null | undefined;
   const snapshot = stored?.[activeId ?? 'default'];
+  // Las etiquetas se traducen al calcular el resumen: el idioma forma parte de la memoización.
+  const locale = useLocale();
   const now = useNow(!!snapshot);
   return useMemo(() => {
     const windows = claudeWindows(snapshot);
@@ -58,7 +60,7 @@ function useClaudeQuota(): Detail {
         ? tr('Claude Code comunica el uso de la suscripción al terminar cada respuesta. Aparecerá aquí después del primer turno con esta cuenta.')
         : !windows.length ? tr('El último evento no incluía porcentajes de uso (estado: {status}).', { status: snapshot.status ?? tr('desconocido') }) : null,
     };
-  }, [snapshot, now]);
+  }, [snapshot, now, locale]);
 }
 
 function useCodexQuota(): Detail {
@@ -75,6 +77,7 @@ function useCodexQuota(): Detail {
     void refreshCodex(active);
   }, [ready, active, switching, refreshCodex]);
   const now = useNow(codex.receivedAt != null);
+  const locale = useLocale();
   return useMemo(() => {
     const windows = codexWindows(codex.data);
     const plan = codexPlan(codex.data);
@@ -87,7 +90,7 @@ function useCodexQuota(): Detail {
       refresh: () => { if (!accountSelectionPending('codex')) void refreshCodex(active); },
       refreshing: codex.loading,
     };
-  }, [codex, now, active, refreshCodex]);
+  }, [codex, now, active, refreshCodex, locale]);
 }
 
 const fmtPct = (n: number) => `${fmt.number(n, { maximumFractionDigits: n < 10 ? 1 : 0 })} %`;
