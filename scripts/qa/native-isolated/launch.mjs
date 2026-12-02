@@ -853,7 +853,13 @@ try {
       // Arrastre OLE real desde otro proceso sobre la ventana de Duovra (WebView2 → Tauri DragDropEvent).
       const outcome=execFileSync('powershell.exe',['-NoProfile','-STA','-NonInteractive','-ExecutionPolicy','Bypass','-File',resolve(here,'drop-files.ps1'),'-TargetPid',String(result.pid),'-Paths',dropped],{encoding:'utf8',timeout:60000,windowsHide:true}).trim();
       result.v1015.dropOutcome=outcome;
-      const chip=await until(()=>page.evaluate(()=>[...document.querySelectorAll('.attach-chip')].map(c=>c.textContent.trim()).find(t=>t.includes('arrastrado.txt'))??null),'adjunto arrastrado en el compositor ('+outcome+')',15000);
+      const chip=await until(()=>page.evaluate(()=>[...document.querySelectorAll('.attach-chip')].map(c=>c.textContent.trim()).find(t=>t.includes('arrastrado.txt'))??null),'adjunto arrastrado en el compositor ('+outcome+')',15000).catch(async error=>{
+        // Diagnóstico: ¿llegó el arrastre al backend (autorización registrada) aunque la interfaz no lo muestre?
+        const convs=(await invoke('bootstrap')).conversations.slice().sort((x,y)=>(y.updatedAt??0)-(x.updatedAt??0)).slice(0,3);
+        result.v1015.dropDiagnosis=await Promise.all(convs.map(async c=>({id:c.id,title:c.title,draftAttachments:c.draftAttachments,inspect:await invoke('inspect_attachments',{conversationId:c.id,paths:[dropped]}).catch(e=>String(e))})));
+        result.v1015.dropDom=await page.evaluate(()=>({dragging:!!document.querySelector('[data-dragging], .drop-overlay, .dragging'),focus:document.hasFocus(),toasts:[...document.querySelectorAll('.toast')].map(t=>t.textContent.trim())}));
+        persist();throw error;
+      });
       await shot15('adjunto-arrastrado');
       // El backend solo acepta el borrador si la ruta quedó autorizada por el arrastre (set_draft_attachments).
       const conv=await until(async()=>(await invoke('bootstrap')).conversations.find(x=>(x.draftAttachments??[]).some(p=>p.toLowerCase()===dropped.toLowerCase()))?.id??null,'borrador con el adjunto arrastrado aceptado por el backend',10000);

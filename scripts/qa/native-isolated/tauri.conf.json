@@ -11,7 +11,7 @@
       "height": 768,
       "decorations": false,
       "transparent": false,
-      "dragDropEnabled": false
+      "dragDropEnabled": true
     }]
   },
   "bundle": { "active": false, "createUpdaterArtifacts": false },
