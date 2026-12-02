@@ -36,26 +36,94 @@
   .duo-btn-chain { display: none; }
 }
 
-.duo-menu .menu-item { align-items: flex-start; }
-/* Las descripciones de las modalidades se leen completas: varias líneas en lugar de un corte. */
-.duo-menu .menu-item > .truncate { overflow: visible; white-space: normal; text-overflow: clip; }
-.duo-menu .send-option small { white-space: normal; text-wrap: pretty; }
-.duo-roles { display: grid; gap: 2px; padding: 0 6px 6px; }
-.duo-role-row {
+/* ── Panel de configuración unificado (1.0.15) ──
+   Compositor y Ajustes comparten el mismo panel: modalidad, agentes (modelo + esfuerzo), aprobación,
+   permisos de Codex y «Avanzado» plegado. Una sola rejilla de márgenes: todo el contenido arranca en
+   --duo-x desde el borde de su fila, y lo secundario se alinea con el texto de la fila (--duo-indent). */
+.duo-config, .duo-config-head { --duo-x: 8px; --duo-indent: calc(var(--duo-x) + 14px + 9px); }
+.duo-menu { max-height: min(600px, calc(100vh - 150px)); overflow-y: auto; overscroll-behavior: contain; padding: 8px; scrollbar-width: thin; }
+.duo-config-head { display: flex; align-items: center; gap: 9px; min-height: 36px; padding: 0 var(--duo-x) 8px; border-bottom: 1px solid var(--hairline); }
+.duo-config-name { flex: 1; min-width: 0; overflow: hidden; color: var(--text-strong); font-size: 13px; font-weight: 640; letter-spacing: .01em; text-overflow: ellipsis; white-space: nowrap; }
+.duo-config-head .duo-warn { flex: 0 1 auto; min-width: 0; overflow: hidden; font-size: 11px; text-overflow: ellipsis; white-space: nowrap; }
+.duo-config { display: grid; grid-template-columns: minmax(0, 1fr); gap: 12px; padding-top: 10px; }
+.duo-config-sec { display: grid; grid-template-columns: minmax(0, 1fr); gap: 6px; min-width: 0; }
+.duo-config-title { margin: 0; padding: 0 var(--duo-x); color: var(--text-tertiary); font-size: 10.5px; font-weight: 620; letter-spacing: .07em; text-transform: uppercase; }
+.duo-config-indent { padding-inline: var(--duo-indent) var(--duo-x); }
+.duo-config-hint { margin: 0; color: var(--text-tertiary); font-size: 11.5px; line-height: 1.45; text-wrap: pretty; }
+.duo-config-warn { display: flex; align-items: flex-start; gap: 6px; margin: 0; color: var(--warning); font-size: 11.5px; line-height: 1.45; text-wrap: pretty; }
+.duo-config-warn svg { flex: none; margin-top: 2px; }
+.duo-config-warn strong { color: inherit; font-weight: 640; }
+
+/* Modalidad: tres segmentos con icono que ocupan todo el ancho; la explicación, en la ayuda emergente. */
+.duo-modes { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); margin: 0 var(--duo-x); }
+.duo-modes .segmented-opt { min-width: 0; height: 30px; padding: 0 6px; }
+.duo-modes .segmented-opt > .relative { display: block; min-width: 0; }
+.duo-mode-opt { display: flex; align-items: center; justify-content: center; gap: 6px; min-width: 0; }
+.duo-mode-opt svg { flex: none; }
+.duo-mode-opt > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.duo-modes .segmented-opt[data-on] .duo-mode-opt svg { color: var(--accent-strong); }
+
+/* Agentes: glifo, papel, modelo y esfuerzo en una fila. */
+.duo-agents { display: grid; gap: 2px; }
+.duo-agent {
   display: grid;
-  grid-template-columns: 82px minmax(0, 1fr);
-  grid-template-areas: 'name model' 'agent model';
+  grid-template-columns: 22px minmax(0, 76px) minmax(0, 1fr) minmax(0, 92px);
   align-items: center;
-  column-gap: 10px;
-  padding: 5px 6px;
-  border-radius: 6px;
-  font-size: var(--fs-xs);
+  column-gap: 9px;
+  row-gap: 6px;
+  padding: 4px var(--duo-x);
+  border-radius: 8px;
+  transition: opacity var(--motion-base) var(--motion-ease), background-color var(--motion-quick) var(--motion-ease);
 }
-.duo-role-row:hover { background: var(--surface-hover); }
-.duo-role-name { grid-area: name; color: var(--text-strong); font-weight: 600; }
-.duo-role-agent { grid-area: agent; color: var(--text-tertiary); }
-.duo-role-model { grid-area: model; display: inline-flex; align-items: center; gap: 5px; min-width: 0; justify-self: end; overflow: hidden; color: var(--text-primary); font-family: var(--font-mono); text-overflow: ellipsis; white-space: nowrap; }
-.duo-role-row[data-status='unavailable'] .duo-role-model { color: var(--warning); font-family: inherit; }
+.duo-agent:hover { background: var(--surface-hover); }
+.duo-agent[data-idle] { opacity: .5; }
+.duo-agent[data-idle]:is(:hover, :focus-within) { opacity: .85; }
+.duo-agent .agent-glyph { display: inline-grid; place-items: center; background: color-mix(in srgb, currentColor 12%, transparent); }
+.duo-agent .agent-glyph[data-agent='claude'] { color: var(--agent-claude); }
+.duo-agent .agent-glyph[data-agent='codex'] { color: var(--agent-codex); }
+.duo-agent-name { display: grid; min-width: 0; color: var(--text-strong); font-size: 12.5px; font-weight: 600; line-height: 1.25; }
+.duo-agent-name, .duo-agent-name small { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.duo-agent-name small { color: var(--text-tertiary); font-size: 10.5px; font-weight: 500; }
+.duo-config .gselect { width: 100%; max-width: none; height: 28px; padding: 0 8px 0 10px; font-size: 12px; }
+.duo-config .gselect-value { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.duo-config .gselect-chevron { flex: none; }
+.duo-agent-note, .duo-agent-fallback { grid-column: 2 / -1; margin: 0; }
+.duo-agent-note { color: var(--text-tertiary); font-size: 11px; line-height: 1.4; }
+.duo-agent-fallback { display: grid; gap: 6px; }
+
+/* Filas con icono: interruptor, permisos y «Avanzado». */
+.duo-config-rows { gap: 2px; padding-top: 8px; border-top: 1px solid var(--hairline); }
+.duo-config-row { display: flex; align-items: center; gap: 9px; min-width: 0; min-height: 34px; padding: 3px var(--duo-x); border-radius: 8px; }
+.duo-config-ic { flex: none; color: var(--text-tertiary); }
+.duo-config-label { flex: 1 1 auto; min-width: 0; overflow: hidden; color: var(--text-primary); font-size: 12.5px; font-weight: 520; text-overflow: ellipsis; white-space: nowrap; }
+.duo-config-value { flex: 0 0 auto; color: var(--text-tertiary); font-size: 11.5px; white-space: nowrap; }
+.duo-config-row .switch { flex: none; }
+.duo-config-rows > .duo-config-warn, .duo-config-rows > .duo-config-hint { padding-bottom: 4px; }
+
+.duo-perms { display: grid; gap: 4px; padding-bottom: 4px; }
+.duo-perms-grid { display: grid; gap: 6px; }
+.duo-limits { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
+.duo-field-row { grid-template-columns: minmax(0, 84px) minmax(0, 1fr); align-items: center; gap: 8px; }
+.duo-field { display: grid; gap: 4px; min-width: 0; }
+.duo-field > span { overflow: hidden; color: var(--text-tertiary); font-size: 11px; font-weight: 520; text-overflow: ellipsis; white-space: nowrap; }
+.duo-perm-confirm { overflow: hidden; }
+.duo-perm-confirm-body { display: grid; gap: 8px; padding-top: 6px; padding-bottom: 2px; }
+.duo-perm-actions { display: flex; justify-content: flex-end; gap: 6px; }
+.duo-perm-actions .btn { height: 28px; padding: 0 12px; font-size: 12px; }
+
+.duo-config-disclosure { width: 100%; border: 0; background: transparent; color: inherit; font: inherit; text-align: start; cursor: pointer; transition: background-color var(--motion-quick) var(--motion-ease); }
+.duo-config-disclosure:hover { background: var(--surface-hover); }
+.duo-config-disclosure .duo-config-label { color: var(--text-secondary); }
+.duo-config-disclosure:hover .duo-config-label { color: var(--text-strong); }
+.duo-config-chev { transform: rotate(-90deg); transition: transform 200ms var(--motion-ease); }
+.duo-config-disclosure[aria-expanded='true'] .duo-config-chev { transform: rotate(0deg); }
+.duo-config-adv { overflow: hidden; }
+.duo-adv-body { display: grid; gap: 8px; padding-top: 4px; padding-bottom: 4px; }
+.duo-config-reset { justify-self: end; height: 26px; padding: 0 10px; font-size: 11.5px; }
+
+/* En Ajustes, el panel vive en una tarjeta: mismo orden y márgenes, algo más de aire. */
+.settings-content .duo-config { --duo-x: 4px; gap: 16px; padding: 14px 0; }
+.settings-content .duo-agent { grid-template-columns: 22px minmax(0, 110px) minmax(0, 1fr) minmax(0, 130px); }
 
 /* ── Mensajes de las fases ── */
 .duo-note-chip { color: var(--accent-strong); }
@@ -342,8 +410,6 @@
 .settings-advanced[open] > summary::before { transform: rotate(90deg); }
 .settings-advanced > summary:hover { color: var(--text-strong); }
 .settings-advanced > summary:focus-visible { outline: 2px solid rgb(var(--hue) / 0.8); outline-offset: 2px; border-radius: 4px; }
-.duo-roles-compact { display: grid; gap: 3px; padding: 4px 10px 6px; font-size: 11.5px; }
-.duo-chain-line { color: var(--text-primary); font: 12px var(--font-mono); }
 
 /* Detalles (1.0.14): cada fase en una fila ligera, sin cajas apiladas. */
 .duo-phase-list { gap: 0 !important; }
@@ -354,3 +420,19 @@
 .duo-phase-list .duo-phase-status { flex: none; }
 .duo-phase-list .duo-phase-links { flex: none; gap: 8px; }
 .duo-phase-list .duo-note { flex-basis: 100%; }
+
+/* Ventanas bajas (1.0.15): el panel se compacta para caber sin desplazamiento con «Avanzado» plegado. */
+@media (max-height: 700px) {
+  .duo-menu { padding: 6px; }
+  .duo-config-head { min-height: 30px; padding-bottom: 6px; }
+  .duo-config { gap: 8px; padding-top: 8px; }
+  .duo-config-sec { gap: 4px; }
+  .duo-modes .segmented-opt { height: 26px; }
+  .duo-agents { gap: 0; }
+  .duo-agent { padding-block: 2px; }
+  .duo-config .gselect { height: 26px; }
+  .duo-config-rows { padding-top: 5px; }
+  .duo-config-row { min-height: 30px; padding-block: 1px; }
+  .duo-perms { gap: 3px; padding-bottom: 2px; }
+  .duo-perms-grid { gap: 4px; }
+}

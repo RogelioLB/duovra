@@ -708,6 +708,10 @@
   box-shadow: 0 0 0 1px rgb(255 255 255 / .14), inset 0 1px 1px rgb(255 255 255 / .22);
 }
 .gselect.hue-select { min-width: 184px; padding-left: 9px; }
+.gselect-content-compact { max-height: min(var(--radix-select-content-available-height), 236px); border-radius: 12px; }
+.gselect-content-compact .gselect-viewport { padding: 4px; }
+.gselect-content-compact .gselect-item { min-height: 28px; padding: 4px 28px 4px 9px; border-radius: 8px; font-size: 12.5px; }
+.gselect-content-compact .gselect-item + .gselect-item { margin-top: 1px; }
 .gselect-content-swatches { min-width: max(var(--radix-select-trigger-width), 210px); }
 .gselect-content-swatches .gselect-item { padding-left: 9px; }
 .gselect-content-swatches .gselect-item[data-state='checked'] {

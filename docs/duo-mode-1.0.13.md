@@ -1,5 +1,18 @@
 # Duo Mode · Duovra 1.0.13
 
+## Cambios en 1.0.15 · Simplicity
+
+La configuración de Duo es un único panel sin submenús (`src/components/duo/DuoConfigPanel.tsx`), el mismo en el botón Duo del compositor y en Ajustes → Duo Mode:
+
+- **Modalidad**: control segmentado con iconos; la explicación de cada una aparece en su ayuda emergente. En el compositor se aplica a la conversación; en Ajustes es la predeterminada.
+- **Agentes y modelos**: una fila por papel (Planifica · Claude Code, Construye · Codex, Revisa · Claude Code) con modelo y esfuerzo del catálogo real de la cuenta. Si un modelo no está disponible se indica y solo se usa un alternativo autorizado en esa misma fila. En «Rápido», el revisor aparece atenuado.
+- **Revisar el plan antes de construir**: interruptor activado por defecto; al desactivarlo se muestra la advertencia.
+- **Permisos de Codex** (solo en el compositor, son de la conversación): dos desplegables (Sandbox y Aprobación); las opciones que reducen protecciones no se aplican hasta confirmarlas en el propio panel.
+- Los desplegables del panel tienen una altura máxima de 236 px y, en ventanas de menos de 700 px de alto, el panel se compacta para caber sin desplazamiento.
+- **Avanzado**, plegado: ciclos, duración, reintentos de formato, presupuesto de tokens y Restablecer.
+
+La lógica de coordinación y las validaciones del backend no cambian.
+
 ## Cambios en 1.0.14 · Experience & Efficiency
 
 El menú usa «Rápido», «Con revisión» y «Automático». La opción «Empezar sin esperar mi aprobación» permite comenzar la construcción cuando el plan es válido; las decisiones bloqueantes y las operaciones fuera de lo solicitado siguen requiriendo intervención. Modelos y límites están en Opciones avanzadas.
