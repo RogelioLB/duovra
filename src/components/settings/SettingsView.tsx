@@ -27,6 +27,7 @@ import { openUrl, revealItemInDir } from '@tauri-apps/plugin-opener';
 import { accountSelectionPending, catalogModels, useStore, type SettingsSection } from '../../state/store';
 import { RequestEpoch } from '../../lib/requestEpoch';
 import { api, errorText } from '../../lib/ipc';
+import { useQuota } from '../../state/quota';
 import type { AgentId, Intensity } from '../../lib/types';
 import { DEFAULT_BACKGROUND } from '../../lib/background';
 import { saveBackgroundPreferences } from '../../state/backgroundPreferences';
@@ -844,7 +845,11 @@ function Usage() {
     if (switching) return;
     const token = reads.begin();
     const publish = (value: Record<string, unknown>) => {
-      if (reads.isCurrent(token) && (useStore.getState().settings['accounts.active.codex'] || null) === active && !accountSelectionPending('codex')) setLimits(value);
+      if (reads.isCurrent(token) && (useStore.getState().settings['accounts.active.codex'] || null) === active && !accountSelectionPending('codex')) {
+        setLimits(value);
+        // 1.0.15: la misma lectura actualiza el orbe Halo del Dock.
+        useQuota.getState().publishCodex(active, value as Record<string, unknown> | { error: string });
+      }
       reads.finish(token);
     };
     void api.codexRateLimits(active).then(publish, e => publish({ error: errorText(e) }));

@@ -21,7 +21,10 @@ highlight.js · BSD-3-Clause · https://github.com/highlightjs/highlight.js
 
 Claude and Claude Code are trademarks of Anthropic, PBC. OpenAI and Codex are
 trademarks of OpenAI. Duovra is an independent project, not affiliated with or
-endorsed by either company, and does not include their logos.
+endorsed by either company. Since 1.0.15 the Dock quota indicators show the
+Claude and OpenAI logos only to identify each provider; the vector paths come
+from Simple Icons (CC0 1.0, https://simpleicons.org/) and the logos remain
+trademarks of their owners, outside this project's MIT license.
 
 Motion Primitives · MorphingPopover (adaptación)
 Copyright (c) 2024 ibelick

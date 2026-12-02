@@ -1,4 +1,4 @@
-import { ArrowDownToLine, Bug, RefreshCw, Sparkles } from 'lucide-react';
+import { ArrowDownToLine, RefreshCw, Sparkles } from 'lucide-react';
 import { createContext, useCallback, useContext, useEffect, useRef, useState, type ReactNode } from 'react';
 import { distribution, type AvailableUpdate, type DistributionInfo, type DownloadEvent } from '../../lib/distribution';
 import { errorText } from '../../lib/ipc';
@@ -281,22 +281,21 @@ export function DistributionProvider({ children }: { children: ReactNode }) {
   );
 }
 
-export function DistributionLinks({ rail = false }: { rail?: boolean }) {
+/**
+ * Accesos de distribución del Dock (1.0.15): la actualización aparece solo cuando hay una versión
+ * nueva; «Reportar un error» vive en el menú de Ayuda del Dock y usa `openReport`.
+ */
+export function UpdateDockButton() {
   const { update, status, open } = useDistribution();
-  const links = [
-    ...(update ? [{ id: 'update' as const, label: status === 'ready' ? tr('Duovra {version} lista para instalar', { version: update.version }) : tr('Actualización disponible · {version}', { version: update.version }), Icon: ArrowDownToLine }] : []),
-    { id: 'report' as const, label: tr('Reportar un error'), Icon: Bug },
-  ];
-  return links.map(({ id, label, Icon }) => (
-    <button key={id} type="button" className={`${rail ? 'rail-btn' : 'side-link'} studio-action`}
-      data-update-link={id === 'update' || undefined} data-report-trigger={id === 'report' || undefined}
-      aria-haspopup="dialog" aria-label={rail ? label : undefined} data-tip={rail ? label : undefined}
-      data-tip-side={rail ? 'right' : undefined} onClick={() => open(id)}>
-      <Icon size={rail ? 17 : 16} strokeWidth={1.6} aria-hidden />
-      {!rail && <span className="truncate">{label}</span>}
-      {id === 'update' && <span className="studio-update-dot" aria-hidden />}
+  if (!update) return null;
+  const label = status === 'ready' ? tr('Duovra {version} lista para instalar', { version: update.version }) : tr('Actualización disponible · {version}', { version: update.version });
+  return (
+    <button type="button" className="dock-btn studio-action" data-update-link aria-haspopup="dialog" aria-label={label}
+      data-tip={label} data-tip-side="right" onClick={() => open('update')}>
+      <ArrowDownToLine size={20} strokeWidth={1.6} aria-hidden />
+      <span className="studio-update-dot" aria-hidden />
     </button>
-  ));
+  );
 }
 
 export function UpdateSettings() {

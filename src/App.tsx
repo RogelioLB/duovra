@@ -8,6 +8,7 @@ import { useLayout } from './hooks/useLayout';
 import { usePreferences } from './hooks/usePreferences';
 import { TitleBar } from './components/shell/TitleBar';
 import { Sidebar } from './components/sidebar/Sidebar';
+import { Dock } from './components/shell/Dock';
 import { ChatView } from './components/chat/ChatView';
 import { ProjectsView } from './components/projects/ProjectsView';
 import { DialogHost } from './components/ui/Dialog';
@@ -127,7 +128,7 @@ export default function App() {
     return () => window.removeEventListener('keydown', onKey);
   }, []);
 
-  const vars = { '--nav-offset': layout.rail ? '0px' : 'var(--sidebar-w)', '--sidebar-w': `${layout.sidebarW}px`, '--panel-w': `${layout.panelW}px` } as CSSProperties;
+  const vars = { '--sidebar-w': `${layout.sidebarW}px`, '--panel-w': `${layout.panelW}px` } as CSSProperties;
 
   return (
     <MotionConfig reducedMotion={effective === 'reduced' ? 'always' : 'user'}>
@@ -147,6 +148,7 @@ export default function App() {
           ready && (
             <LayoutGroup>
               <div className="app-body relative flex min-h-0 flex-1" data-panel={layout.panelMode}>
+                <Dock openPalette={() => setPalette(true)} />
                 <Sidebar />
                 <motion.main id="workspace-main" tabIndex={-1} layout="position" className="relative flex min-h-0 min-w-0 flex-1">
                   <AnimatePresence mode="wait" initial={false}>

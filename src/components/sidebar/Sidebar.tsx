@@ -1,5 +1,5 @@
 import { AnimatePresence, motion } from 'motion/react';
-import { Archive, ArchiveRestore, ArrowDownToLine, ChevronRight, Copy, CornerUpLeft, Ellipsis, FileDown, Folder, FolderInput, FolderOpen, GitBranch, GitBranchPlus, GitFork, GitMerge, HardDrive, History, MessagesSquare, FolderPlus, MessageSquare, MessageSquarePlus, PanelLeftOpen, Pencil, Pin, PinOff, Settings2, Trash2, Wrench, X } from 'lucide-react';
+import { Archive, ArchiveRestore, ArrowDownToLine, ChevronRight, Copy, CornerUpLeft, Ellipsis, FileDown, Folder, FolderInput, FolderOpen, GitBranch, GitBranchPlus, GitFork, GitMerge, HardDrive, History, FolderPlus, MessageSquare, MessageSquarePlus, Pencil, Pin, PinOff, Trash2, Wrench, X } from 'lucide-react';
 import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type MouseEvent } from 'react';
 import { revealItemInDir } from '@tauri-apps/plugin-opener';
 import { isListed, useStore } from '../../state/store';
@@ -8,10 +8,10 @@ import { Popover, MenuItem, MenuSeparator } from '../ui/Popover';
 import { confirmDialog, promptDialog } from '../ui/Dialog';
 import { AGENT_NAME, displayTitle, fmtRelative, fmtShortRelative } from '../../lib/format';
 import { Mascot } from '../mascot/Mascot';
-import { useLayout } from '../../hooks/useLayout';
-import { DistributionLinks } from '../distribution/Distribution';
-import { SupportLink } from './SupportLink';
-import { ActivityButton } from '../activity/ActivityCenter';
+import { SIDEBAR_W, useLayout } from '../../hooks/useLayout';
+
+/** Separación entre paneles (`--pane-gap`): la barra oculta no deja hueco junto al Dock. */
+const PANE_GAP = 8;
 import { turnPhase, TURN_LABEL } from '../../lib/activity';
 import { SPRING } from '../../lib/motion';
 import { tr } from '../../i18n';
@@ -89,32 +89,32 @@ function WaitDot({ count }: { count: number }) {
   return <span className="tree-wait" role="status" aria-label={label} data-tip={label} />;
 }
 
+/**
+ * Barra de conversaciones (1.0.15): solo proyectos, worktrees y conversaciones con sus acciones. Los
+ * accesos globales están en el Dock. Se oculta aparte del Dock (Ctrl+B); en ventanas estrechas se
+ * abre como cajón superpuesto junto al Dock.
+ */
 export function Sidebar() {
   const { rail, compactNav } = useLayout();
   const drawer = useStore((s) => s.navDrawer);
   const setDrawer = useStore((s) => s.setNavDrawer);
   return (
     <>
-      <motion.aside
-        className="surface-panel sidebar relative z-20 flex shrink-0 flex-col overflow-hidden"
-        initial={false}
-        animate={{ width: rail ? 'var(--sidebar-rail-w)' : 'var(--sidebar-w)' }}
-        transition={{ type: 'spring', bounce: 0, duration: 0.42 }}
-        aria-label={tr('Navegación')}
-      >
-        <AnimatePresence mode="popLayout" initial={false}>
-          <motion.div
-            key={rail ? 'rail' : 'full'}
-            className="flex h-full min-h-0 flex-col"
-            initial={{ opacity: 0, x: rail ? 0 : -8 }}
-            animate={{ opacity: 1, x: 0 }}
-            exit={{ opacity: 0, transition: { duration: 0.08 } }}
-            transition={{ type: 'spring', bounce: 0, duration: 0.32 }}
+      <AnimatePresence initial={false}>
+        {!rail && (
+          <motion.aside
+            key="sidebar"
+            className="surface-panel sidebar relative z-20 flex shrink-0 flex-col overflow-hidden"
+            initial={{ width: 0, opacity: 0, marginInlineStart: -PANE_GAP }}
+            animate={{ width: SIDEBAR_W, opacity: 1, marginInlineStart: 0 }}
+            exit={{ width: 0, opacity: 0, marginInlineStart: -PANE_GAP }}
+            transition={{ type: 'spring', bounce: 0, duration: 0.36 }}
+            aria-label={tr('Conversaciones')}
           >
-            {rail ? <Rail onExpand={compactNav ? () => setDrawer(true) : undefined} /> : <Full />}
-          </motion.div>
-        </AnimatePresence>
-      </motion.aside>
+            <Full />
+          </motion.aside>
+        )}
+      </AnimatePresence>
 
       {compactNav && drawer && <NavigationDrawer close={() => setDrawer(false)} />}
     </>
@@ -139,7 +139,7 @@ function NavigationDrawer({ close }: { close: () => void }) {
     <dialog
       ref={ref}
       className="surface-panel nav-drawer m-0 flex flex-col overflow-hidden p-0"
-      aria-label={tr('Navegación')}
+      aria-label={tr('Conversaciones')}
       onCancel={(event) => {
         event.preventDefault();
         close();
@@ -156,42 +156,10 @@ function NavigationDrawer({ close }: { close: () => void }) {
     >
       <div className="nav-drawer-head flex shrink-0 items-center justify-between px-3 pt-2">
         <span>{tr('Proyectos y conversaciones')}</span>
-        <button ref={closeRef} type="button" className="btn-icon" aria-label={tr('Cerrar navegación')} onClick={close}><X size={16} aria-hidden /></button>
+        <button ref={closeRef} type="button" className="btn-icon" aria-label={tr('Ocultar conversaciones')} onClick={close}><X size={16} aria-hidden /></button>
       </div>
       <Full />
     </dialog>
-  );
-}
-
-function Rail({ onExpand }: { onExpand?: () => void }) {
-  const newConversation = useStore((s) => s.newConversation);
-  const setView = useStore((s) => s.setView);
-  const setSetting = useStore((s) => s.setSetting);
-  const view = useStore((s) => s.view);
-  const settingsOpen = useStore((s) => s.settingsOpen);
-  const expand = onExpand ?? (() => void setSetting('ui.sidebarCollapsed', false));
-  const waiting = useWaiting().size;
-  return (
-    <div className="flex h-full flex-col items-center gap-1.5 py-3">
-      <button data-tip-side="right" className="rail-btn" aria-label={tr('Mostrar proyectos y conversaciones')} data-tip={tr('Mostrar proyectos y conversaciones')} onClick={expand}>
-        <PanelLeftOpen size={17} strokeWidth={1.6} />
-        {waiting > 0 && <span className="rail-wait"><WaitDot count={waiting} /></span>}
-      </button>
-      <span className="rail-sep" aria-hidden />
-      <button data-tip-side="right" className="rail-btn" aria-label={tr('Conversación')} data-tip={tr('Conversación')} aria-pressed={view === 'chat' && !settingsOpen} onClick={() => setView('chat')}>
-        <MessagesSquare size={17} strokeWidth={1.6} />
-      </button>
-      <button data-tip-side="right" className="rail-btn rail-btn-accent" aria-label={tr('Nueva conversación')} data-tip={`${tr('Nueva conversación')} (Ctrl+N)`} onClick={() => void newConversation()}>
-        <MessageSquarePlus size={17} strokeWidth={1.6} />
-      </button>
-      <div className="flex-1" />
-      <ActivityButton rail />
-      <DistributionLinks rail />
-      <SupportLink rail />
-      <button data-tip-side="right" className="rail-btn" aria-label={tr('Ajustes')} data-tip={`${tr('Ajustes')} (Ctrl+,)`} aria-pressed={settingsOpen} onClick={() => setView('settings')}>
-        <Settings2 size={17} strokeWidth={1.6} />
-      </button>
-    </div>
   );
 }
 
@@ -203,8 +171,6 @@ function Full() {
   const gitProjects = useStore((s) => s.gitProjects);
   const newConversation = useStore((s) => s.newConversation);
   const addProject = useStore((s) => s.addProject);
-  const setView = useStore((s) => s.setView);
-  const settingsOpen = useStore((s) => s.settingsOpen);
   const [menu, setMenu] = useState<Menu | null>(null);
   const [expanded, setExpanded] = useState<Record<string, boolean>>({});
   const menuId = useId();
@@ -252,7 +218,7 @@ function Full() {
   };
 
   return (
-    <div className="flex h-full min-h-0 w-[var(--sidebar-full-w,var(--sidebar-w))] min-w-[var(--sidebar-full-w,var(--sidebar-w))] flex-col">
+    <div className="flex h-full min-h-0 w-[var(--sidebar-full-w,var(--sidebar-full))] min-w-[var(--sidebar-full-w,var(--sidebar-full))] flex-col">
       <div className="flex items-center gap-2 px-3 pb-2 pt-3">
         <button className="new-conv-btn flex-1" onClick={() => void newConversation()} disabled={!activeProjectId}>
           <MessageSquarePlus size={16} strokeWidth={1.7} />
@@ -336,15 +302,6 @@ function Full() {
           );
         })}
       </nav>
-
-      <div className="side-foot">
-        <ActivityButton />
-        <SupportLink />
-        <button className="side-link" data-active={settingsOpen || undefined} onClick={() => setView('settings')}>
-          <Settings2 size={16} strokeWidth={1.6} /> {tr('Ajustes')}
-        </button>
-        <DistributionLinks />
-      </div>
 
       <Popover open={menu !== null} onClose={() => setMenu(null)} anchor={menu?.anchor ?? null} point={menu?.point} width={232}
         menuId={menuId} ariaLabel={menu?.anchor.ariaLabel ?? undefined}>

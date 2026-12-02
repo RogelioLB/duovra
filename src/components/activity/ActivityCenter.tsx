@@ -13,7 +13,6 @@ import { api } from '../../lib/ipc';
 import { invoke, listen } from '../../lib/tauriTransport';
 import { useActivityCenter } from '../../state/activityCenter';
 import { useStore } from '../../state/store';
-import { useLayout } from '../../hooks/useLayout';
 import { Popover } from '../ui/Popover';
 import { Mascot } from '../mascot/Mascot';
 import { tr, useTr } from '../../i18n';
@@ -41,27 +40,31 @@ export function useActiveCount(): number {
  * Acceso discreto en la barra lateral: un icono con el número de ejecuciones activas cuando las hay.
  * Abre el Activity Center como superficie flotante (no es un panel permanente).
  */
-export function ActivityButton({ rail }: { rail?: boolean }) {
+/** Punto de apertura a la derecha de un botón del Dock: los paneles no tapan la propia barra. */
+export function besideDock(anchor: HTMLElement | null, align: 'top' | 'bottom' = 'top') {
+  if (!anchor) return undefined;
+  const r = anchor.getBoundingClientRect();
+  return { x: r.right + 12, y: align === 'top' ? r.top : r.bottom };
+}
+
+/** Botón de Actividad del Dock (1.0.15): es el único acceso, en lugar del pie de la barra lateral. */
+export function ActivityButton() {
   const tr = useTr();
   const ref = useRef<HTMLButtonElement>(null);
-  const centerOpen = useActivityCenter((s) => s.open);
-  const layout = useLayout();
-  const drawer = useStore((s) => s.navDrawer);
-  const owner = rail ? layout.rail && !(layout.compactNav && drawer) : !layout.rail || (layout.compactNav && drawer);
-  const open = centerOpen && owner;
+  const open = useActivityCenter((s) => s.open);
   const setOpen = useActivityCenter((s) => s.setOpen);
   const count = useActiveCount();
   const label = count ? tr('Actividad · {n} en curso', { n: count }) : tr('Actividad');
+  const point = useMemo(() => (open ? besideDock(ref.current) : undefined), [open]);
   return (
     <>
-      <button ref={ref} type="button" data-activity-center className={rail ? 'rail-btn' : 'side-link'} data-tip-side={rail ? 'right' : undefined}
-        data-tip={rail ? label : undefined} aria-label={label} aria-expanded={open} aria-haspopup="dialog" data-active={open || undefined}
+      <button ref={ref} type="button" data-activity-center className="dock-btn" data-tip-side="right"
+        data-tip={label} aria-label={label} aria-expanded={open} aria-haspopup="dialog" data-active={open || undefined}
         onClick={() => setOpen(!open)}>
-        <Activity size={rail ? 17 : 16} strokeWidth={1.6} aria-hidden />
-        {!rail && <span className="flex-1 truncate">{tr('Actividad')}</span>}
+        <Activity size={20} strokeWidth={1.6} aria-hidden />
         {count > 0 && <span className="activity-count" aria-hidden>{count}</span>}
       </button>
-      <Popover open={open} onClose={() => setOpen(false)} anchor={ref.current} placement="top-start" role="dialog" width={372}
+      <Popover open={open} onClose={() => setOpen(false)} anchor={ref.current} point={point} role="dialog" width={372}
         ariaLabel={tr('Activity Center')} className="activity-center">
         {open && <ActivityCenterBody close={() => setOpen(false)} />}
       </Popover>

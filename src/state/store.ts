@@ -35,6 +35,7 @@ import type {
 import { getLocale, tr } from '../i18n';
 import { displayTitle } from '../lib/format';
 import { useActivityCenter } from './activityCenter';
+import { useQuota } from './quota';
 import { capLiveOutput } from '../lib/liveOutput';
 
 /** Vista principal. Ajustes ya no es una vista: se superpone a la actual (`settingsOpen`). */
@@ -1508,6 +1509,9 @@ export const useStore = create<State>((set, get) => ({
       case 'rateLimits': {
         // Última instantánea de cuota que entregó la CLI (Claude Code: rate_limit_event).
         if (ev.agent === 'claude') set((st) => ({ settings: { ...st.settings, 'quota.claude': ev.data } }));
+        // Codex (account/rateLimits/updated): actualiza el orbe del Dock si es la cuenta activa.
+        else if (ev.agent === 'codex' && !accountSelectionPending('codex'))
+          useQuota.getState().applyCodexEvent((state.settings['accounts.active.codex'] as string | null | undefined) || null, ev.data);
         return;
       }
       case 'contextNote': {

@@ -4,6 +4,21 @@
  * Ordenado por área para facilitar la revisión.
  */
 export const EN: Record<string, string> = {
+  // 1.0.15 · Dock global y orbes Halo
+  'Ocultar conversaciones': 'Hide conversations',
+  'Mostrar conversaciones': 'Show conversations',
+  'Navegación global': 'Global navigation',
+  'Ayuda': 'Help',
+  'Cuota restante': 'Remaining quota',
+  'Claude Code comunica el uso de la suscripción al terminar cada respuesta. Aparecerá aquí después del primer turno con esta cuenta.': 'Claude Code reports subscription usage at the end of each response. It will appear here after the first turn with this account.',
+  'No se pudo consultar': "Couldn't check",
+  'Cuota de {agent}: {state}': '{agent} quota: {state}',
+  '{window}: {pct} restante': '{window}: {pct} left',
+  'Cuota de {agent}': '{agent} quota',
+  'Actualizar cuota': 'Refresh quota',
+  '{agent} no informa la renovación': "{agent} doesn't report the reset",
+  'Se renovó {date}': 'Reset {date}',
+  'la ventana se renovó desde entonces': 'the window has reset since then',
   // 1.0.15 · Duo Mode: panel unificado
   'Planifica': 'Plans',
   'Construye': 'Builds',
@@ -283,8 +298,6 @@ export const EN: Record<string, string> = {
   'Ajustes': 'Settings',
   'Demostración': 'Demo',
   'Proyectos': 'Projects',
-  'Ocultar barra lateral': 'Hide sidebar',
-  'Mostrar barra lateral': 'Show sidebar',
   'Sin proyecto': 'No project',
   'Añadir carpeta como proyecto': 'Add folder as project',
   'Gestionar proyectos': 'Manage projects',
@@ -305,9 +318,6 @@ export const EN: Record<string, string> = {
   '¿Quitar este proyecto?': 'Remove this project?',
   'Se quitará «{name}» y todas sus conversaciones de la aplicación. La carpeta {path} no se toca.': '“{name}” and all its conversations will be removed from the app. The folder {path} is not touched.',
   'Quitar proyecto': 'Remove project',
-  'Navegación': 'Navigation',
-  'Cerrar navegación': 'Close navigation',
-  'Mostrar proyectos y conversaciones': 'Show projects and conversations',
   'Conversación': 'Conversation',
   'Nueva conversación': 'New conversation',
   'Añadir proyecto': 'Add project',
