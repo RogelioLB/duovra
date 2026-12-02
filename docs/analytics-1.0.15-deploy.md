@@ -1,6 +1,6 @@
-# Analytics compatible con 1.0.15 · preparación del despliegue
+# Analytics compatible con 1.0.15 · despliegue de producción
 
-Estado: **preparado, sin desplegar** (02-12-2026). Hay que desplegarlo **antes** de publicar 1.0.15: los Workers activos (ingestión `4a2e635a`, panel `5d0781e1`) solo admiten 1.0.12, 1.0.13 y 1.0.14, y rechazarían los lotes de 1.0.15.
+Estado: **desplegado y comprobado el 02-12-2026**, antes de publicar 1.0.15. Ingestión `df32d97f-a33b-4b3b-a82b-af42b56da380` (antes `4a2e635a`) y panel `46397cdd-9918-4287-aca0-33a51e0709d7` (antes `5d0781e1`). Comprobación HTTP sin escribir datos: ingestión `GET` 405 y `POST {}` 400; panel `/` 302 y `/api/v1/stats` sin sesión 403. Admiten 1.0.12, 1.0.13, 1.0.14 y 1.0.15. Debajo se conserva la preparación.
 
 ## Cambio
 
