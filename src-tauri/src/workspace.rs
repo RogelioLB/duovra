@@ -713,7 +713,7 @@ mod tests {
 
         // DUO-SEC-0008 intacto: el archivo del almacén no se lee ni se referencia desde el proyecto.
         let linked_file = "node_modules/.pnpm/left-pad@1.3.0/node_modules/left-pad/index.js";
-        let error = ws.read_if_changed(linked_file, None).unwrap_err();
+        let error = ws.read_if_changed(linked_file, None).err().expect("el archivo del almacén se rechaza");
         assert!(format!("{error:#}").contains("hardlink"), "{error:#}");
         assert!(Workspace::references(root, &format!("@\"{linked_file}\"")).is_err());
         assert!(ws.read_if_changed("node_modules/left-pad/index.js", None).is_err(), "tampoco a través de la junction");
