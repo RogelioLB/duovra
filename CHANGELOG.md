@@ -2,6 +2,32 @@
 
 All notable changes to Duovra are documented here. Older entries keep their original language.
 
+## 1.0.15
+
+**Security & Simplicity**
+
+### Español
+
+- **Seguridad reforzada.** Revisión de seguridad completa del lanzamiento de las CLI, los procesos, las rutas de archivos, la comunicación entre la interfaz y la aplicación y la cadena de publicación. Las CLI se inician sin una capa de shell construida a mano; cancelar o agotar el tiempo de una tarea termina todos sus procesos; los archivos de un proyecto enlazados desde fuera de él (hardlinks) no se leen ni se referencian; la barra de Live Preview solo usa sus propias órdenes.
+- **Archivos y carpetas que eliges tú.** Los adjuntos y las carpetas de cuenta solo se aceptan si los eliges en el selector de Windows o los arrastras a la ventana. Los borradores guardados con versiones anteriores siguen funcionando.
+- **Duo Mode en un solo panel.** El botón Duo abre un panel sin submenús con la modalidad, los tres papeles con su modelo y esfuerzo, la revisión del plan y los permisos de Codex; los límites quedan en *Avanzado*. Ajustes → Duo Mode usa el mismo panel para los valores predeterminados.
+- **Dock global.** Una barra vertical siempre visible reúne la navegación (conversaciones, actividad, estadísticas), la actualización, el apoyo, la ayuda y Ajustes. La barra lateral queda solo para las conversaciones y se oculta con Ctrl+B.
+- **Cuota a la vista.** Dos indicadores circulares muestran la cuota restante de Claude Code y de Codex con los datos que ya comunican los proveedores (sin consultas periódicas): verde, ámbar o rojo, y gris si la lectura se ha quedado antigua. Al pulsarlos se ven las ventanas de uso y su renovación.
+- **Publicación más segura.** La compilación y la firma de las versiones se hacen en trabajos separados: la clave de firma nunca está donde se compila el código y solo firma una distribución idéntica a la revisada.
+- **pnpm.** Los proyectos con pnpm funcionan con normalidad; los archivos de `node_modules` que pnpm enlaza desde su almacén global no se abren en el visor del Workbench, por la protección frente a hardlinks.
+- **Estadísticas voluntarias.** Al actualizar se conservan, con su versión de origen, los datos que 1.0.14 dejó pendientes de enviar.
+
+### English
+
+- **Hardened security.** A full security review of how Duovra launches the CLIs, manages processes, resolves file paths, talks between the interface and the app, and builds releases. The CLIs start without a hand-built shell layer; cancelling or timing out a task ends all of its processes; project files hard-linked from outside the project are neither read nor referenced; the Live Preview bar can only use its own commands.
+- **Files and folders you choose.** Attachments and account folders are accepted only when you pick them in the Windows dialog or drag them onto the window. Drafts saved by earlier versions keep working.
+- **Duo Mode in one panel.** The Duo button opens a panel without submenus: mode, the three roles with their model and effort, plan review and Codex permissions; limits live under *Advanced*. Settings → Duo Mode uses the same panel for the defaults.
+- **Global Dock.** An always-visible vertical bar brings together navigation (conversations, activity, statistics), updates, support, help and Settings. The sidebar is now only for conversations and hides with Ctrl+B.
+- **Quota at a glance.** Two round indicators show the remaining Claude Code and Codex quota from the data the providers already report (no polling): green, amber or red, and grey when the reading is out of date. Click one to see each usage window and when it resets.
+- **Safer releases.** Building and signing run as separate jobs: the signing key is never where the code is compiled, and it only signs a distribution identical to the reviewed one.
+- **pnpm.** pnpm projects work normally; `node_modules` files that pnpm hard-links from its global store don't open in the Workbench viewer, because of the hard-link protection.
+- **Voluntary statistics.** Data that 1.0.14 left pending on the device is kept, with its original version, when updating.
+
 ## 1.0.14
 
 **Experience & Efficiency**

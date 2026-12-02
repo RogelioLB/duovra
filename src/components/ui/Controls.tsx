@@ -159,6 +159,7 @@ export function Select({
   id,
   invalid,
   className = '',
+  menuClassName = '',
   align = 'end',
 }: {
   value: string;
@@ -169,6 +170,8 @@ export function Select({
   id?: string;
   invalid?: boolean;
   className?: string;
+  /** Clase extra del menú desplegado (por ejemplo, la variante compacta de los paneles). */
+  menuClassName?: string;
   /** Alineación del menú con el disparador (los controles de Ajustes van a la derecha). */
   align?: 'start' | 'end';
 }) {
@@ -194,7 +197,7 @@ export function Select({
         </RSelect.Icon>
       </RSelect.Trigger>
       <RSelect.Portal container={container ?? undefined}>
-        <RSelect.Content ref={content} className={`gselect-content surface-popup${current?.swatch ? ' gselect-content-swatches' : ''}`} position="popper" side="bottom" align={align} sideOffset={6} collisionPadding={10}>
+        <RSelect.Content ref={content} className={`gselect-content surface-popup${current?.swatch ? ' gselect-content-swatches' : ''}${menuClassName ? ` ${menuClassName}` : ''}`} position="popper" side="bottom" align={align} sideOffset={6} collisionPadding={10}>
           <RSelect.ScrollUpButton className="gselect-scroll"><ChevronUp size={13} /></RSelect.ScrollUpButton>
           <RSelect.Viewport className="gselect-viewport">
             {options.map((o) => (

@@ -1,5 +1,11 @@
 name: Preparar release firmada de Windows
 
+# DUO-SEC-0005: la compilación y la firma son trabajos distintos. `build` compila, prueba y empaqueta
+# SIN acceso a la clave (ni al entorno `release`). `sign` no compila ni ejecuta código de la
+# aplicación: comprueba que el artefacto es exactamente el que produjo `build` (commit y SHA256SUMS
+# transmitidos entre trabajos) y lo firma con la CLI de Tauri bloqueada en package-lock.json.
+# DUO-SEC-0009: todas las acciones están fijadas por SHA completo.
+
 on:
   workflow_dispatch:
     inputs:
@@ -12,18 +18,23 @@ permissions:
   contents: read
 
 jobs:
-  windows:
+  build:
     if: github.ref_name == github.event.repository.default_branch
     runs-on: windows-2025
-    environment: release
+    outputs:
+      stage-sums: ${{ steps.stage.outputs.sums }}
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: '22'
           cache: npm
-      - uses: dtolnay/rust-toolchain@stable
-      - uses: Swatinem/rust-cache@v2
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+        with:
+          toolchain: stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           workspaces: src-tauri
       - name: Verificar la versión solicitada
@@ -41,13 +52,51 @@ jobs:
           node -e "import('./scripts/release/telemetry-regime.mjs').then(m => { const b = m.loadLegalBasis(); const p = m.regimeProblems(b); if (p.length) { console.error(p.join('\n')); process.exit(1); } console.log('Recopilación:', m.collectionReady(b) ? 'autorizada' : 'inerte (pendiente: ' + m.pendingRequirements(b).join(', ') + ')'); console.log('Automáticas:', m.automaticMetrics(b).join(',') || 'ninguna'); })"
       - run: npm ci
       - run: npm test
-      - run: node --test services/analytics/worker.test.mjs services/analytics/google-auth.test.mjs services/analytics/dashboard/model.test.mjs scripts/release/production-endpoints.test.mjs scripts/release/telemetry-regime.test.mjs scripts/release/analytics-config.test.mjs
+      - run: node --test services/analytics/worker.test.mjs services/analytics/google-auth.test.mjs services/analytics/dashboard/model.test.mjs scripts/release/production-endpoints.test.mjs scripts/release/telemetry-regime.test.mjs scripts/release/analytics-config.test.mjs scripts/release/sign-windows.test.mjs scripts/ci/workflow-security.test.mjs
       - run: cargo test --locked --manifest-path src-tauri/Cargo.toml --lib
-      - run: npm run build:windows
+      - run: npm run build:windows -- --stage
+      - name: Huella de la distribución preparada
+        id: stage
+        shell: pwsh
+        env:
+          RELEASE_VERSION: ${{ inputs.version }}
+        run: |
+          $directory = "output/distribution/Duovra-$env:RELEASE_VERSION-stage"
+          $sums = (Get-FileHash -Algorithm SHA256 -LiteralPath (Join-Path $directory 'SHA256SUMS.txt')).Hash.ToLowerInvariant()
+          "sums=$sums" >> $env:GITHUB_OUTPUT
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: Duovra-${{ inputs.version }}-stage
+          path: output/distribution/Duovra-${{ inputs.version }}-stage/*
+          if-no-files-found: error
+          retention-days: 1
+
+  sign:
+    needs: build
+    runs-on: windows-2025
+    environment: release
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      # Sin caché: nada compartido con otros trabajos entra en el entorno de firma.
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: '22'
+      # Solo se usa la CLI de Tauri (integridad de package-lock.json); ningún script de instalación.
+      - run: npm ci --ignore-scripts --no-audit --no-fund
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: Duovra-${{ inputs.version }}-stage
+          path: stage
+      - name: Firmar la distribución revisada
         env:
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
-      - uses: actions/upload-artifact@v4
+          DUOVRA_EXPECTED_COMMIT: ${{ github.sha }}
+          DUOVRA_EXPECTED_STAGE_SUMS: ${{ needs.build.outputs.stage-sums }}
+        run: node scripts/release/sign-windows.mjs stage output/distribution/Duovra-${{ inputs.version }}
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: Duovra-${{ inputs.version }}-windows-x64
           path: output/distribution/Duovra-${{ inputs.version }}/*

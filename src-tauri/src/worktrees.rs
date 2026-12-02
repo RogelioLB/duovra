@@ -54,7 +54,7 @@ pub async fn git(dir: &Path, args: &[&str], timeout: Duration) -> Result<GitOut>
         .args(args)
         .stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped())
         .kill_on_drop(true);
-    let mut child = command.spawn().context("No se pudo iniciar Git")?;
+    let mut child = crate::process_tree::spawn(&mut command).context("No se pudo iniciar Git")?;
     // DUO-AUD-0063: se lee como mucho el límite más un byte de cada canal. Si uno lo supera, Git se
     // detiene en el acto (no queda bloqueado escribiendo en una tubería llena hasta el timeout) y
     // la salida truncada nunca se devuelve como completa. Los errores de lectura se propagan.

@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// QA visual de Duo Mode (1.0.13) con el IPC simulado de desarrollo (src/dev/mockDuo.ts).
+// QA visual de Duo Mode (1.0.13; panel unificado de 1.0.15) con el IPC simulado de desarrollo (src/dev/mockDuo.ts).
 // Recorre escenas de la máquina de estados, tamaños de ventana, escalas de texto, idiomas y matices;
 // abre el menú de Duo del compositor, Ajustes → Duo Mode y Activity Center. Falla si hay errores de
 // página, contenido de Duo fuera de su contenedor o textos de una línea cortados sin elipsis.
@@ -27,7 +27,7 @@ async function open(page, query) {
 async function layoutIssues(page) {
   return page.evaluate(() => {
     const issues = [];
-    const roots = [...document.querySelectorAll('.duo-card, .duo-btn, .duo-menu, .duo-transfer, .ac-duo, .duo-role-chip')];
+    const roots = [...document.querySelectorAll('.duo-card, .duo-btn, .duo-menu, .duo-transfer, .ac-duo, .duo-role-chip, .duo-config')];
     for (const root of roots) {
       const r = root.getBoundingClientRect();
       if (r.width === 0) continue;
@@ -57,6 +57,8 @@ async function shot(page, name, locator) {
   else await page.screenshot({ path, animations: 'disabled' });
   return path;
 }
+
+const shotNow = (page, name) => page.screenshot({ path: resolve(outDir, `${name}.png`), animations: 'disabled' });
 
 async function check(name, run) {
   const errors = [];
@@ -91,8 +93,79 @@ try {
     fn: async (p) => {
       await open(p, 'duoon=1');
       await p.locator('.duo-btn').click();
-      await p.getByRole('menu', { name: 'Duo Mode' }).waitFor();
+      await p.getByRole('dialog', { name: 'Duo Mode' }).waitFor();
       await p.waitForTimeout(300);
+    },
+  });
+  // 1.0.15: panel unificado. Los desplegables y las confirmaciones no cierran el panel.
+  await check('panel-interacciones', {
+    fn: async (p) => {
+      await open(p, 'duoon=1');
+      await p.locator('.duo-btn').click();
+      const panel = p.getByRole('dialog', { name: 'Duo Mode' });
+      await panel.waitFor();
+      if (await panel.getByRole('menu').count()) throw new Error('El panel no debe contener submenús');
+      // Modelo del constructor: elegir otro modelo mantiene el panel abierto y actualiza la cadena.
+      await panel.getByRole('combobox', { name: /^Modelo: Construye/ }).click();
+      await p.getByRole('option', { name: 'GPT-6-Luna' }).click();
+      await p.waitForTimeout(300);
+      if (!(await panel.isVisible())) throw new Error('Elegir un modelo cerró el panel');
+      if (!/Luna/.test(await p.locator('.duo-btn-chain').innerText())) throw new Error('La cadena no refleja el modelo elegido');
+      // Escape cierra primero el desplegable, no el panel.
+      await panel.getByRole('combobox', { name: /^Esfuerzo: Planifica/ }).click();
+      await p.getByRole('listbox').waitFor();
+      await p.keyboard.press('Escape');
+      await p.waitForTimeout(250);
+      if (!(await panel.isVisible())) throw new Error('Escape en un desplegable cerró el panel');
+      // Modalidad Rápido: la fila del revisor queda atenuada y la cadena pierde el tercer modelo.
+      await panel.getByRole('radio', { name: 'Rápido' }).click();
+      if (!(await panel.locator('.duo-agent[data-idle]').count())) throw new Error('El revisor debe atenuarse en Rápido');
+      // Aprobación manual por defecto; al desactivarla aparece la advertencia.
+      const approval = panel.getByRole('switch', { name: 'Revisar el plan antes de construir' });
+      if ((await approval.getAttribute('aria-checked')) !== 'true') throw new Error('La aprobación manual debe estar activa por defecto');
+      await approval.click();
+      await panel.locator('.duo-config-warn').first().waitFor();
+      await approval.click();
+      // Permisos sensibles: piden confirmación en el sitio y Cancelar no cambia nada.
+      const sandbox = panel.getByRole('combobox', { name: 'Sandbox · qué puede tocar' });
+      await sandbox.click();
+      const list = p.getByRole('listbox');
+      const box = await list.boundingBox();
+      if (!box || box.height > 240) throw new Error(`Desplegable demasiado alto: ${box?.height}px`);
+      await p.getByRole('option', { name: /Acceso completo/ }).click();
+      await panel.getByText('¿Reducir las protecciones?').waitFor();
+      await p.waitForTimeout(350);
+      await shotNow(p, 'panel-confirmacion-permisos');
+      await panel.getByRole('button', { name: 'Cancelar' }).click();
+      if (!/Escritura en el proyecto/.test(await sandbox.innerText())) throw new Error('Cancelar no debe cambiar los permisos');
+      // El desplegable de modelos no supera la altura compacta.
+      await panel.getByRole('combobox', { name: /^Modelo: Planifica/ }).click();
+      const models = await p.getByRole('listbox').boundingBox();
+      if (!models || models.height > 240) throw new Error(`Desplegable de modelos demasiado alto: ${models?.height}px`);
+      await p.keyboard.press('Escape');
+      await panel.getByRole('button', { name: 'Avanzado' }).click();
+      await panel.getByRole('combobox', { name: 'Duración máxima' }).waitFor();
+      await p.waitForTimeout(400);
+    },
+  });
+  await check('panel-teclado', {
+    fn: async (p) => {
+      await open(p, 'duoon=1');
+      await p.locator('.duo-btn').focus();
+      await p.keyboard.press('Enter');
+      const panel = p.getByRole('dialog', { name: 'Duo Mode' });
+      await panel.waitFor();
+      await p.waitForTimeout(300);
+      const seen = [];
+      for (let i = 0; i < 8; i++) {
+        await p.keyboard.press('Tab');
+        seen.push(await p.evaluate(() => document.activeElement?.getAttribute('aria-label') || document.activeElement?.getAttribute('role') || document.activeElement?.textContent?.trim().slice(0, 20)));
+      }
+      if (!(await panel.isVisible())) throw new Error(`Tab cerró el panel antes de tiempo: ${seen.join(' | ')}`);
+      if (!seen.some((x) => /^Modelo: /.test(x ?? ''))) throw new Error(`Los modelos no son alcanzables con Tab: ${seen.join(' | ')}`);
+      await p.keyboard.press('Escape');
+      await p.waitForTimeout(250);
+      if (await panel.isVisible()) throw new Error('Escape debe cerrar el panel');
     },
   });
   // Detalles, petición de cambios y reanudación con confirmación.
@@ -116,10 +189,10 @@ try {
   });
   // Ajustes y Activity Center.
   await check('ajustes-duo', {
-    fn: async (p) => { await open(p, 'duoon=1'); await p.getByRole('button', { name: /^Ajustes$/ }).first().click(); const dialog = p.locator('dialog[open], [role="dialog"]').filter({ hasText: 'Ajustes' }).first(); await dialog.getByText('Duo Mode', { exact: true }).first().click(); await p.locator('.settings-content').getByText('Cómo trabaja Duo').waitFor(); await p.waitForTimeout(500); },
+    fn: async (p) => { await open(p, 'duoon=1'); await p.getByRole('button', { name: /^Ajustes$/ }).first().click(); const dialog = p.locator('dialog[open], [role="dialog"]').filter({ hasText: 'Ajustes' }).first(); await dialog.getByText('Duo Mode', { exact: true }).first().click(); await p.locator('.settings-content .duo-config').waitFor(); await p.waitForTimeout(500); },
   });
   await check('ajustes-duo-ingles', {
-    fn: async (p) => { await open(p, 'duoon=1&lang=en'); await p.getByRole('button', { name: /^Settings$/ }).first().click(); const dialog = p.locator('dialog[open], [role="dialog"]').filter({ hasText: 'Settings' }).first(); await dialog.getByText('Duo Mode', { exact: true }).first().click(); await p.locator('.settings-content').getByText('How Duo works').waitFor(); await p.waitForTimeout(500); },
+    fn: async (p) => { await open(p, 'duoon=1&lang=en'); await p.getByRole('button', { name: /^Settings$/ }).first().click(); const dialog = p.locator('dialog[open], [role="dialog"]').filter({ hasText: 'Settings' }).first(); await dialog.getByText('Duo Mode', { exact: true }).first().click(); await p.locator('.settings-content').getByText('Default mode').waitFor(); await p.waitForTimeout(500); },
   });
   await check('activity-center', {
     fn: async (p) => { await open(p, 'duo=building'); await p.getByRole('button', { name: /^Actividad/ }).first().click(); await p.locator('.ac-duo').first().waitFor(); await p.waitForTimeout(300); },
@@ -132,6 +205,8 @@ try {
   await check('ingles-aprobacion', { fn: (p) => open(p, 'duo=approval&lang=en') });
   await check('ingles-completado', { fn: async (p) => { await open(p, 'duo=incomplete&lang=en'); await p.locator('.duo-expand').click(); await p.waitForTimeout(400); } });
   await check('ingles-menu', { fn: async (p) => { await open(p, 'duoon=1&lang=en'); await p.locator('.duo-btn').click(); await p.waitForTimeout(400); } });
+  await check('panel-ventana-minima-720x560', { viewport: { width: 720, height: 560 }, fn: async (p) => { await open(p, 'duoon=1'); await p.locator('.duo-btn').click(); await p.waitForTimeout(400); } });
+  await check('panel-escala-texto-125', { fn: async (p) => { await open(p, 'duoon=1&scale=1.25'); await p.locator('.duo-btn').click(); await p.waitForTimeout(400); } });
   await check('matiz-alternativo', { fn: (p) => open(p, 'duo=building&hue=cyan') });
   await check('movimiento-reducido', {
     fn: async (p) => { await p.emulateMedia({ reducedMotion: 'reduce' }); await open(p, 'duo=reviewing'); },

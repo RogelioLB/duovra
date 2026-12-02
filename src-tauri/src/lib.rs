@@ -15,9 +15,11 @@ mod detect;
 mod duo;
 mod distribution;
 mod export;
+mod grants;
 mod importer;
 mod live_preview;
 mod notify;
+mod process_tree;
 mod qa_isolation;
 mod telemetry;
 mod util;
@@ -71,6 +73,8 @@ pub fn run() {
         .manage(backup::RestoreSelection::default())
         .manage(notify::Delivered::default())
         .manage(live_preview::LivePreview::default())
+        .manage(grants::AccountDirs::default())
+        .manage(grants::Attachments::default())
         .setup(|app| {
             if let Some(session) = qa_isolation::current() {
                 app.manage(telemetry::Telemetry::new(None, &app.config().identifier, app.handle().clone()));
@@ -133,6 +137,21 @@ pub fn run() {
             // Las ventanas independientes de Live Preview no sobreviven a la principal.
             if window.label() == "main" && matches!(event, tauri::WindowEvent::Destroyed) {
                 live_preview::close_all(window.app_handle());
+            }
+            // DUO-SEC-0003: lo que el usuario arrastra a la ventana principal queda autorizado como
+            // adjunto antes de que la interfaz reciba el evento (Tauri emite y después llama aquí, en
+            // el mismo turno del bucle; la petición IPC de la interfaz llega después).
+            if let tauri::WindowEvent::DragDrop(tauri::DragDropEvent::Drop { paths, .. }) = event {
+                if window.label() == "main" {
+                    window.state::<grants::Attachments>().0.grant(paths.iter().cloned());
+                }
+            }
+        })
+        .on_webview_event(|webview, event| {
+            if let tauri::WebviewEvent::DragDrop(tauri::DragDropEvent::Drop { paths, .. }) = event {
+                if webview.label() == "main" {
+                    webview.state::<grants::Attachments>().0.grant(paths.iter().cloned());
+                }
             }
         })
         .invoke_handler({
@@ -216,6 +235,7 @@ pub fn run() {
             commands::insights_usage,
             commands::insights_timeline,
             commands::add_account,
+            commands::pick_account_dir,
             commands::remove_account,
             commands::send_message,
             commands::submit_message,
@@ -233,6 +253,7 @@ pub fn run() {
             commands::workspace_git_status,
             commands::workspace_git_diff,
             commands::inspect_attachments,
+            commands::pick_attachments,
             export::export_conversation,
             backup::backup_create,
             backup::backup_pick_restore,
@@ -270,7 +291,19 @@ pub fn run() {
         // Defensa en profundidad: además de las capacidades por WebView, solo la interfaz de Duovra
         // invoca comandos. Las páginas de Live Preview (`lp-*`) no pueden invocar ninguno.
         move |invoke: tauri::ipc::Invoke| {
-            let allowed = live_preview::ipc_allowed(invoke.message.webview_ref().label(), invoke.message.command());
+            // DUO-SEC-0006: la barra se autoriza por identidad exacta (registrada y con el origen de
+            // la ventana principal) y por el espacio de su etiqueta, no por prefijos.
+            let view = invoke.message.webview_ref();
+            let space = match invoke.message.payload() {
+                tauri::ipc::InvokeBody::Json(args) => args.get("space").and_then(|s| s.as_str()).map(str::to_owned),
+                _ => None,
+            };
+            let trusted_bar = live_preview::bar_registered(view.label()) && {
+                let origin = |url: tauri::Url| (url.scheme().to_owned(), url.host_str().map(str::to_owned), url.port_or_known_default());
+                let main = view.app_handle().get_webview("main").and_then(|m| m.url().ok()).map(origin);
+                main.is_some() && view.url().ok().map(origin) == main
+            };
+            let allowed = live_preview::ipc_allowed(view.label(), invoke.message.command(), space.as_deref(), trusted_bar);
             if !allowed {
                 invoke.resolver.reject("Comando no permitido desde esta vista.");
                 return true;

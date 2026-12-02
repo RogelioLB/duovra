@@ -27,6 +27,7 @@ import { openUrl, revealItemInDir } from '@tauri-apps/plugin-opener';
 import { accountSelectionPending, catalogModels, useStore, type SettingsSection } from '../../state/store';
 import { RequestEpoch } from '../../lib/requestEpoch';
 import { api, errorText } from '../../lib/ipc';
+import { useQuota } from '../../state/quota';
 import type { AgentId, Intensity } from '../../lib/types';
 import { DEFAULT_BACKGROUND } from '../../lib/background';
 import { saveBackgroundPreferences } from '../../state/backgroundPreferences';
@@ -685,9 +686,9 @@ function AccountCard({ agent }: { agent: AgentId }) {
   const add = async () => {
     const label = await promptDialog({ title: tr('Nueva cuenta de {agent}', { agent: AGENT_NAME[agent] }), body: tr('Ponle un nombre y elige después una carpeta vacía donde la CLI guardará su configuración.'), confirmLabel: tr('Elegir carpeta'), placeholder: tr('Trabajo, personal…') });
     if (!label) return;
-    const dir = await openDialog({ directory: true, title: tr('Carpeta de configuración de la cuenta') });
-    if (!dir || Array.isArray(dir)) return;
     try {
+      const dir = await api.pickAccountDir(tr('Carpeta de configuración de la cuenta'));
+      if (!dir) return;
       const r = await api.addAccount(agent, label, dir);
       setAccounts(r.accounts);
     } catch (e) {
@@ -844,7 +845,11 @@ function Usage() {
     if (switching) return;
     const token = reads.begin();
     const publish = (value: Record<string, unknown>) => {
-      if (reads.isCurrent(token) && (useStore.getState().settings['accounts.active.codex'] || null) === active && !accountSelectionPending('codex')) setLimits(value);
+      if (reads.isCurrent(token) && (useStore.getState().settings['accounts.active.codex'] || null) === active && !accountSelectionPending('codex')) {
+        setLimits(value);
+        // 1.0.15: la misma lectura actualiza el orbe Halo del Dock.
+        useQuota.getState().publishCodex(active, value as Record<string, unknown> | { error: string });
+      }
       reads.finish(token);
     };
     void api.codexRateLimits(active).then(publish, e => publish({ error: errorText(e) }));

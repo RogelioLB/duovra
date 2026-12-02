@@ -35,9 +35,9 @@ validateTicket(preflight,{root,parentPid:process.ppid});
 const criticalFloor=mode==='build'?384:512;
 assert(preflight.profile==='standard'&&preflight.operation===mode&&freemem()>=criticalFloor*1024**2,'QA: preflight incompatible o memoria crítica');
 const git=args=>execFileSync('git',args,{cwd:root,encoding:'utf8',windowsHide:true}).trim();
-// 1.0.14: rama de Experience & Efficiency sobre la base acreditada (main 4d2b3f9). La procedencia del
+// 1.0.15: rama de Security & Simplicity sobre la base acreditada (main 4d2b3f9). La procedencia del
 // binario la acredita el resumen de fuentes (sourceDigest) del build propio, no un commit fijo.
-assert(git(['branch','--show-current'])==='feat/duovra-1.0.14','QA: worktree no autorizado');
+assert(git(['branch','--show-current'])==='feat/duovra-1.0.15','QA: worktree no autorizado');
 execFileSync('git',['merge-base','--is-ancestor','4d2b3f9','HEAD'],{cwd:root,windowsHide:true});
 assert(realpathSync(git(['rev-parse','--show-toplevel']))===realpathSync(root));
 const hashFile=async path=>{
@@ -380,10 +380,16 @@ try {
       assert.match(chain,/Opus.*Sol.*Opus/,'cadena: '+chain);
       await shotDuo('compositor');
       await page.evaluate(()=>document.querySelector('.duo-btn').click());
-      // 1.0.14 (incidencia 7): el menú resume los papeles en una línea; ningún modelo no disponible.
-      const menu=await until(()=>page.evaluate(()=>{const m=document.querySelector('.duo-menu');const line=m?.querySelector('.duo-chain-line')?.textContent?.trim();return line?[{text:line,warn:!!m.querySelector('.duo-warn')}]:null;}),'menú Duo',8000);
-      assert(/Opus.*Sol.*Opus/.test(menu[0].text)&&!menu[0].warn,'papeles: '+JSON.stringify(menu));
-      assert(await clickText('.duo-menu [role="menuitemradio"]',/^Con revisión/),'modalidad Con revisión (antes «Verificado»)');
+      // 1.0.15 (Simplicity): panel único con modalidad, tres papeles con modelo y esfuerzo, aprobación y permisos.
+      const menu=await until(()=>page.evaluate(()=>{const m=document.querySelector('.duo-menu .duo-config');const rows=[...(m?.querySelectorAll('.duo-agent')??[])].map(r=>({text:r.textContent.trim(),status:r.dataset.status}));return rows.length===3&&rows.every(r=>r.status&&r.status!=='loading')?rows.map(r=>({...r,warn:!!document.querySelector('.duo-menu .duo-warn')})):null;}),'panel Duo',8000);
+      assert(/opus/i.test(menu[0].text)&&/sol/i.test(menu[1].text)&&/opus/i.test(menu[2].text)&&menu.every(r=>r.status==='ok'&&!r.warn),'papeles: '+JSON.stringify(menu));
+      const panelText=await page.evaluate(()=>document.querySelector('.duo-menu').textContent);
+      assert(/Modalidad/.test(panelText)&&/Agentes y modelos/.test(panelText)&&/Revisar el plan antes de construir/.test(panelText)&&/Permisos de Codex/.test(panelText)&&/Avanzado/.test(panelText),'secciones del panel: '+panelText);
+      assert(!await page.evaluate(()=>!!document.querySelector('.duo-menu [role="menu"], .duo-menu [role="menuitem"]')),'sin submenús');
+      assert(await clickText('.duo-menu [role="radio"]',/^Con revisión/),'modalidad Con revisión');
+      await until(()=>page.evaluate(()=>[...document.querySelectorAll('.duo-menu [role="radio"]')].find(b=>/^Con revisión/.test(b.textContent.trim()))?.getAttribute('aria-checked')==='true'),'modalidad marcada',5000);
+      const manual=await page.evaluate(()=>document.querySelector('.duo-menu [role="switch"][aria-label="Revisar el plan antes de construir"]')?.getAttribute('aria-checked'));
+      assert.equal(manual,'true','aprobación manual por defecto');
       await page.evaluate(()=>{if(!document.querySelector('.duo-menu'))document.querySelector('.duo-btn').click();});
       await until(()=>page.evaluate(()=>!!document.querySelector('.duo-menu')),'menú abierto para la captura',5000);
       await shotDuo('menu');
@@ -474,12 +480,12 @@ try {
       await page.keyboard.press('Control+Comma');
       await until(()=>page.evaluate(()=>!!document.querySelector('.settings-dialog[open]')),'ajustes',8000);
       await until(()=>nav(/^Duo Mode$/),'sección Duo Mode',5000);
-      await until(()=>page.evaluate(()=>/Cómo trabaja Duo/.test(document.querySelector('.settings-dialog').innerText)),'Ajustes de Duo',5000);
+      await until(()=>page.evaluate(()=>!!document.querySelector('.settings-dialog .duo-config')&&/Modalidad predeterminada/.test(document.querySelector('.settings-dialog').textContent)&&document.querySelectorAll('.settings-dialog .duo-agent').length===3),'Ajustes de Duo (panel unificado)',5000);
       await shotDuo('ajustes');
       await until(()=>nav(/^Apariencia$/),'Apariencia',5000);
       await until(()=>clickText('.settings-dialog [role="radio"]',/^English$/),'English',5000);
       await until(()=>nav(/^Duo Mode$/),'Duo Mode (EN)',5000);
-      await until(()=>page.evaluate(()=>/How Duo works/.test(document.querySelector('.settings-dialog').innerText)),'Duo en inglés',5000);
+      await until(()=>page.evaluate(()=>/Default mode/.test(document.querySelector('.settings-dialog').textContent)&&/Agents and models/.test(document.querySelector('.settings-dialog').textContent)),'Duo en inglés',5000);
       await shotDuo('ajustes-en');
       await page.keyboard.press('Escape');
       await until(()=>page.evaluate(()=>!document.querySelector('.settings-dialog[open]')),'cierre de ajustes',5000);
@@ -488,7 +494,7 @@ try {
       assert(/stop|cancel/i.test(label),'estado en inglés: '+label);
       await shotDuo('tarjeta-en');
       await page.evaluate(()=>document.querySelector('.duo-btn')?.click());
-      await until(()=>page.evaluate(()=>/Start without waiting for my approval/.test(document.querySelector('.duo-menu')?.textContent??'')),'menú Duo en inglés',5000);
+      await until(()=>page.evaluate(()=>/Review the plan before building/.test(document.querySelector('.duo-menu')?.textContent??'')&&/Codex permissions/.test(document.querySelector('.duo-menu')?.textContent??'')),'panel Duo en inglés',5000);
       await shotDuo('menu-en');
       await page.keyboard.press('Escape');
       await until(()=>page.evaluate(()=>!document.querySelector('.duo-menu')),'cierre del menú Duo en inglés',5000);
@@ -518,7 +524,7 @@ try {
       await until(async()=>{
         if(await page.evaluate(()=>!document.querySelector('.duo-btn[data-on]')))return true;
         if(!await page.evaluate(()=>!!document.querySelector('.duo-menu')))await page.evaluate(()=>document.querySelector('.duo-btn').click());
-        await clickText('.duo-menu [role="menuitem"], .duo-menu [role="menuitemradio"]',/^(Desactivar Duo Mode|Turn off Duo Mode)$/);return false;
+        await page.evaluate(()=>document.querySelector('.duo-menu .duo-config-head [role="switch"]')?.click());return false;
       },'Duo desactivado',10000);
       const name=agent==='claude'?/^Claude Code$/:/^Codex$/;
       await until(async()=>{
@@ -731,10 +737,10 @@ try {
       await closeOverlays();
       await newDuoChat();
       await page.evaluate(()=>document.querySelector('.duo-btn').click());
-      const menu=await until(()=>page.evaluate(()=>document.querySelector('.duo-menu')?.innerText??null),'menú Duo',8000);
-      assert(/Empezar sin esperar mi aprobación/.test(menu)&&/Permisos de Codex/.test(menu),'menú: '+menu);
+      const menu=await until(()=>page.evaluate(()=>document.querySelector('.duo-menu')?.textContent??null),'menú Duo',8000);
+      assert(/Revisar el plan antes de construir/.test(menu)&&/Permisos de Codex/.test(menu),'menú: '+menu);
       await shot14('duo-menu');
-      assert(await clickText('.duo-menu [role="menuitemradio"], .duo-menu [role="menuitem"]',/^Empezar sin esperar mi aprobación/),'aprobación automática visible');
+      assert(await page.evaluate(()=>{const s=document.querySelector('.duo-menu [role="switch"][aria-label="Revisar el plan antes de construir"]');if(!s||s.getAttribute('aria-checked')!=='true')return false;s.click();return true;}),'aprobación automática visible');
       await until(async()=>(await invoke('bootstrap')).settings['duo.approval']==='auto','aprobación automática guardada',5000);
       await closeOverlays();
       const marker='QA-1014-DUO-'+crypto.randomUUID();
@@ -795,6 +801,81 @@ try {
       assert(/Estadísticas opcionales/.test(sections.data),'controles de privacidad visibles');
       assert(!/comunicado por el proveedor|estimado por la CLI/.test(sections.statistics+sections.accounts),'sin procedencia técnica');
       result.v1014.settings=Object.fromEntries(Object.entries(sections).map(([k,v])=>[k,v.slice(0,400)]));
+    });
+    // ---------------- 1.0.15 · Security & Simplicity en la aplicación compilada ----------------
+    result.v1015={};
+    const shot15=name=>page.screenshot({path:join(out,basename(evidence,'.json')+'-1015-'+name+'.png')});
+    await step('1.0.15 · Dock global, orbes Halo y accesos sin duplicar',async()=>{
+      await closeOverlays();
+      const dock=await until(()=>page.evaluate(()=>{
+        const d=document.querySelector('nav.dock');if(!d)return null;
+        const r=d.getBoundingClientRect();
+        const labels=[...d.querySelectorAll('.dock-btn, .halo-orb')].map(b=>b.getAttribute('aria-label')??'');
+        const orbs=[...d.querySelectorAll('.halo-orb')].map(o=>({agent:o.dataset.agent,state:o.dataset.state}));
+        const dup=['[data-activity-center]','[data-support-link]','[data-update-link]','.side-foot','.rail-btn'].filter(s=>[...document.querySelectorAll(s)].some(e=>!e.closest('.dock')));
+        return orbs.every(o=>o.state&&o.state!=='loading')?{width:r.width,labels,orbs,dup}:null;
+      }),'Dock con orbes resueltos',15000);
+      assert(Math.abs(dock.width-56)<=0.5,'anchura del Dock: '+dock.width);
+      for(const re of [/^(Ocultar|Mostrar) conversaciones$/,/^Conversación$/,/^Estadísticas$/,/^Ayuda$/,/^Ajustes$/])
+        assert(dock.labels.some(l=>re.test(l)),'acceso '+re+' en '+JSON.stringify(dock.labels));
+      assert(!dock.labels.some(l=>/^(Proyectos|Cuentas)/.test(l)),'Proyectos y Cuentas fuera del Dock');
+      assert.deepEqual(dock.orbs.map(o=>o.agent),['claude','codex']);
+      assert.deepEqual(dock.dup,[],'accesos duplicados fuera del Dock');
+      await shot15('dock');
+      // Cada orbe abre su panel con estado legible (los fixtures no inventan cuota: vacío o error son válidos).
+      for(const agent of ['claude','codex']){
+        await page.evaluate(a=>document.querySelector(`.halo-orb[data-agent="${a}"]`).click(),agent);
+        const panel=await until(()=>page.evaluate(()=>document.querySelector('.halo-panel-body')?.textContent?.trim()||null),'panel de cuota '+agent,5000);
+        assert(new RegExp(agent==='claude'?'Claude Code':'Codex').test(panel),'panel '+agent+': '+panel);
+        await shot15('orbe-'+agent);
+        await page.keyboard.press('Escape');
+        await until(()=>page.evaluate(()=>!document.querySelector('.halo-panel-body')),'cierre del panel '+agent,5000);
+      }
+      // Ctrl+B oculta y muestra la barra de conversaciones desde el Dock.
+      const shown=()=>page.evaluate(()=>!!document.querySelector('aside.sidebar, .sidebar'));
+      const before=await shown();
+      await page.evaluate(()=>[...document.querySelectorAll('.dock .dock-btn')].find(b=>/conversaciones$/.test(b.getAttribute('aria-label')??''))?.click());
+      await until(async()=>(await shown())!==before,'conmutador de conversaciones',5000);
+      await page.evaluate(()=>[...document.querySelectorAll('.dock .dock-btn')].find(b=>/conversaciones$/.test(b.getAttribute('aria-label')??''))?.click());
+      await until(async()=>(await shown())===before,'conversaciones restauradas',5000);
+      // Estadísticas abre su sección de Ajustes; Ajustes no reabre en ella.
+      await page.evaluate(()=>document.querySelector('.dock .dock-btn[aria-label="Estadísticas"]').click());
+      await until(()=>page.evaluate(()=>!!document.querySelector('.settings-dialog[open]')&&document.querySelector('.dock .dock-btn[aria-label="Estadísticas"]').getAttribute('aria-current')==='page'),'Estadísticas desde el Dock',8000);
+      await shot15('estadisticas');
+      await closeSettings();
+      result.v1015.dock={labels:dock.labels,orbs:dock.orbs};
+    });
+    await step('1.0.15 · arrastre real de archivos y autorización de adjuntos (DUO-SEC-0003)',async()=>{
+      await newChat14('claude');
+      // Dentro del proyecto sintético: el contrato aislado no admite adjuntos de otras rutas.
+      const dropDir=join(spec.root,'project','arrastre');mkdirSync(dropDir,{recursive:true});
+      const dropped=join(dropDir,'arrastrado.txt'),other=join(dropDir,'no-arrastrado.txt');
+      writeFileSync(dropped,'Adjunto arrastrado en la QA nativa 1.0.15\n');writeFileSync(other,'No autorizado\n');
+      // Registro de avisos desde antes de soltar (un rechazo del backend aparece como toast y caduca).
+      await page.evaluate(()=>{window.__qaDropToasts=[];new MutationObserver(()=>{for(const t of document.querySelectorAll('.toast')){const x=t.textContent.trim();if(!window.__qaDropToasts.includes(x))window.__qaDropToasts.push(x);}}).observe(document.querySelector('.toast-stack')??document.body,{childList:true,subtree:true,characterData:true});});
+      // Arrastre OLE real desde otro proceso sobre la ventana de Duovra (WebView2 → Tauri DragDropEvent).
+      const outcome=execFileSync('powershell.exe',['-NoProfile','-STA','-NonInteractive','-ExecutionPolicy','Bypass','-File',resolve(here,'drop-files.ps1'),'-TargetPid',String(result.pid),'-Paths',dropped],{encoding:'utf8',timeout:60000,windowsHide:true}).trim();
+      result.v1015.dropOutcome=outcome;
+      const diagnose=async()=>{
+        const convs=(await invoke('bootstrap')).conversations.slice(0,4);
+        result.v1015.dropDiagnosis=await Promise.all(convs.map(async c=>({id:c.id,title:c.title,draftAttachments:c.draftAttachments,inspect:await invoke('inspect_attachments',{conversationId:c.id,paths:[dropped]}).catch(e=>String(e))})));
+        result.v1015.dropToasts=await page.evaluate(()=>window.__qaDropToasts);
+        persist();
+      };
+      const chip=await until(()=>page.evaluate(()=>[...document.querySelectorAll('.attach-chip')].map(c=>c.textContent.trim()).find(t=>t.includes('arrastrado.txt'))??null),'adjunto arrastrado en el compositor ('+outcome+')',15000).catch(async error=>{
+        await diagnose();throw error;
+      });
+      await shot15('adjunto-arrastrado');
+      // El backend solo acepta el borrador si la ruta quedó autorizada por el arrastre (set_draft_attachments).
+      const conv=await until(async()=>(await invoke('bootstrap')).conversations.find(x=>(x.draftAttachments??[]).some(p=>p.toLowerCase()===dropped.toLowerCase()))?.id??null,'borrador con el adjunto arrastrado aceptado por el backend',10000).catch(async error=>{await diagnose();throw error;});
+      const seen=await invoke('inspect_attachments',{conversationId:conv,paths:[dropped,other]});
+      assert.equal(seen[0].exists,true,'metadatos del arrastrado: '+JSON.stringify(seen));
+      assert.equal(seen[1].unavailable,true,'sin metadatos de lo no arrastrado: '+JSON.stringify(seen));
+      const denied=await invoke('set_draft_attachments',{conversationId:conv,paths:[dropped,other]}).then(()=>null,e=>String(e));
+      assert(denied&&/Adjunto no autorizado/.test(denied),'borrador con ruta ajena rechazado: '+denied);
+      result.v1015.attachments={chip,inspect:seen.map(s=>({exists:s.exists??null,unavailable:s.unavailable??null})),denied:denied.slice(0,120)};
+      // Se retira el adjunto para no arrastrarlo a otros pasos.
+      await page.evaluate(()=>document.querySelector('.attach-chip button, .attach-chip [aria-label^="Quitar"]')?.click());
     });
     result.status='native-smoke-passed';
   }

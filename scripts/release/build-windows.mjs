@@ -1,7 +1,14 @@
 // Empaqueta la distribución de Windows. Solo escribe artefactos locales.
+//
+// Modos:
+// - sin argumentos: build de producción firmada en un paso (uso local con la clave disponible);
+// - --stage: build de producción SIN clave de firma, para firmarla después en un trabajo aislado
+//   (sign-windows.mjs, DUO-SEC-0005). Misma configuración de producción: solo faltan el .sig y
+//   latest.json;
+// - --unsigned: build local sin endpoints ni actualizador.
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { createHash, createPublicKey, verify } from 'node:crypto';
+import { createHash } from 'node:crypto';
 import { copyFileSync, cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -9,12 +16,17 @@ import { dependencyNotices, windowsCargoPackages } from './dependency-notices.mj
 import { systemTar } from './system-tar.mjs';
 import { REPORT_ENDPOINT, TELEMETRY_ENDPOINT, telemetryEndpointProblem } from './production-endpoints.mjs';
 import { automaticMetrics, collectionReady, loadLegalBasis, pendingRequirements, regimeProblems } from './telemetry-regime.mjs';
+import { RELEASES, checksums, publicKeyBytes as readPublicKey, releaseNotes, updaterManifest, verifyUpdaterSignature } from './updater-signature.mjs';
 
 const root = fileURLToPath(new URL('../..', import.meta.url));
 const readJson = (path) => JSON.parse(readFileSync(join(root, path), 'utf8'));
 const unsigned = process.argv[2] === '--unsigned';
-assert(process.argv.length === (unsigned ? 3 : 2), 'Uso: build:windows [--unsigned]');
-const releases = 'https://github.com/yagues1/duovra/releases';
+const stage = process.argv[2] === '--stage';
+assert(process.argv.length === (unsigned || stage ? 3 : 2), 'Uso: build:windows [--unsigned | --stage]');
+// Producción: endpoints, régimen de Analytics y actualizador; con firma inmediata o posterior.
+const production = !unsigned;
+const signNow = production && !stage;
+const releases = RELEASES;
 const config = readJson('src-tauri/tauri.conf.json');
 const lock = readJson('package-lock.json');
 const { version, identifier, productName, mainBinaryName } = config;
@@ -30,18 +42,17 @@ assert.equal(/^name = "duovra"\r?\nversion = "([^"]+)"\r?$/m.exec(cargoLock)?.[1
 assert.equal(config.bundle.createUpdaterArtifacts, true);
 assert.deepEqual(config.plugins.updater.endpoints, [releases + '/latest/download/latest.json']);
 assert.equal(config.plugins.updater.requireSignedVersion, true);
-const publicKey = Buffer.from(config.plugins.updater.pubkey, 'base64').toString('utf8');
-const publicKeyBytes = Buffer.from(publicKey.trim().split(/\r?\n/).at(-1), 'base64');
-assert(publicKey.startsWith('untrusted comment: ') && publicKeyBytes.length === 42, 'Falta la clave pública de Tauri');
-if (!unsigned) assert(process.env.TAURI_SIGNING_PRIVATE_KEY, 'Falta TAURI_SIGNING_PRIVATE_KEY para firmar la distribución');
-if (!unsigned) assert.equal(telemetryEndpointProblem(TELEMETRY_ENDPOINT), null, telemetryEndpointProblem(TELEMETRY_ENDPOINT) ?? '');
+const publicKeyBytes = readPublicKey(config);
+if (signNow) assert(process.env.TAURI_SIGNING_PRIVATE_KEY, 'Falta TAURI_SIGNING_PRIVATE_KEY para firmar la distribución');
+if (stage) assert(!process.env.TAURI_SIGNING_PRIVATE_KEY, 'La build --stage no debe recibir la clave de firma');
+if (production) assert.equal(telemetryEndpointProblem(TELEMETRY_ENDPOINT), null, telemetryEndpointProblem(TELEMETRY_ENDPOINT) ?? '');
 // Régimen por métrica (services/analytics/legal-basis.json). Un manifiesto incoherente o una activación
 // automática no acreditada bloquea la build firmada. Mientras falte algún requisito general (responsable,
 // encargado, política publicada, autorización), la build firmada no incrusta el endpoint: Analytics inerte.
 const legalBasis = loadLegalBasis();
-if (!unsigned) assert.deepEqual(regimeProblems(legalBasis), [], 'Régimen de Analytics no acreditado');
-const collecting = !unsigned && collectionReady(legalBasis);
-if (!unsigned && !collecting) console.log('Analytics inerte en esta build: requisitos pendientes ' + pendingRequirements(legalBasis).join(', '));
+if (production) assert.deepEqual(regimeProblems(legalBasis), [], 'Régimen de Analytics no acreditado');
+const collecting = production && collectionReady(legalBasis);
+if (production && !collecting) console.log('Analytics inerte en esta build: requisitos pendientes ' + pendingRequirements(legalBasis).join(', '));
 
 const run = (file, args, options = {}) => execFileSync(file, args, { cwd: root, ...options });
 const git = (...args) => run('git', args, { encoding: 'utf8' }).trim();
@@ -84,18 +95,20 @@ const resources = {
   [relative(join(root, 'src-tauri'), loader)]: 'WebView2Loader.dll',
 };
 writeFileSync(overlay, JSON.stringify({
-  bundle: { resources, createUpdaterArtifacts: !unsigned },
+  bundle: { resources, createUpdaterArtifacts: signNow },
   ...(unsigned && { plugins: { updater: { pubkey: '', endpoints: [] } } }),
 }));
 const excluded = /^(?:TAURI_SIGNING_.*|TAURI_CONFIG|STUDIO_REPORT_ENDPOINT|STUDIO_TELEMETRY_ENDPOINT|STUDIO_TELEMETRY_AUTOMATIC|STUDIO_QA_TLS_CERT_PEM|RUSTFLAGS|CARGO_ENCODED_RUSTFLAGS)$/i;
 const env = Object.fromEntries(Object.entries(process.env).filter(([name]) => !excluded.test(name)));
 Object.assign(env, { CARGO_TARGET_DIR: target, DUOVRA_RELEASE_BUILD: '1', VITE_DUOVRA_QA: '0' });
-if (!unsigned) {
+if (production) {
   env.STUDIO_REPORT_ENDPOINT = REPORT_ENDPOINT;
   if (collecting) {
     env.STUDIO_TELEMETRY_ENDPOINT = TELEMETRY_ENDPOINT;
     env.STUDIO_TELEMETRY_AUTOMATIC = automaticMetrics(legalBasis).join(',');
   }
+}
+if (signNow) {
   env.TAURI_SIGNING_PRIVATE_KEY = process.env.TAURI_SIGNING_PRIVATE_KEY;
   env.TAURI_SIGNING_PRIVATE_KEY_PASSWORD = process.env.TAURI_SIGNING_PRIVATE_KEY_PASSWORD ?? '';
 }
@@ -114,7 +127,7 @@ for (const file of [executable, loader]) {
 }
 
 const base = `${productName}-${version}`;
-const destination = join(root, 'output', 'distribution', base + (unsigned ? '-unsigned' : ''));
+const destination = join(root, 'output', 'distribution', base + (unsigned ? '-unsigned' : stage ? '-stage' : ''));
 const directory = join(work, 'packages');
 const installerName = base + '-windows-x64-setup.exe';
 const portableName = base + '-windows-x64-portable.zip';
@@ -144,42 +157,21 @@ const installer = join(release, 'bundle', 'nsis', `${productName}_${version}_x64
 copyFileSync(installer, join(directory, installerName));
 copyFileSync(archive, join(directory, portableName));
 const assets = [installerName, portableName];
-if (!unsigned) {
+if (stage) {
+  // La firma aislada (sign-windows.mjs) añade el .sig y latest.json con estas mismas notas.
+  writeFileSync(join(directory, 'notes.md'), releaseNotes(root, version) + '\n');
+  assets.push('notes.md');
+}
+if (signNow) {
   const signature = readFileSync(installer + '.sig', 'utf8').trim();
-  const signatureText = Buffer.from(signature, 'base64').toString('utf8');
-  const [, encodedSignature, trustedComment, encodedCommentSignature] = signatureText.trim().split(/\r?\n/);
-  const signatureBytes = Buffer.from(encodedSignature, 'base64');
-  const commentPrefix = 'trusted comment: ';
-  assert(signatureBytes.length === 74 && signatureBytes.toString('ascii', 0, 2) === 'ED'
-    && signatureBytes.subarray(2, 10).equals(publicKeyBytes.subarray(2, 10)),
-    'La firma no corresponde a la clave pública integrada');
-  assert(trustedComment?.startsWith(commentPrefix) && trustedComment.split(/\s/).includes(`version:${version}`),
-    'La firma debe incluir la versión de esta release');
-  const key = createPublicKey({ key: { kty: 'OKP', crv: 'Ed25519', x: publicKeyBytes.subarray(10).toString('base64url') }, format: 'jwk' });
-  const hash = createHash('blake2b512').update(readFileSync(installer)).digest();
-  const messageSignature = signatureBytes.subarray(10);
-  const signedComment = Buffer.concat([messageSignature, Buffer.from(trustedComment.slice(commentPrefix.length))]);
-  assert(verify(null, hash, key, messageSignature) &&
-    verify(null, signedComment, key, Buffer.from(encodedCommentSignature, 'base64')),
-    'La firma de Tauri y su versión deben ser verificables con la clave pública integrada');
-  const changelog = readFileSync(join(root, 'CHANGELOG.md'), 'utf8').replace(/\r\n/g, '\n');
-  const notes = changelog.split(`\n## ${version}\n`)[1]?.split(/^## /m)[0].trim();
-  assert(notes, 'Faltan las notas de esta versión en CHANGELOG.md');
+  verifyUpdaterSignature({ signature, file: installer, publicKey: publicKeyBytes, version });
+  const notes = releaseNotes(root, version);
   writeFileSync(join(directory, 'notes.md'), notes + '\n');
   writeFileSync(join(directory, installerName + '.sig'), signature + '\n');
-  writeFileSync(join(directory, 'latest.json'), JSON.stringify({
-    version,
-    notes,
-    pub_date: new Date().toISOString(),
-    platforms: { 'windows-x86_64': { signature, url: `${releases}/download/v${version}/${installerName}` } },
-  }, null, 2) + '\n');
+  writeFileSync(join(directory, 'latest.json'), updaterManifest({ version, notes, signature, installerName }));
   assets.push(installerName + '.sig', 'latest.json');
 }
-const checksums = assets.map((name) => {
-  const hash = createHash('sha256').update(readFileSync(join(directory, name))).digest('hex');
-  return `${hash}  ${name}`;
-});
-writeFileSync(join(directory, 'SHA256SUMS.txt'), checksums.join('\n') + '\n');
+writeFileSync(join(directory, 'SHA256SUMS.txt'), checksums(directory, assets));
 writeFileSync(join(directory, 'build.json'), JSON.stringify({ version, identifier, source }, null, 2) + '\n');
 cpSync(directory, destination, { recursive: true });
 console.log(destination);

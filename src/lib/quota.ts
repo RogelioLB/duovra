@@ -1,0 +1,120 @@
+import { tr } from '../i18n';
+
+/**
+ * Cuotas de los proveedores para los orbes Halo del Dock (1.0.15). Solo normaliza lo que Duovra ya
+ * recibe: la instantánea de `rate_limit_event` que deja Claude Code al terminar un turno y la lectura
+ * `account/rateLimits/read` (o su notificación `updated`) de Codex App Server. No estima nada: si un
+ * proveedor no informa una ventana, no aparece.
+ */
+
+export interface QuotaWindowView {
+  key: string;
+  label: string;
+  usedPercent: number;
+  /** Porcentaje restante, 0–100. */
+  remaining: number;
+  /** Segundos Unix de la renovación, si el proveedor la informa. */
+  resetsAt: number | null;
+  windowDurationMins: number | null;
+}
+
+export type QuotaTone = 'ok' | 'warn' | 'low';
+/** `empty`: sin datos · `stale`: alguna ventana ya se renovó desde la lectura · `error`: la consulta falló. */
+export type QuotaState = 'loading' | 'empty' | 'error' | 'stale' | 'fresh';
+
+export interface QuotaSummary {
+  state: QuotaState;
+  windows: QuotaWindowView[];
+  /** Restante de la ventana más restrictiva; `null` sin ventanas. */
+  remaining: number | null;
+  tone: QuotaTone | null;
+}
+
+const clamp = (n: number) => Math.max(0, Math.min(100, n));
+
+/** Mismos umbrales que las barras de Ajustes: ≥ 90 % usado es rojo y ≥ 70 % ámbar. */
+export function quotaTone(remaining: number): QuotaTone {
+  if (remaining <= 10) return 'low';
+  if (remaining <= 30) return 'warn';
+  return 'ok';
+}
+
+export function windowLabel(mins: number | null) {
+  if (!mins) return tr('Ventana');
+  if (mins % 1440 === 0) return tr('Ventana de {n} días', { n: mins / 1440 });
+  if (mins % 60 === 0) return tr('Ventana de {n} h', { n: mins / 60 });
+  return tr('Ventana de {n} min', { n: mins });
+}
+
+const CLAUDE_WINDOW: Record<string, { label: () => string; mins: number | null }> = {
+  five_hour: { label: () => tr('Ventana de 5 h'), mins: 300 },
+  seven_day: { label: () => tr('Ventana de 7 días'), mins: 10080 },
+  seven_day_opus: { label: () => tr('Ventana de 7 días · Opus'), mins: 10080 },
+  seven_day_sonnet: { label: () => tr('Ventana de 7 días · Sonnet'), mins: 10080 },
+};
+
+const num = (v: unknown): number | null => (typeof v === 'number' && Number.isFinite(v) ? v : null);
+
+function view(key: string, label: string, used: number, resetsAt: unknown, mins: number | null): QuotaWindowView {
+  const usedPercent = clamp(used);
+  return { key, label, usedPercent, remaining: clamp(100 - usedPercent), resetsAt: num(resetsAt), windowDurationMins: mins };
+}
+
+export interface ClaudeSnapshot {
+  accountId: string | null;
+  accountLabel: string | null;
+  receivedAt: number;
+  status?: string | null;
+  windows: Record<string, { usedPercent: number; resetsAt: number | null; status?: string | null }>;
+}
+
+/** Ventanas de la instantánea de Claude Code, en el orden en que llegan (5 h antes que 7 días). */
+export function claudeWindows(snapshot: ClaudeSnapshot | null | undefined): QuotaWindowView[] {
+  if (!snapshot?.windows) return [];
+  const out: QuotaWindowView[] = [];
+  for (const [key, w] of Object.entries(snapshot.windows)) {
+    const used = num(w?.usedPercent);
+    if (used == null) continue;
+    const known = CLAUDE_WINDOW[key];
+    out.push(view(key, known ? known.label() : key, used, w.resetsAt, known?.mins ?? null));
+  }
+  return out;
+}
+
+interface CodexWindow { usedPercent?: unknown; windowDurationMins?: unknown; resetsAt?: unknown }
+
+/** Acepta la respuesta de `account/rateLimits/read` y la notificación `updated` (ambas `{ rateLimits }`). */
+export function codexWindows(data: unknown): QuotaWindowView[] {
+  if (!data || typeof data !== 'object') return [];
+  const raw = data as Record<string, unknown>;
+  const snap = (raw.rateLimits && typeof raw.rateLimits === 'object' ? raw.rateLimits : raw) as { primary?: CodexWindow | null; secondary?: CodexWindow | null };
+  const out: QuotaWindowView[] = [];
+  for (const key of ['primary', 'secondary'] as const) {
+    const w = snap[key];
+    const used = num(w?.usedPercent);
+    if (!w || used == null) continue;
+    const mins = num(w.windowDurationMins);
+    out.push(view(key, windowLabel(mins), used, w.resetsAt, mins));
+  }
+  return out;
+}
+
+/** Detalles de plan y créditos que Codex devuelve junto a las ventanas. */
+export function codexPlan(data: unknown): { planType?: string; credits?: { hasCredits: boolean; balance?: string } } {
+  const raw = (data && typeof data === 'object' ? (data as Record<string, unknown>).rateLimits ?? data : null) as Record<string, unknown> | null;
+  if (!raw) return {};
+  return {
+    planType: typeof raw.planType === 'string' ? raw.planType : undefined,
+    credits: raw.credits && typeof raw.credits === 'object' ? raw.credits as { hasCredits: boolean; balance?: string } : undefined,
+  };
+}
+
+export function summarize(windows: QuotaWindowView[], opts: { loading?: boolean; error?: boolean; now: number }): QuotaSummary {
+  if (!windows.length) {
+    const state: QuotaState = opts.loading ? 'loading' : opts.error ? 'error' : 'empty';
+    return { state, windows, remaining: null, tone: null };
+  }
+  const remaining = Math.min(...windows.map((w) => w.remaining));
+  const stale = windows.some((w) => w.resetsAt != null && w.resetsAt * 1000 < opts.now);
+  return { state: stale ? 'stale' : 'fresh', windows, remaining, tone: quotaTone(remaining) };
+}

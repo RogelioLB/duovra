@@ -1,10 +1,9 @@
 import type { AgentId } from '../../lib/types';
 
 /**
- * Identificador de proveedor. Duovra no incluye los logotipos de Anthropic ni de OpenAI: sus
- * directrices exigen permiso para usarlos en productos de terceros y no forman parte de la
- * licencia MIT del proyecto. Cada agente se reconoce por un glifo propio y neutral, su color y
- * su nombre en texto (ver THIRD_PARTY_NOTICES.md).
+ * Identificador de proveedor en la conversación: un glifo propio y neutral, su color y su nombre en
+ * texto. Los logotipos reales solo aparecen en los orbes de cuota del Dock (ProviderLogo, 1.0.15;
+ * ver THIRD_PARTY_NOTICES.md).
  *
  * - Claude Code: indicador de terminal «›_» (es una CLI), en tono cálido.
  * - Codex: llaves «{ }», en tono aguamarina.

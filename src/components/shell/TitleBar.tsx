@@ -1,4 +1,4 @@
-import { ChevronDown, ChevronRight, Folder, FolderPlus, GitBranch, MessageSquare, PanelLeft, PanelRight, Check, Settings2 } from 'lucide-react';
+import { ChevronDown, ChevronRight, Folder, FolderPlus, GitBranch, MessageSquare, PanelRight, Check, Settings2 } from 'lucide-react';
 import { useLayoutEffect, useMemo, useRef, useState, type CSSProperties } from 'react';
 import { isListed, useStore } from '../../state/store';
 import { Popover, MenuItem, MenuSeparator, MenuLabel } from '../ui/Popover';
@@ -30,14 +30,7 @@ export function TitleBar() {
   const selectProject = useStore((s) => s.selectProject);
   const selectConversation = useStore((s) => s.selectConversation);
   const addProject = useStore((s) => s.addProject);
-  const collapsed = useStore((s) => s.settings['ui.sidebarCollapsed'] === true);
-  const setSetting = useStore((s) => s.setSetting);
-  const drawer = useStore((s) => s.navDrawer);
-  const setDrawer = useStore((s) => s.setNavDrawer);
   const layout = useLayout();
-  const { compactNav } = layout;
-  const navShown = compactNav ? drawer : !collapsed;
-  const toggleNav = () => (compactNav ? setDrawer(!drawer) : void setSetting('ui.sidebarCollapsed', !collapsed));
   const panel = useStore((s) => s.panel);
   const togglePanel = useStore((s) => s.togglePanel);
   const [open, setOpen] = useState(false);
@@ -70,21 +63,10 @@ export function TitleBar() {
     <header
       data-tauri-drag-region
       ref={header}
-      className="titlebar relative z-30 flex shrink-0 items-center gap-2 pl-2.5"
+      className="titlebar relative z-30 flex shrink-0 items-center gap-2 pl-[24px]"
       style={{ height: 'var(--titlebar-h)' }}
     >
       <div ref={leading} className="titlebar-leading" data-tauri-drag-region>
-        <button
-          className="btn-icon"
-          aria-label={navShown ? tr('Ocultar barra lateral') : tr('Mostrar barra lateral')}
-          data-tip={`${navShown ? tr('Ocultar barra lateral') : tr('Mostrar barra lateral')} (Ctrl+B)`}
-          data-tip-side="bottom"
-          aria-pressed={navShown}
-          onClick={toggleNav}
-        >
-          <PanelLeft size={16} strokeWidth={1.6} />
-        </button>
-
         <span className="brand" data-tauri-drag-region title={qaMode === 'fixture' ? 'Proveedores simulados' : qaMode ? 'Proveedores reales' : appVersion ? `Duovra ${appVersion}` : undefined}>
           <img src={duovraMark} alt="" width={16} height={16} draggable={false} />
           <span className="brand-name">Duovra{edition && ' ' + edition}</span>

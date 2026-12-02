@@ -1,0 +1,129 @@
+name: QA de firma y actualización
+
+# Valida, sin la clave de producción, el proceso de release.yml (DUO-SEC-0005) y la actualización:
+#  - build: la misma compilación `build:windows -- --stage`, sin secretos ni entorno `release`.
+#  - sign: otro trabajo, sin compilar ni cachés, genera una clave de PRUEBA efímera y firma con las
+#    funciones de sign-windows.mjs (scripts/qa/release-signing-dryrun.mjs), con controles negativos.
+#  - upgrade: en un runner limpio instala 1.0.14 (release publicada), siembra datos, instala encima
+#    el instalador preparado y comprueba que 1.0.15 conserva y muestra todos los datos.
+# No publica nada: los artefactos firmados con la clave de prueba no sirven para el actualizador real.
+on:
+  workflow_dispatch:
+  # Un workflow que aún no está en main no se puede lanzar a mano: una rama qa/signing-* lo ejecuta.
+  push:
+    branches: ['qa/signing-**']
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-signing-qa-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    name: Compilación preparada (sin clave)
+    runs-on: windows-2025
+    timeout-minutes: 75
+    outputs:
+      stage-sums: ${{ steps.stage.outputs.sums }}
+      version: ${{ steps.stage.outputs.version }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: '22'
+          cache: npm
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+        with:
+          toolchain: stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          workspaces: src-tauri
+      - name: Verificar los endpoints de producción (reportes y Analytics)
+        run: |
+          node -e "import('./scripts/release/production-endpoints.mjs').then(m => { const p = m.telemetryEndpointProblem(m.TELEMETRY_ENDPOINT); if (p) { console.error(p); process.exit(1); } console.log('Analytics:', m.TELEMETRY_ENDPOINT); })"
+      - run: npm ci
+      - run: npm run build:windows -- --stage
+      - name: Huella de la distribución preparada
+        id: stage
+        shell: pwsh
+        run: |
+          $version = (Get-Content package.json -Raw | ConvertFrom-Json).version
+          $directory = "output/distribution/Duovra-$version-stage"
+          $sums = (Get-FileHash -Algorithm SHA256 -LiteralPath (Join-Path $directory 'SHA256SUMS.txt')).Hash.ToLowerInvariant()
+          "sums=$sums" >> $env:GITHUB_OUTPUT
+          "version=$version" >> $env:GITHUB_OUTPUT
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: stage
+          path: output/distribution/Duovra-${{ steps.stage.outputs.version }}-stage/*
+          if-no-files-found: error
+          retention-days: 3
+
+  sign:
+    name: Firma aislada con clave de prueba
+    needs: build
+    runs-on: windows-2025
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: '22'
+      - run: npm ci --ignore-scripts --no-audit --no-fund
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: stage
+          path: stage
+      - name: Firmar con una clave de prueba efímera y comprobar los rechazos
+        env:
+          DUOVRA_EXPECTED_COMMIT: ${{ github.sha }}
+          DUOVRA_EXPECTED_STAGE_SUMS: ${{ needs.build.outputs.stage-sums }}
+        run: node scripts/qa/release-signing-dryrun.mjs stage output/signing-qa/signed
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: always()
+        with:
+          name: signing-qa
+          path: output/signing-qa/
+          if-no-files-found: error
+          retention-days: 7
+
+  upgrade:
+    name: Actualización 1.0.14 → ${{ needs.build.outputs.version }} con datos
+    needs: [build, sign]
+    runs-on: windows-2025
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: '22'
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: signing-qa
+          path: signing-qa
+      - name: Instalador publicado de 1.0.14 y su huella
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release download v1.0.14 --repo ${{ github.repository }} --pattern 'Duovra-1.0.14-windows-x64-setup.exe' --pattern 'SHA256SUMS.txt' --dir old
+          $expected = (Get-Content old/SHA256SUMS.txt | Where-Object { $_ -match 'setup\.exe$' }).Split(' ')[0]
+          $actual = (Get-FileHash -Algorithm SHA256 old/Duovra-1.0.14-windows-x64-setup.exe).Hash.ToLowerInvariant()
+          if ($expected -ne $actual) { throw "Huella del instalador 1.0.14 incorrecta" }
+      - name: Instalar 1.0.14, sembrar datos, actualizar y comparar
+        run: node scripts/qa/upgrade/upgrade-1014.mjs old/Duovra-1.0.14-windows-x64-setup.exe signing-qa/signed/Duovra-${{ needs.build.outputs.version }}-windows-x64-setup.exe output/qa/upgrade-1.0.15
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: always()
+        with:
+          name: upgrade-qa
+          path: output/qa/upgrade-1.0.15/
+          if-no-files-found: warn
+          retention-days: 14

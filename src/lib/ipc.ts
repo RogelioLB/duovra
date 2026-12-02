@@ -108,6 +108,8 @@ export const api = {
   insightsUsage: (scope: UsageScope) => invoke<InsightUsageRow[]>('insights_usage', { scope }),
   insightsTimeline: (scope: { since: number; bucketMs: number; offsetMs: number }) =>
     invoke<import('./stats').TimelineRow[]>('insights_timeline', { scope }),
+  /** Selector nativo del backend: la carpeta elegida queda autorizada para `addAccount` (DUO-SEC-0002). */
+  pickAccountDir: (title: string) => invoke<string | null>('pick_account_dir', { title }),
   addAccount: (agent: AgentId, label: string, configDir: string | null) =>
     invoke<{ accounts: Account[] }>('add_account', { agent, label, configDir }),
   removeAccount: (id: string) => invoke<{ accounts: Account[] }>('remove_account', { id }),
@@ -145,8 +147,10 @@ export const api = {
   dismissQuestion: (interactionId: string) => invoke<void>('dismiss_question', { interactionId }),
   decidePlan: (interactionId: string, action: PlanAction, feedback: string | null, request: SendRequest | null, accountSelection: { accountId: string | null } | null) =>
     trackOperation(invoke<{ mode: 'native' | 'resolved' | 'started'; started?: SendResult }>('decide_plan', { interactionId, action, feedback, request, accountSelection }), 'plans', undefined),
-  inspectAttachments: (paths: string[]) =>
-    invoke<Array<{ path: string; exists: boolean; isDir: boolean; size: number }>>('inspect_attachments', { paths }),
+  /** Selector nativo del backend: las rutas elegidas quedan autorizadas como adjuntos (DUO-SEC-0003). */
+  pickAttachments: (title: string) => invoke<string[]>('pick_attachments', { title }),
+  inspectAttachments: (conversationId: string, paths: string[]) =>
+    invoke<import('./attachments').AttachmentMeta[]>('inspect_attachments', { conversationId, paths }),
   workspaceList: (projectId: string, path = '') => invoke<WorkspaceListing>('workspace_list', { projectId, path }),
   workspaceCatalog: (projectId: string) => invoke<WorkspaceListing>('workspace_catalog', { projectId }),
   workspaceRead: (projectId: string, path: string, revision?: string) =>

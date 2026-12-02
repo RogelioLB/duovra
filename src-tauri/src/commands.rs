@@ -177,7 +177,13 @@ pub async fn set_draft(studio: S<'_>, conversation_id: String, draft: String) ->
 }
 
 #[tauri::command]
-pub fn set_draft_attachments(studio: S<'_>, conversation_id: String, paths: Vec<String>) -> Res<()> {
+pub fn set_draft_attachments(studio: S<'_>, grants: State<'_, crate::grants::Attachments>, conversation_id: String, paths: Vec<String>) -> Res<()> {
+    // DUO-SEC-0003: el borrador solo admite rutas elegidas o arrastradas por el usuario, o las que ya
+    // contenía. Así un borrador guardado también es una fuente fiable para `inspect_attachments`.
+    let saved = studio.db.get_conversation(&conversation_id).map(|c| c.draft_attachments).unwrap_or_default();
+    if let Some(unknown) = paths.iter().find(|p| !attachment_known(&grants, &saved, p)) {
+        return Err(format!("Adjunto no autorizado: {unknown}. Añádelo con el botón de adjuntar o arrastrándolo a la ventana."));
+    }
     studio.db.set_draft_attachments(&conversation_id, &paths).map_err(e)
 }
 
@@ -300,14 +306,47 @@ pub async fn insights_usage(studio: S<'_>, scope: crate::db::insights::UsageScop
 
 // ---------- Cuentas ----------
 
+/// Selector nativo de la carpeta de configuración de una cuenta (DUO-SEC-0002). La carpeta elegida
+/// queda autorizada para un único `add_account`; la interfaz ya no puede proponer rutas libres.
 #[tauri::command]
-pub fn add_account(studio: S<'_>, agent: String, label: String, config_dir: Option<String>) -> Res<Value> {
+pub async fn pick_account_dir(app: AppHandle, grants: State<'_, crate::grants::AccountDirs>, title: String) -> Res<Option<String>> {
+    use tauri_plugin_dialog::DialogExt;
+    let Some(picked) = app.dialog().file().set_title(title.chars().take(120).collect::<String>()).blocking_pick_folder() else {
+        return Ok(None);
+    };
+    let path = picked.into_path().map_err(e)?;
+    grants.0.grant([path.clone()]);
+    Ok(Some(path.to_string_lossy().into_owned()))
+}
+
+/// Comprueba en el backend la carpeta de una cuenta nueva (DUO-SEC-0002): ruta absoluta elegida
+/// con el selector nativo en esta sesión. Las compilaciones de depuración admiten además las rutas
+/// que preparan los scripts de QA locales (`scripts/qa/*-webview.mjs`); la build publicada, no.
+fn account_dir(grants: &crate::grants::AccountDirs, dir: &str) -> Res<PathBuf> {
+    let path = PathBuf::from(dir);
+    if !path.is_absolute() {
+        return Err("La carpeta de la cuenta debe ser una ruta absoluta.".into());
+    }
+    if !grants.0.take(&path) && !cfg!(debug_assertions) {
+        return Err("Elige la carpeta de la cuenta con el selector de Duovra.".into());
+    }
+    match std::fs::metadata(&path) {
+        Ok(meta) if meta.is_dir() => {}
+        Ok(_) => return Err("La ruta elegida no es una carpeta.".into()),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => std::fs::create_dir_all(&path).map_err(e)?,
+        Err(error) => return Err(e(error)),
+    }
+    Ok(path)
+}
+
+#[tauri::command]
+pub fn add_account(studio: S<'_>, grants: State<'_, crate::grants::AccountDirs>, agent: String, label: String, config_dir: Option<String>) -> Res<Value> {
     if !AGENTS.contains(&agent.as_str()) {
         return Err("Agente desconocido".into());
     }
     let dir = config_dir.filter(|d| !d.trim().is_empty());
     if let Some(d) = &dir {
-        std::fs::create_dir_all(d).map_err(e)?;
+        account_dir(&grants, d)?;
     }
     let id = new_id();
     studio.db.add_account(&id, &agent, label.trim(), dir.as_deref()).map_err(e)?;
@@ -453,17 +492,85 @@ pub async fn workspace_git_diff(studio: S<'_>, project_id: String, path: String,
 }
 
 /// Datos reales de los adjuntos para explicar su tratamiento antes de enviar (AUD-005).
-/// Solo metadatos: no lee el contenido.
+/// Solo metadatos: no lee el contenido. DUO-SEC-0003: solo de rutas conocidas (ver
+/// `attachment_known`); el resto se marca `unavailable` sin consultar el sistema de archivos.
 #[tauri::command]
-pub async fn inspect_attachments(paths: Vec<String>) -> Res<Value> {
+pub async fn inspect_attachments(studio: S<'_>, grants: State<'_, crate::grants::Attachments>, conversation_id: String, paths: Vec<String>) -> Res<Value> {
+    let saved = studio.db.get_conversation(&conversation_id).map(|c| c.draft_attachments).unwrap_or_default();
     let list: Vec<Value> = paths
         .iter()
-        .map(|p| match std::fs::metadata(p) {
-            Ok(m) => json!({ "path": p, "exists": true, "isDir": m.is_dir(), "size": m.len() }),
-            Err(_) => json!({ "path": p, "exists": false, "isDir": false, "size": 0 }),
+        .map(|p| if !attachment_known(&grants, &saved, p) {
+            json!({ "path": p, "unavailable": true })
+        } else {
+            match std::fs::metadata(p) {
+                Ok(m) => json!({ "path": p, "exists": true, "isDir": m.is_dir(), "size": m.len() }),
+                Err(_) => json!({ "path": p, "exists": false, "isDir": false, "size": 0 }),
+            }
         })
         .collect();
     Ok(Value::Array(list))
+}
+
+/// Selector nativo de adjuntos (DUO-SEC-0003): registra las rutas elegidas por el usuario.
+#[tauri::command]
+pub async fn pick_attachments(app: AppHandle, grants: State<'_, crate::grants::Attachments>, title: String) -> Res<Vec<String>> {
+    use tauri_plugin_dialog::DialogExt;
+    let Some(picked) = app.dialog().file().set_title(title.chars().take(120).collect::<String>()).blocking_pick_files() else {
+        return Ok(Vec::new());
+    };
+    let paths = picked.into_iter().map(|p| p.into_path()).collect::<Result<Vec<_>, _>>().map_err(e)?;
+    grants.0.grant(paths.iter().cloned());
+    Ok(paths.into_iter().map(|p| p.to_string_lossy().into_owned()).collect())
+}
+
+/// Una ruta de adjunto es conocida si el usuario la eligió o la arrastró en esta sesión, o si ya
+/// estaba guardada en el borrador de la conversación (borradores de sesiones y versiones anteriores).
+fn attachment_known(grants: &crate::grants::Attachments, saved: &[String], path: &str) -> bool {
+    let candidate = std::path::Path::new(path);
+    grants.0.contains(candidate) || saved.iter().any(|s| crate::grants::key(std::path::Path::new(s)) == crate::grants::key(candidate))
+}
+
+#[cfg(test)]
+mod grant_tests {
+    use super::*;
+
+    #[test]
+    fn la_carpeta_de_una_cuenta_exige_el_selector_nativo() {
+        // DUO-SEC-0002: sin selección previa no se crea nada (en la build publicada).
+        let grants = crate::grants::AccountDirs::default();
+        let dir = std::env::temp_dir().join(format!("duovra-cuenta-{}", new_id()));
+        assert!(account_dir(&grants, "relativa/cuenta").is_err());
+        if !cfg!(debug_assertions) {
+            assert!(account_dir(&grants, dir.to_str().unwrap()).is_err());
+            assert!(!dir.exists(), "una ruta no elegida no se crea");
+        }
+        grants.0.grant([dir.clone()]);
+        assert_eq!(account_dir(&grants, dir.to_str().unwrap()).unwrap(), dir);
+        assert!(dir.is_dir());
+        if !cfg!(debug_assertions) {
+            assert!(account_dir(&grants, dir.to_str().unwrap()).is_err(), "el permiso se consume");
+        }
+        let file = dir.join("archivo.txt");
+        std::fs::write(&file, "x").unwrap();
+        grants.0.grant([file.clone()]);
+        assert!(account_dir(&grants, file.to_str().unwrap()).is_err(), "un archivo no es una carpeta");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn los_metadatos_solo_se_revelan_para_adjuntos_conocidos() {
+        // DUO-SEC-0003: elegidos o arrastrados en esta sesión, o guardados en el borrador.
+        let grants = crate::grants::Attachments::default();
+        let base = std::env::temp_dir();
+        let picked = base.join("elegido.txt");
+        let saved = vec![base.join("Guardado.txt").to_string_lossy().into_owned()];
+        grants.0.grant([picked.clone()]);
+        assert!(attachment_known(&grants, &saved, picked.to_str().unwrap()));
+        assert!(attachment_known(&grants, &saved, &saved[0]));
+        assert!(!attachment_known(&grants, &saved, base.join("ajeno.txt").to_str().unwrap()));
+        assert!(!attachment_known(&grants, &saved, r"\\servidor\recurso\a.txt"));
+        assert!(!attachment_known(&grants, &saved, "relativo.txt"));
+    }
 }
 
 // ---------- Worktrees (1.0.9) ----------

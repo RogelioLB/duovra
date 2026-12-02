@@ -1,7 +1,6 @@
 import { AnimatePresence, motion } from 'motion/react';
 import { ArrowUp, ChevronDown, ChevronUp, CircleSlash, ClipboardList, FileText, Folder, Hammer, Image as ImageIcon, Info, ListPlus, Paperclip, Send, Square, StepForward, Terminal, TriangleAlert, X, Zap } from 'lucide-react';
 import { memo, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type RefObject } from 'react';
-import { open as openDialog } from '@tauri-apps/plugin-dialog';
 import { canDispatch, catalogModels, draftOf, draftStillIs, useStore, workModeFor } from '../../state/store';
 import type { AgentId, Conversation, ModelCatalog } from '../../lib/types';
 import { AGENT_NAME, effortLabel } from '../../lib/format';
@@ -181,15 +180,15 @@ export const Composer = memo(function Composer({ conv, attachments, setAttachmen
     const missing = attachments.filter((p) => !meta[p]);
     if (!missing.length) return;
     let alive = true;
-    api.inspectAttachments(missing).then(
+    api.inspectAttachments(conv.id, missing).then(
       (list) => alive && setMeta((m) => ({ ...m, ...Object.fromEntries(list.map((x) => [x.path, x])) })),
       () => undefined,
     );
     return () => {
       alive = false;
     };
-  }, [attachments, meta]);
-  const classified = useMemo(() => attachments.map((p) => classifyAttachment(meta[p], p, agent, model)), [attachments, meta, agent, model]);
+  }, [attachments, meta, conv.id]);
+  const classified = useMemo(() => attachments.map((p) => classifyAttachment(meta[p]?.unavailable ? undefined : meta[p], p, agent, model)), [attachments, meta, agent, model]);
 
   const canSteer = !!steerRun && !sending && !armed && (text.trim().length > 0 || attachments.length > 0 || hasRefs);
   // Modo rápido: solo si el proveedor lo publica para el modelo elegido. Se aplica al próximo
@@ -426,9 +425,8 @@ export const Composer = memo(function Composer({ conv, attachments, setAttachmen
   };
 
   const attach = async () => {
-    const picked = await openDialog({ multiple: true, title: tr('Adjuntar archivos') });
-    if (!picked || useStore.getState().activeConversationId !== conv.id) return;
-    const list = Array.isArray(picked) ? picked : [picked];
+    const list = await api.pickAttachments(tr('Adjuntar archivos')).catch(() => [] as string[]);
+    if (!list.length || useStore.getState().activeConversationId !== conv.id) return;
     setAttachments((a) => [...new Set([...a, ...list])]);
   };
 

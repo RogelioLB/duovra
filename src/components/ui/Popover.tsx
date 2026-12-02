@@ -110,6 +110,8 @@ export function Popover({
     if (!open || !anchor) return;
     const onKey = (event: KeyboardEvent) => {
       if (event.key !== 'Escape') return;
+      // Un desplegable abierto dentro del panel (se porta fuera de él) se cierra primero por sí solo.
+      if (document.activeElement?.closest('.gselect-content')) return;
       event.preventDefault();
       event.stopPropagation();
       anchor.focus({ preventScroll: true });
@@ -117,6 +119,7 @@ export function Popover({
     };
     const onDown = (event: PointerEvent) => {
       const target = event.target as Node;
+      if (target instanceof Element && target.closest('.gselect-content')) return;
       if (ref.current?.contains(target) || (anchor.contains(target) &&
           !(composerMotion && anchor.classList.contains('composer')))) return;
       restoreFocus.current = false;

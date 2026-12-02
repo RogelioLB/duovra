@@ -15,7 +15,8 @@ use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
 use std::sync::{Arc, Weak};
 use std::time::Duration;
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
-use tokio::process::{Child, ChildStdin};
+use tokio::process::ChildStdin;
+use crate::process_tree::TreeChild;
 use tokio::sync::oneshot;
 
 use super::{provider_diagnostic, Control, PendingApproval, Run, RunJob, Studio};
@@ -89,7 +90,7 @@ pub struct CodexServer {
     /// Compactaciones nativas en curso (`thread/compact/start`): hilo → seguimiento (1.0.11).
     compacting: Mutex<HashMap<String, Compaction>>,
     alive: AtomicBool,
-    _child: Mutex<Option<Child>>,
+    _child: Mutex<Option<TreeChild>>,
 }
 
 impl CodexServer {
@@ -103,7 +104,7 @@ impl CodexServer {
         if let Some(dir) = &config_dir {
             cmd.env("CODEX_HOME", dir);
         }
-        let mut child = cmd.spawn().with_context(|| format!("No se pudo iniciar {} app-server", exe.display()))?;
+        let mut child = crate::process_tree::spawn(&mut cmd).with_context(|| format!("No se pudo iniciar {} app-server", exe.display()))?;
         studio.analytics_agent(&child);
         let stdin = child.stdin.take().ok_or_else(|| anyhow!("Sin stdin"))?;
         let stdout = child.stdout.take().ok_or_else(|| anyhow!("Sin stdout"))?;
