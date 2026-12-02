@@ -24,13 +24,11 @@
 
 Duovra es una aplicación de escritorio gratuita y de código abierto para las CLI oficiales de Claude Code y Codex. Elige agente, modelo y esfuerzo en el compositor. Duovra pasa el contexto reciente cuando cambias de agente y guarda tus proyectos, borradores e historial de conversaciones en tu equipo.
 
-## Experience & Efficiency · 1.0.14
+## Security & Simplicity · 1.0.15
 
-Chat más fluido y Duo más sencillo: streaming progresivo, detalles de comandos contraídos, compositor y Workbench más limpios, aprobaciones agrupadas e indicadores de contexto en vivo. Duo envía menos contexto innecesario, distingue los objetivos parciales y permite continuar desde el trabajo realizado.
+Una versión centrada en la seguridad y con una interfaz más sencilla. Duovra inicia las CLI sin una capa de shell construida a mano, termina todos los procesos de una tarea cancelada, rechaza los archivos del proyecto enlazados desde fuera de él y solo acepta los adjuntos y las carpetas de cuenta que eliges o arrastras a la ventana. Las versiones se compilan y se firman en trabajos separados.
 
-«Aprobar en esta sesión» recuerda solo la solicitud exacta dentro de su conversación, cuenta, sesión del proveedor y alcance de permisos. No instala reglas amplias en la CLI. Las estadísticas voluntarias conservan los agregados de versiones anteriores al migrar al esquema 3. Consulta las [notas de versión](../CHANGELOG.md#1014) y el [registro de validación](duovra-1.0.14.md).
-
-Una ejecución por versión mostró menos entrada y duración en Duo; no es un ahorro garantizado. Los resultados de la revisión siguen necesitando tu criterio.
+Duo Mode cabe en un solo panel, compartido por el compositor y Ajustes. Un Dock global reúne la navegación, la ayuda y Ajustes, y dos indicadores muestran cuánta cuota te queda en Claude Code y en Codex, solo con lo que ya comunican los proveedores. Consulta las [notas de versión](../CHANGELOG.md#1015) y el [registro de validación](duovra-1.0.15.md).
 
 ## Duo Mode
 

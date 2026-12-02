@@ -24,13 +24,11 @@
 
 Duovra is a free, open-source desktop app for the official Claude Code and Codex CLIs. Choose the agent, model and reasoning effort in the composer. Duovra passes recent context when you switch agents and stores your projects, drafts and conversation history locally.
 
-## Experience & Efficiency · 1.0.14
+## Security & Simplicity · 1.0.15
 
-This update makes chat smoother and Duo easier to use: progressive streaming, collapsed command details, a cleaner composer and Workbench, grouped approvals and live context indicators. Duo sends less unnecessary context, reports partially completed goals honestly and lets you continue from the work already done.
+A security-focused update with a simpler shell. Duovra launches the CLIs without a hand-built shell layer, ends every process of a cancelled task, refuses project files hard-linked from outside the project and only accepts attachments and account folders you pick or drag onto the window. Releases are now built and signed in separate jobs.
 
-“Approve for this session” remembers only the exact request within its conversation, account, provider session and permission scope. It installs no broad CLI rules. Voluntary telemetry keeps aggregates from earlier versions when migrating to schema 3. See the [release notes](CHANGELOG.md#1014) and [validation record](docs/duovra-1.0.14.md).
-
-One test run per version observed lower Duo input usage and duration; this is not a guaranteed saving. Review results still need your judgment.
+Duo Mode fits in a single panel, shared by the composer and Settings. A global Dock gathers navigation, help and Settings, and two quota indicators show how much Claude Code and Codex usage you have left, using only what the providers already report. See the [release notes](CHANGELOG.md#1015) and [validation record](docs/duovra-1.0.15.md).
 
 ## Duo Mode
 

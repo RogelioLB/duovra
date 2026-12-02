@@ -383,7 +383,7 @@ try {
       // 1.0.15 (Simplicity): panel único con modalidad, tres papeles con modelo y esfuerzo, aprobación y permisos.
       const menu=await until(()=>page.evaluate(()=>{const m=document.querySelector('.duo-menu .duo-config');const rows=[...(m?.querySelectorAll('.duo-agent')??[])].map(r=>({text:r.textContent.trim(),status:r.dataset.status}));return rows.length===3&&rows.every(r=>r.status&&r.status!=='loading')?rows.map(r=>({...r,warn:!!document.querySelector('.duo-menu .duo-warn')})):null;}),'panel Duo',8000);
       assert(/opus/i.test(menu[0].text)&&/sol/i.test(menu[1].text)&&/opus/i.test(menu[2].text)&&menu.every(r=>r.status==='ok'&&!r.warn),'papeles: '+JSON.stringify(menu));
-      const panelText=await page.evaluate(()=>document.querySelector('.duo-menu').innerText);
+      const panelText=await page.evaluate(()=>document.querySelector('.duo-menu').textContent);
       assert(/Modalidad/.test(panelText)&&/Agentes y modelos/.test(panelText)&&/Revisar el plan antes de construir/.test(panelText)&&/Permisos de Codex/.test(panelText)&&/Avanzado/.test(panelText),'secciones del panel: '+panelText);
       assert(!await page.evaluate(()=>!!document.querySelector('.duo-menu [role="menu"], .duo-menu [role="menuitem"]')),'sin submenús');
       assert(await clickText('.duo-menu [role="radio"]',/^Con revisión/),'modalidad Con revisión');
@@ -480,12 +480,12 @@ try {
       await page.keyboard.press('Control+Comma');
       await until(()=>page.evaluate(()=>!!document.querySelector('.settings-dialog[open]')),'ajustes',8000);
       await until(()=>nav(/^Duo Mode$/),'sección Duo Mode',5000);
-      await until(()=>page.evaluate(()=>!!document.querySelector('.settings-dialog .duo-config')&&/Modalidad predeterminada/.test(document.querySelector('.settings-dialog').innerText)&&document.querySelectorAll('.settings-dialog .duo-agent').length===3),'Ajustes de Duo (panel unificado)',5000);
+      await until(()=>page.evaluate(()=>!!document.querySelector('.settings-dialog .duo-config')&&/Modalidad predeterminada/.test(document.querySelector('.settings-dialog').textContent)&&document.querySelectorAll('.settings-dialog .duo-agent').length===3),'Ajustes de Duo (panel unificado)',5000);
       await shotDuo('ajustes');
       await until(()=>nav(/^Apariencia$/),'Apariencia',5000);
       await until(()=>clickText('.settings-dialog [role="radio"]',/^English$/),'English',5000);
       await until(()=>nav(/^Duo Mode$/),'Duo Mode (EN)',5000);
-      await until(()=>page.evaluate(()=>/Default mode/.test(document.querySelector('.settings-dialog').innerText)&&/Agents and models/.test(document.querySelector('.settings-dialog').innerText)),'Duo en inglés',5000);
+      await until(()=>page.evaluate(()=>/Default mode/.test(document.querySelector('.settings-dialog').textContent)&&/Agents and models/.test(document.querySelector('.settings-dialog').textContent)),'Duo en inglés',5000);
       await shotDuo('ajustes-en');
       await page.keyboard.press('Escape');
       await until(()=>page.evaluate(()=>!document.querySelector('.settings-dialog[open]')),'cierre de ajustes',5000);
@@ -737,7 +737,7 @@ try {
       await closeOverlays();
       await newDuoChat();
       await page.evaluate(()=>document.querySelector('.duo-btn').click());
-      const menu=await until(()=>page.evaluate(()=>document.querySelector('.duo-menu')?.innerText??null),'menú Duo',8000);
+      const menu=await until(()=>page.evaluate(()=>document.querySelector('.duo-menu')?.textContent??null),'menú Duo',8000);
       assert(/Revisar el plan antes de construir/.test(menu)&&/Permisos de Codex/.test(menu),'menú: '+menu);
       await shot14('duo-menu');
       assert(await page.evaluate(()=>{const s=document.querySelector('.duo-menu [role="switch"][aria-label="Revisar el plan antes de construir"]');if(!s||s.getAttribute('aria-checked')!=='true')return false;s.click();return true;}),'aprobación automática visible');
@@ -825,7 +825,7 @@ try {
       // Cada orbe abre su panel con estado legible (los fixtures no inventan cuota: vacío o error son válidos).
       for(const agent of ['claude','codex']){
         await page.evaluate(a=>document.querySelector(`.halo-orb[data-agent="${a}"]`).click(),agent);
-        const panel=await until(()=>page.evaluate(()=>document.querySelector('.halo-panel-body')?.innerText?.trim()||null),'panel de cuota '+agent,5000);
+        const panel=await until(()=>page.evaluate(()=>document.querySelector('.halo-panel-body')?.textContent?.trim()||null),'panel de cuota '+agent,5000);
         assert(new RegExp(agent==='claude'?'Claude Code':'Codex').test(panel),'panel '+agent+': '+panel);
         await shot15('orbe-'+agent);
         await page.keyboard.press('Escape');
