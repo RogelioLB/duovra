@@ -23,7 +23,7 @@ use tokio::sync::{mpsc, oneshot};
 
 use super::{Control, PendingApproval, Run, RunJob, RunState, Studio};
 use super::insights::{self, ClaudeUsage};
-use crate::util::{hidden_command, new_id};
+use crate::util::{cli_value, hidden_command, new_id};
 
 const CLOSE: &str = "\u{0}__close__";
 
@@ -174,12 +174,12 @@ pub async fn execute(studio: Arc<Studio>, job: RunJob) -> Result<()> {
         "--permission-prompt-tool",
         "stdio",
         "--permission-mode",
-        &permission_mode,
+        cli_value("el modo de permisos", &permission_mode)?,
         "--model",
-        &model_arg,
+        cli_value("el modelo", &model_arg)?,
     ]);
     if let Some(effort) = &run.effective_effort {
-        cmd.args(["--effort", effort]);
+        cmd.args(["--effort", cli_value("el esfuerzo", effort)?]);
     }
     // Duo Mode (1.0.13): planificar y revisar son fases de solo lectura. Medido con la CLI 2.1.325
     // contra una API simulada (`scripts/qa/duo-readonly-claude-protocol.mjs`): desactivar solo las
@@ -195,11 +195,11 @@ pub async fn execute(studio: Arc<Studio>, job: RunJob) -> Result<()> {
         cmd.args(["--restricted", "--tools", DUO_READ_ONLY_TOOLS, "--strict-mcp-config", "--disallowedTools", DUO_DISALLOWED_TOOLS]);
     }
     if let Some(sid) = &resumable {
-        cmd.args(["--resume", sid]);
+        cmd.args(["--resume", cli_value("la sesión", sid)?]);
     } else if let Some(f) = &fork {
-        cmd.args(["--resume", &f.session_id, "--fork-session"]);
+        cmd.args(["--resume", cli_value("la sesión", &f.session_id)?, "--fork-session"]);
         if let Some(anchor) = &f.anchor {
-            cmd.args(["--resume-session-at", anchor]);
+            cmd.args(["--resume-session-at", cli_value("el punto de bifurcación", anchor)?]);
         }
     }
     // Ajustes de esta sesión (`--settings`): no modifican ~/.claude/settings.json.
@@ -214,7 +214,7 @@ pub async fn execute(studio: Arc<Studio>, job: RunJob) -> Result<()> {
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
-    let mut child = cmd.spawn().with_context(|| format!("No se pudo iniciar {}", exe.display()))?;
+    let mut child = crate::process_tree::spawn(&mut cmd).with_context(|| format!("No se pudo iniciar {}", exe.display()))?;
     studio.analytics_agent(&child);
     let mut stdin = child.stdin.take().ok_or_else(|| anyhow!("Sin stdin"))?;
     let stdout = child.stdout.take().ok_or_else(|| anyhow!("Sin stdout"))?;
@@ -353,13 +353,13 @@ pub async fn compact(studio: Arc<Studio>, conversation_id: String, session_id: S
         "-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose",
         // La compactación no ejecuta herramientas. No se usa el modo plan: con `"model": "opusplan"` en
         // la configuración del usuario, Claude Code cambia de modelo en ese modo (comprobado con 2.1.325).
-        "--permission-mode", "manual", "--model", &model, "--resume", &session_id,
+        "--permission-mode", "manual", "--model", cli_value("el modelo", &model)?, "--resume", cli_value("la sesión", &session_id)?,
     ]);
     if let Some(dir) = &config_dir {
         cmd.env("CLAUDE_CONFIG_DIR", dir);
     }
     cmd.current_dir(&cwd).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null());
-    let mut child = cmd.spawn().with_context(|| format!("No se pudo iniciar {}", exe.display()))?;
+    let mut child = crate::process_tree::spawn(&mut cmd).with_context(|| format!("No se pudo iniciar {}", exe.display()))?;
     studio.analytics_agent(&child);
     let mut stdin = child.stdin.take().ok_or_else(|| anyhow!("Sin stdin"))?;
     let stdout = child.stdout.take().ok_or_else(|| anyhow!("Sin stdout"))?;
@@ -1228,7 +1228,7 @@ pub async fn cli_info_for(studio: &Arc<Studio>, config_dir: Option<&str>) -> Res
         cmd.current_dir(home);
     }
     cmd.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).kill_on_drop(true);
-    let mut child = cmd.spawn().with_context(|| format!("No se pudo iniciar {}", exe.display()))?;
+    let mut child = crate::process_tree::spawn(&mut cmd).with_context(|| format!("No se pudo iniciar {}", exe.display()))?;
     let mut stdin = child.stdin.take().ok_or_else(|| anyhow!("Sin stdin"))?;
     let stdout = child.stdout.take().ok_or_else(|| anyhow!("Sin stdout"))?;
     let req = json!({ "type": "control_request", "request_id": "studio-init", "request": { "subtype": "initialize" } });
@@ -1310,7 +1310,7 @@ pub async fn auth_status_for(studio: &Arc<Studio>, config_dir: Option<&str>) -> 
         cmd.env("CLAUDE_CONFIG_DIR", dir);
     }
     cmd.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).kill_on_drop(true);
-    let out = tokio::time::timeout(Duration::from_secs(30), cmd.output())
+    let out = tokio::time::timeout(Duration::from_secs(30), crate::process_tree::output(&mut cmd))
         .await
         .map_err(|_| anyhow!("claude auth status no respondió"))??;
     let text = String::from_utf8_lossy(&out.stdout);
@@ -1321,8 +1321,11 @@ pub async fn auth_status_for(studio: &Arc<Studio>, config_dir: Option<&str>) -> 
 /// oficial por sí mismo; la aplicación no interviene en las credenciales.
 pub fn open_login_terminal(studio: &Arc<Studio>, config_dir: Option<&str>) -> Result<()> {
     let exe = studio.executable("claude")?;
-    let mut cmd = std::process::Command::new("cmd");
-    cmd.args(["/C", "start", "Claude Code · inicio de sesión", "cmd", "/K"]).arg(&exe).args(["auth", "login"]);
+    // DUO-SEC-0001: la ruta del ejecutable nunca se interpreta como sintaxis de `cmd.exe`.
+    #[cfg(windows)]
+    let mut cmd = crate::util::console_command(&exe, &["auth", "login"], "Claude Code · inicio de sesión");
+    #[cfg(not(windows))]
+    let mut cmd = { let mut cmd = std::process::Command::new(&exe); cmd.args(["auth", "login"]); cmd };
     if let Some(dir) = config_dir {
         cmd.env("CLAUDE_CONFIG_DIR", dir);
     }

@@ -16,9 +16,11 @@ const BINARY_RE = /\.(pdf|docx?|xlsx?|pptx?|odt|ods|zip|7z|rar|tar|gz|exe|dll|ms
 
 export interface AttachmentMeta {
   path: string;
-  exists: boolean;
-  isDir: boolean;
-  size: number;
+  exists?: boolean;
+  isDir?: boolean;
+  size?: number;
+  /** El backend no revela metadatos de rutas que el usuario no eligió ni arrastró (DUO-SEC-0003). */
+  unavailable?: boolean;
 }
 
 export type Treatment = 'inline' | 'reference' | 'binary' | 'unsupported';
@@ -52,7 +54,7 @@ export function classifyAttachment(meta: AttachmentMeta | undefined, path: strin
   if (isImagePath(path)) {
     if (agent === 'codex' && model?.inputModalities && !model.inputModalities.includes('image'))
       return { ...base, treatment: 'unsupported', short: tr('Imagen no admitida'), detail: tr('El modelo {model} no declara entrada de imágenes en su catálogo.', { model: model.label }) };
-    if (agent === 'claude' && meta && meta.size > CLAUDE_IMAGE_MAX)
+    if (agent === 'claude' && meta?.size !== undefined && meta.size > CLAUDE_IMAGE_MAX)
       return { ...base, treatment: 'reference', short: tr('Imagen por ruta'), detail: tr('Ocupa {size}: supera los 5 MB que se incrustan para Claude Code, así que solo se envía su ruta.', { size: mb(meta.size) }) };
     return { ...base, treatment: 'inline', short: tr('Imagen incluida'), detail: tr('{agent} recibe la imagen dentro del mensaje: puede verla sin abrir el archivo.', { agent: agentName }) };
   }

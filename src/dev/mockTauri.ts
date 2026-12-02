@@ -464,6 +464,10 @@ export function install(native = false) {
         }
         case 'run_insights':
           return null;
+        case 'pick_account_dir':
+          return 'C:\Users\Demo\Cuentas\Cuenta QA';
+        case 'pick_attachments':
+          return fixtures;
         case 'inspect_attachments':
           return (a.paths as string[]).map((p) => ({ path: p, exists: !p.includes('falta'), isDir: false, size: p.includes('grande') ? 7e6 : 2048 }));
         case 'workspace_read':

@@ -152,6 +152,10 @@ impl Workspace {
             if !full.is_file() {
                 bail!("La referencia no es un archivo: {path}");
             }
+            // DUO-SEC-0008: la identidad del archivo (ruta final y nombres de sus hardlinks) también
+            // debe quedar dentro del proyecto antes de pasar la referencia al agente.
+            #[cfg(windows)]
+            workspace.check_handle(&File::open(&full)?).with_context(|| format!("Referencia fuera del proyecto: {path}"))?;
             let name = relative.file_name().and_then(|n| n.to_str()).context("Nombre de archivo inválido")?;
             Ok(serde_json::json!({ "path": slash(&relative), "name": name, "image": false, "projectReference": true }))
         }).collect()
@@ -209,6 +213,34 @@ impl Workspace {
         let path = PathBuf::from(OsString::from_wide(&output[..len]));
         let relative = path.strip_prefix(&self.0).context("La ruta está fuera del proyecto")?;
         self.relative(&slash(relative), false)?;
+        self.check_links(file, &path)
+    }
+
+    /// DUO-SEC-0008: un hardlink NTFS no es un punto de reanálisis y la ruta final de su descriptor
+    /// puede ser la del proyecto aunque el mismo archivo tenga otro nombre fuera. Política: un archivo
+    /// con varios nombres solo se admite si todos están dentro del proyecto (los hardlinks internos
+    /// siguen funcionando). Se comprueba sobre el descriptor ya abierto y se revalida su identidad
+    /// después de enumerar los nombres, para que un reemplazo intermedio no pase la comprobación.
+    #[cfg(windows)]
+    fn check_links(&self, file: &File, final_path: &Path) -> Result<()> {
+        let info = links::info(file)?;
+        if info.links <= 1 {
+            return Ok(());
+        }
+        let text = final_path.to_string_lossy();
+        // Raíz de volumen de una unidad local (`\\?\C:`); otras formas no se pueden acotar.
+        let volume = text.get(..6).filter(|v| v.starts_with(r"\\?\") && v.ends_with(':'))
+            .context("Archivo con varios nombres fuera de una unidad local")?;
+        let root = format!("{}\\", self.0.to_string_lossy().to_lowercase().trim_end_matches('\\'));
+        for name in links::names(final_path)? {
+            let full = format!("{volume}{name}").to_lowercase();
+            if !full.starts_with(&root) {
+                bail!("El archivo tiene otro nombre fuera del proyecto (hardlink)");
+            }
+        }
+        if links::info(&File::open(final_path)?)?.identity != info.identity {
+            bail!("El archivo cambió durante la comprobación");
+        }
         Ok(())
     }
 
@@ -285,7 +317,7 @@ impl Workspace {
                 "-c", "core.untrackedCache=false", "-c", "diff.ignoreSubmodules=all", "-c", "protocol.allow=never"])
             .args(config).args(args)
             .stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
-        let mut child = command.spawn().context("No se pudo iniciar Git")?;
+        let mut child = crate::process_tree::spawn(&mut command).context("No se pudo iniciar Git")?;
         let mut stdout = child.stdout.take().unwrap().take((limit + 1) as u64);
         let mut stderr = child.stderr.take().unwrap().take(8192);
         let mut data = Vec::new();
@@ -411,6 +443,74 @@ impl Workspace {
         args.extend(["--", &path]);
         let out = self.command(&filters, &args, MAX_DIFF).await?.checked()?;
         Ok(GitDiff { diff: String::from_utf8_lossy(&out.data).into_owned(), limited: out.limited })
+    }
+}
+
+/// Identidad y nombres NTFS de un archivo (DUO-SEC-0008).
+#[cfg(windows)]
+mod links {
+    use anyhow::{bail, Result};
+    use std::{ffi::c_void, fs::File, os::windows::{ffi::OsStrExt, io::AsRawHandle}, path::Path};
+
+    #[repr(C)]
+    #[derive(Default)]
+    struct HandleInfo {
+        attributes: u32,
+        times: [u32; 6],
+        volume_serial: u32,
+        size_high: u32,
+        size_low: u32,
+        links: u32,
+        index_high: u32,
+        index_low: u32,
+    }
+
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn GetFileInformationByHandle(file: *mut c_void, info: *mut HandleInfo) -> i32;
+        fn FindFirstFileNameW(name: *const u16, flags: u32, length: *mut u32, link: *mut u16) -> *mut c_void;
+        fn FindNextFileNameW(find: *mut c_void, length: *mut u32, link: *mut u16) -> i32;
+        fn FindClose(find: *mut c_void) -> i32;
+    }
+
+    pub struct Info {
+        pub links: u32,
+        pub identity: (u32, u32, u32),
+    }
+
+    pub fn info(file: &File) -> Result<Info> {
+        let mut raw = HandleInfo::default();
+        if unsafe { GetFileInformationByHandle(file.as_raw_handle(), &mut raw) } == 0 {
+            bail!("No se pudo verificar la identidad del archivo");
+        }
+        Ok(Info { links: raw.links, identity: (raw.volume_serial, raw.index_high, raw.index_low) })
+    }
+
+    /// Todos los nombres del archivo, relativos a la raíz de su volumen (`\carpeta\archivo`).
+    pub fn names(path: &Path) -> Result<Vec<String>> {
+        let wide: Vec<u16> = path.as_os_str().encode_wide().chain([0]).collect();
+        let mut buffer = vec![0u16; 32_768];
+        let mut names = Vec::new();
+        unsafe {
+            let mut length = buffer.len() as u32;
+            let find = FindFirstFileNameW(wide.as_ptr(), 0, &mut length, buffer.as_mut_ptr());
+            if find.is_null() || find as isize == -1 {
+                bail!("No se pudieron enumerar los nombres del archivo");
+            }
+            loop {
+                let end = buffer[..length as usize].iter().position(|&c| c == 0).unwrap_or(length as usize);
+                names.push(String::from_utf16_lossy(&buffer[..end]));
+                length = buffer.len() as u32;
+                if FindNextFileNameW(find, &mut length, buffer.as_mut_ptr()) == 0 || names.len() > 1024 {
+                    break;
+                }
+            }
+            FindClose(find);
+        }
+        if names.len() > 1024 {
+            bail!("Demasiados nombres para el mismo archivo");
+        }
+        Ok(names)
     }
 }
 
@@ -542,6 +642,33 @@ mod tests {
         assert!(Workspace::references(root, r#"@"../outside.ts""#).is_err());
         assert!(Workspace::references(root, r#"@"missing.ts""#).is_err());
         assert!(Workspace::references(root, r#"Escribe \@"missing.ts""#).unwrap().is_empty());
+    }
+
+    /// DUO-SEC-0008: un hardlink dentro del proyecto hacia un archivo de fuera no permite leerlo ni
+    /// referenciarlo; los hardlinks con todos sus nombres dentro del proyecto siguen funcionando.
+    #[cfg(windows)]
+    #[test]
+    fn un_hardlink_hacia_fuera_del_proyecto_se_rechaza() {
+        let fixture = Fixture::new();
+        let outside = Fixture::new();
+        let ws = fixture.workspace();
+        let root = fixture.0.to_str().unwrap();
+        let sentinel = outside.0.join("centinela.txt");
+        fs::write(&sentinel, "fuera").unwrap();
+        fs::hard_link(&sentinel, fixture.0.join("enlace.txt")).unwrap();
+        assert!(!linked(&fs::symlink_metadata(fixture.0.join("enlace.txt")).unwrap()), "no es un reparse point");
+        assert!(ws.read_if_changed("enlace.txt", None).is_err());
+        assert!(Workspace::references(root, r#"@"enlace.txt""#).is_err());
+        // Interno: ambos nombres dentro del proyecto.
+        fs::create_dir(fixture.0.join("src")).unwrap();
+        fs::write(fixture.0.join("src/original.txt"), "dentro").unwrap();
+        fs::hard_link(fixture.0.join("src/original.txt"), fixture.0.join("copia.txt")).unwrap();
+        assert_eq!(ws.read_if_changed("copia.txt", None).unwrap().unwrap().content, "dentro");
+        assert_eq!(Workspace::references(root, r#"@"copia.txt""#).unwrap().len(), 1);
+        // Un archivo normal no cambia de comportamiento.
+        fs::write(fixture.0.join("normal.txt"), "normal").unwrap();
+        assert_eq!(ws.read_if_changed("normal.txt", None).unwrap().unwrap().content, "normal");
+        assert_eq!(fs::read_to_string(&sentinel).unwrap(), "fuera", "el centinela no se modifica");
     }
 
     #[tokio::test]

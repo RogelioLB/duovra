@@ -29,3 +29,11 @@ describe('classifyAttachment · AUD-005', () => {
     expect(summarize(l)).toBe('1 imagen incluida en el mensaje · 1 como ruta: el agente lo lee con herramientas');
   });
 });
+
+describe('metadatos no disponibles (DUO-SEC-0003)', () => {
+  it('una ruta sin metadatos se describe por su nombre sin afirmar que no existe', () => {
+    const c = classifyAttachment(undefined, 'C:\proyecto\notas.txt', 'claude');
+    expect(c.treatment).toBe('reference');
+    expect(c.short).not.toBe('No encontrado');
+  });
+});

@@ -51,12 +51,44 @@ const EVENTS: &[&str] = &[
     "Overlay.inspectNodeRequested",
 ];
 
-/// Comandos que la interfaz puede invocar desde la barra de la ventana independiente.
-pub fn ipc_allowed(label: &str, command: &str) -> bool {
+/// Comandos exactos que usa la barra de la ventana independiente (`LivePreviewBar.tsx`).
+const BAR_COMMANDS: &[&str] = &[
+    "live_preview_state", "live_preview_action", "live_preview_allow", "live_preview_inspect",
+    "live_preview_attach", "live_preview_focus_main", "live_preview_open_external",
+];
+/// Comandos de la barra que no actúan sobre un espacio.
+const BAR_WITHOUT_SPACE: &[&str] = &["live_preview_focus_main", "live_preview_open_external"];
+
+/// Barras creadas por Duovra (DUO-SEC-0006): una etiqueta `lpbar-*` creada por otro medio no recibe
+/// ningún permiso aunque coincida el prefijo.
+static BARS: Mutex<Option<HashSet<String>>> = Mutex::new(None);
+
+fn register_bar(label: &str) {
+    BARS.lock().get_or_insert_with(HashSet::new).insert(label.to_owned());
+}
+
+fn forget_bar(label: &str) {
+    if let Some(bars) = BARS.lock().as_mut() {
+        bars.remove(label);
+    }
+}
+
+pub fn bar_registered(label: &str) -> bool {
+    BARS.lock().as_ref().is_some_and(|bars| bars.contains(label))
+}
+
+/// Autorización de IPC por vista (DUO-SEC-0006). La ventana principal conserva todos sus comandos.
+/// Una barra solo invoca su lista exacta, si es una barra registrada con el origen de la aplicación
+/// (`trusted_bar`), y únicamente sobre el espacio al que está ligada su etiqueta.
+pub fn ipc_allowed(label: &str, command: &str, space: Option<&str>, trusted_bar: bool) -> bool {
     if label == "main" {
         return true;
     }
-    label.starts_with("lpbar-") && command.starts_with("live_preview_")
+    let Some(bound) = label.strip_prefix("lpbar-") else { return false };
+    if !trusted_bar || !BAR_COMMANDS.contains(&command) {
+        return false;
+    }
+    if BAR_WITHOUT_SPACE.contains(&command) { space.is_none() } else { space == Some(bound) }
 }
 
 #[derive(Clone, Serialize, Default)]
@@ -766,6 +798,7 @@ async fn attach_devtools(app: &AppHandle, space: &str, preview: &Arc<Preview>, w
 fn destroy(app: &AppHandle, space: &str) {
     let lp = app.state::<LivePreview>();
     let Some(preview) = lp.previews.lock().remove(space) else { return };
+    forget_bar(&format!("lpbar-{space}"));
     // Incluso si el cierre nativo tarda o falla, la vista retirada no admite
     // navegación nueva ni eventos que puedan confundirse con su sustituta.
     preview.security.store(SECURITY_FAILED, Ordering::SeqCst);
@@ -1218,6 +1251,7 @@ pub async fn live_preview_detach(app: AppHandle, space: String, lang: String) ->
         .background_color(tauri::window::Color(20, 21, 26, 255))
         .zoom_hotkeys_enabled(false);
     window.add_child(bar, LogicalPosition::new(0.0, 0.0), LogicalSize::new(size.width, BAR_HEIGHT)).map_err(err)?;
+    register_bar(&format!("lpbar-{space}"));
     webview.reparent(&window).map_err(err)?;
     webview.set_bounds(tauri::Rect {
         position: LogicalPosition::new(0.0, BAR_HEIGHT).into(),
@@ -1267,6 +1301,7 @@ fn attach(app: &AppHandle, space: &str) -> Result<()> {
         webview.hide()?;
     }
     preview.detached.store(false, Ordering::SeqCst);
+    forget_bar(&format!("lpbar-{space}"));
     if let Some(window) = app.get_window(&format!("lpw-{space}")) {
         window.destroy()?;
     }
@@ -1407,10 +1442,39 @@ mod tests {
 
     #[test]
     fn only_main_and_preview_bar_can_invoke() {
-        assert!(ipc_allowed("main", "send_message"));
-        assert!(ipc_allowed("lpbar-x", "live_preview_action"));
-        assert!(!ipc_allowed("lpbar-x", "send_message"));
-        assert!(!ipc_allowed("lp-x", "live_preview_action"));
-        assert!(!ipc_allowed("lp-x", "bootstrap"));
+        assert!(ipc_allowed("main", "send_message", None, false));
+        assert!(ipc_allowed("lpbar-x", "live_preview_action", Some("x"), true));
+        assert!(!ipc_allowed("lpbar-x", "send_message", Some("x"), true));
+        assert!(!ipc_allowed("lp-x", "live_preview_action", Some("x"), true));
+        assert!(!ipc_allowed("lp-x", "bootstrap", None, true));
+    }
+
+    #[test]
+    fn la_barra_solo_usa_sus_comandos_sobre_su_espacio() {
+        // DUO-SEC-0006: matriz de etiqueta × comando × espacio × registro.
+        for command in BAR_COMMANDS {
+            let space = if BAR_WITHOUT_SPACE.contains(command) { None } else { Some("a") };
+            assert!(ipc_allowed("lpbar-a", command, space, true), "{command}");
+            assert!(!ipc_allowed("lpbar-a", command, space, false), "{command}: barra no registrada");
+            if space.is_some() {
+                assert!(!ipc_allowed("lpbar-a", command, Some("b"), true), "{command}: otro espacio");
+                assert!(!ipc_allowed("lpbar-a", command, None, true), "{command}: sin espacio");
+            } else {
+                assert!(!ipc_allowed("lpbar-a", command, Some("a"), true), "{command}: argumento inesperado");
+            }
+            assert!(!ipc_allowed("lp-a", command, space, true), "{command}: página previsualizada");
+            assert!(!ipc_allowed("lpbarx-a", command, space, true));
+        }
+        // La familia `live_preview_*` ya no basta: comandos fuera de la barra quedan denegados.
+        for command in ["live_preview_server_start", "live_preview_save_capture", "live_preview_open", "live_preview_detach",
+            "live_preview_capture", "live_preview_close", "live_preview_store_region", "live_preview_emulate"] {
+            assert!(!ipc_allowed("lpbar-a", command, Some("a"), true), "{command}");
+            assert!(ipc_allowed("main", command, Some("a"), false));
+        }
+        register_bar("lpbar-prueba");
+        assert!(bar_registered("lpbar-prueba"));
+        assert!(!bar_registered("lpbar-otra"));
+        forget_bar("lpbar-prueba");
+        assert!(!bar_registered("lpbar-prueba"));
     }
 }

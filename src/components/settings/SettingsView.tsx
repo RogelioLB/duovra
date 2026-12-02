@@ -685,9 +685,9 @@ function AccountCard({ agent }: { agent: AgentId }) {
   const add = async () => {
     const label = await promptDialog({ title: tr('Nueva cuenta de {agent}', { agent: AGENT_NAME[agent] }), body: tr('Ponle un nombre y elige después una carpeta vacía donde la CLI guardará su configuración.'), confirmLabel: tr('Elegir carpeta'), placeholder: tr('Trabajo, personal…') });
     if (!label) return;
-    const dir = await openDialog({ directory: true, title: tr('Carpeta de configuración de la cuenta') });
-    if (!dir || Array.isArray(dir)) return;
     try {
+      const dir = await api.pickAccountDir(tr('Carpeta de configuración de la cuenta'));
+      if (!dir) return;
       const r = await api.addAccount(agent, label, dir);
       setAccounts(r.accounts);
     } catch (e) {

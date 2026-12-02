@@ -251,7 +251,7 @@ async fn run_short(exe: &Path, args: &[&str], config: Option<(&str, &str)>, time
     if let Some((key, value)) = config {
         cmd.env(key, value);
     }
-    let out = tokio::time::timeout(Duration::from_secs(timeout), cmd.output()).await
+    let out = tokio::time::timeout(Duration::from_secs(timeout), crate::process_tree::output(&mut cmd)).await
         .map_err(|_| anyhow!("{} no respondió", args.join(" ")))??;
     if !out.status.success() {
         return Err(anyhow!("{} terminó con error", args.join(" ")));
