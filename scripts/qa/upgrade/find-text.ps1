@@ -6,12 +6,17 @@ param(
   # Lista de textos en JSON UTF-8 codificado en base64: powershell -File no enlaza una matriz de varios
   # argumentos y la línea de comandos pierde los acentos con la página de códigos de la consola.
   [Parameter(Mandatory)][string]$TextsJson,
-  [int]$TimeoutSeconds = 60
+  [int]$TimeoutSeconds = 60,
+  # Botones que se pulsan si aparecen (p. ej. el aviso de estadísticas del primer arranque, que vuelve
+  # inerte el resto de la ventana para la accesibilidad). Mismo formato que TextsJson.
+  [string]$DismissJson = ''
 )
 $ErrorActionPreference = 'Stop'
 [Console]::OutputEncoding = [Text.Encoding]::UTF8
 $Texts = [string[]]([Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($TextsJson)) | ConvertFrom-Json)
 Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes
+$Dismiss = if ($DismissJson) { [string[]]([Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($DismissJson)) | ConvertFrom-Json) } else { @() }
+$dismissed = @()
 $deadline = (Get-Date).AddSeconds($TimeoutSeconds)
 $found = @{}
 $title = ''
@@ -25,6 +30,9 @@ while ((Get-Date) -lt $deadline -and $found.Count -lt $Texts.Count) {
     foreach ($e in $all) {
       try { $name = $e.Current.Name } catch { continue }
       if (-not $name) { continue }
+      if ($Dismiss -contains $name -and $dismissed -notcontains $name) {
+        try { $e.GetCurrentPattern([Windows.Automation.InvokePattern]::Pattern).Invoke(); $dismissed += $name } catch {}
+      }
       foreach ($t in $Texts) { if (-not $found.ContainsKey($t) -and $name.Contains($t)) { $found[$t] = $name.Substring(0, [Math]::Min(160, $name.Length)) } }
     }
   }
@@ -32,6 +40,7 @@ while ((Get-Date) -lt $deadline -and $found.Count -lt $Texts.Count) {
 }
 [pscustomobject]@{
   title = $title
+  dismissed = @($dismissed)
   found = @($Texts | Where-Object { $found.ContainsKey($_) })
   missing = @($Texts | Where-Object { -not $found.ContainsKey($_) })
 } | ConvertTo-Json -Compress

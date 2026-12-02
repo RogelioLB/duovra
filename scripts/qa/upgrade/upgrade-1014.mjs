@@ -148,8 +148,8 @@ try {
     conv.run(seed.convA, seed.project.id, seed.titleA, now - 3600_000, now - 60_000, 'claude', 'haiku', 'medium', '', '{"claude":{"model":"haiku","effort":"medium"}}', '[]', '{"claude":{"mode":"default"}}', '{}', now - 30_000, '{}', '{"duo":"off"}');
     conv.run(seed.convB, seed.project.id, seed.titleB, now - 1800_000, now - 120_000, 'codex', 'gpt-6-luna', 'high', 'Borrador pendiente de enviar', '{}', JSON.stringify([attach]), '{}', '{}', null, '{}', '{"duo":"on"}');
     const msg = db.prepare('INSERT INTO messages (id,conversation_id,seq,role,agent,model,effort,content,items,status,usage,attachments,created_at,completed_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)');
-    msg.run('qa-up-m1', seed.convA, 1, 'user', 'claude', 'haiku', 'medium', 'Pregunta original de 1.0.14', '[]', 'done', 'null', JSON.stringify([attach]), now - 3500_000, now - 3500_000);
-    msg.run('qa-up-m2', seed.convA, 2, 'assistant', 'claude', 'haiku', 'medium', seed.message, '[{"kind":"text","text":"ok"}]', 'done', '{"inputTokens":120,"outputTokens":30}', '[]', now - 3490_000, now - 3480_000);
+    msg.run('qa-up-m1', seed.convA, 1, 'user', 'claude', 'haiku', 'medium', 'Pregunta original de 1.0.14', '[]', 'done', 'null', JSON.stringify([{ path: attach, name: 'notas.md', image: false }]), now - 3500_000, now - 3500_000);
+    msg.run('qa-up-m2', seed.convA, 2, 'assistant', 'claude', 'haiku', 'medium', seed.message, JSON.stringify([{ id: 'qa-up-m2:0', kind: 'text', status: 'completed', text: seed.message }]), 'done', '{"inputTokens":120,"outputTokens":30}', '[]', now - 3490_000, now - 3480_000);
     msg.run('qa-up-m3', seed.convA, 3, 'assistant', 'codex', 'gpt-6-luna', 'high', 'Segunda respuesta, de Codex', '[]', 'done', 'null', '[]', now - 3000_000, now - 2990_000);
     db.prepare('INSERT INTO provider_sessions (conversation_id,agent,session_id,last_seq,account_id,updated_at,native_context) VALUES (?,?,?,?,?,?,?)')
       .run(seed.convA, 'claude', 'qa-up-session-claude', 2, 'qa-up-account', now - 3480_000, '{"tokens":150}');
@@ -182,7 +182,7 @@ try {
   assert(existsSync(dbFile), 'La instalación eliminó la base de datos');
   const texts = [seed.titleA, seed.titleB, seed.message, seed.project.name];
   const second = await launch('1.0.15', async (child) => {
-    const r = JSON.parse(execFileSync('powershell.exe', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', join(here, 'find-text.ps1'), '-TargetPid', String(child.pid), '-TextsJson', Buffer.from(JSON.stringify(texts)).toString('base64'), '-TimeoutSeconds', '20'], { encoding: 'utf8', timeout: 60_000 }).trim());
+    const r = JSON.parse(execFileSync('powershell.exe', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', join(here, 'find-text.ps1'), '-TargetPid', String(child.pid), '-TextsJson', Buffer.from(JSON.stringify(texts)).toString('base64'), '-TimeoutSeconds', '20', '-DismissJson', Buffer.from(JSON.stringify(['Continuar sin estadísticas', 'Continue without statistics'])).toString('base64')], { encoding: 'utf8', timeout: 60_000 }).trim());
     return r.title ? r : null;
   });
   report.ui = second.value;
