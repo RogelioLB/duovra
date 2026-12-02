@@ -850,19 +850,23 @@ try {
       const dropDir=join(spec.root,'arrastre');mkdirSync(dropDir,{recursive:true});
       const dropped=join(dropDir,'arrastrado.txt'),other=join(dropDir,'no-arrastrado.txt');
       writeFileSync(dropped,'Adjunto arrastrado en la QA nativa 1.0.15\n');writeFileSync(other,'No autorizado\n');
+      // Registro de avisos desde antes de soltar (un rechazo del backend aparece como toast y caduca).
+      await page.evaluate(()=>{window.__qaDropToasts=[];new MutationObserver(()=>{for(const t of document.querySelectorAll('.toast')){const x=t.textContent.trim();if(!window.__qaDropToasts.includes(x))window.__qaDropToasts.push(x);}}).observe(document.querySelector('.toast-stack')??document.body,{childList:true,subtree:true,characterData:true});});
       // Arrastre OLE real desde otro proceso sobre la ventana de Duovra (WebView2 → Tauri DragDropEvent).
       const outcome=execFileSync('powershell.exe',['-NoProfile','-STA','-NonInteractive','-ExecutionPolicy','Bypass','-File',resolve(here,'drop-files.ps1'),'-TargetPid',String(result.pid),'-Paths',dropped],{encoding:'utf8',timeout:60000,windowsHide:true}).trim();
       result.v1015.dropOutcome=outcome;
-      const chip=await until(()=>page.evaluate(()=>[...document.querySelectorAll('.attach-chip')].map(c=>c.textContent.trim()).find(t=>t.includes('arrastrado.txt'))??null),'adjunto arrastrado en el compositor ('+outcome+')',15000).catch(async error=>{
-        // Diagnóstico: ¿llegó el arrastre al backend (autorización registrada) aunque la interfaz no lo muestre?
-        const convs=(await invoke('bootstrap')).conversations.slice().sort((x,y)=>(y.updatedAt??0)-(x.updatedAt??0)).slice(0,3);
+      const diagnose=async()=>{
+        const convs=(await invoke('bootstrap')).conversations.slice(0,4);
         result.v1015.dropDiagnosis=await Promise.all(convs.map(async c=>({id:c.id,title:c.title,draftAttachments:c.draftAttachments,inspect:await invoke('inspect_attachments',{conversationId:c.id,paths:[dropped]}).catch(e=>String(e))})));
-        result.v1015.dropDom=await page.evaluate(()=>({dragging:!!document.querySelector('[data-dragging], .drop-overlay, .dragging'),focus:document.hasFocus(),toasts:[...document.querySelectorAll('.toast')].map(t=>t.textContent.trim())}));
-        persist();throw error;
+        result.v1015.dropToasts=await page.evaluate(()=>window.__qaDropToasts);
+        persist();
+      };
+      const chip=await until(()=>page.evaluate(()=>[...document.querySelectorAll('.attach-chip')].map(c=>c.textContent.trim()).find(t=>t.includes('arrastrado.txt'))??null),'adjunto arrastrado en el compositor ('+outcome+')',15000).catch(async error=>{
+        await diagnose();throw error;
       });
       await shot15('adjunto-arrastrado');
       // El backend solo acepta el borrador si la ruta quedó autorizada por el arrastre (set_draft_attachments).
-      const conv=await until(async()=>(await invoke('bootstrap')).conversations.find(x=>(x.draftAttachments??[]).some(p=>p.toLowerCase()===dropped.toLowerCase()))?.id??null,'borrador con el adjunto arrastrado aceptado por el backend',10000);
+      const conv=await until(async()=>(await invoke('bootstrap')).conversations.find(x=>(x.draftAttachments??[]).some(p=>p.toLowerCase()===dropped.toLowerCase()))?.id??null,'borrador con el adjunto arrastrado aceptado por el backend',10000).catch(async error=>{await diagnose();throw error;});
       const seen=await invoke('inspect_attachments',{conversationId:conv,paths:[dropped,other]});
       assert.equal(seen[0].exists,true,'metadatos del arrastrado: '+JSON.stringify(seen));
       assert.equal(seen[1].unavailable,true,'sin metadatos de lo no arrastrado: '+JSON.stringify(seen));
