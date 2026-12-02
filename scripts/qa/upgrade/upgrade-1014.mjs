@@ -182,13 +182,13 @@ try {
   assert(existsSync(dbFile), 'La instalación eliminó la base de datos');
   const texts = [seed.titleA, seed.titleB, seed.message, seed.project.name];
   const second = await launch('1.0.15', async (child) => {
-    const r = JSON.parse(execFileSync('powershell.exe', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', join(here, 'find-text.ps1'), '-TargetPid', String(child.pid), '-Texts', ...texts.flatMap((t) => [t]), '-TimeoutSeconds', '20'], { encoding: 'utf8', timeout: 60_000 }).trim());
+    const r = JSON.parse(execFileSync('powershell.exe', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', join(here, 'find-text.ps1'), '-TargetPid', String(child.pid), '-TextsJson', Buffer.from(JSON.stringify(texts)).toString('base64'), '-TimeoutSeconds', '20'], { encoding: 'utf8', timeout: 60_000 }).trim());
     return r.title ? r : null;
   });
   report.ui = second.value;
   // Lo que la interfaz no mostró en la primera pasada se busca otra vez con más margen.
   if (second.value.missing.length) {
-    report.ui = JSON.parse(execFileSync('powershell.exe', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', join(here, 'find-text.ps1'), '-TargetPid', String(second.child.pid), '-Texts', ...texts, '-TimeoutSeconds', '40'], { encoding: 'utf8', timeout: 90_000 }).trim());
+    report.ui = JSON.parse(execFileSync('powershell.exe', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', join(here, 'find-text.ps1'), '-TargetPid', String(second.child.pid), '-TextsJson', Buffer.from(JSON.stringify(texts)).toString('base64'), '-TimeoutSeconds', '40'], { encoding: 'utf8', timeout: 90_000 }).trim());
   }
   log('interfaz de 1.0.15', report.ui);
   spawnSync('powershell.exe', ['-NoProfile', '-Command', `Add-Type -AssemblyName System.Windows.Forms,System.Drawing; $b=[Windows.Forms.Screen]::PrimaryScreen.Bounds; $i=New-Object Drawing.Bitmap $b.Width,$b.Height; $g=[Drawing.Graphics]::FromImage($i); $g.CopyFromScreen($b.Location,[Drawing.Point]::Empty,$b.Size); $i.Save('${join(out, 'duovra-1.0.15-tras-actualizar.png')}')`], { stdio: 'ignore' });

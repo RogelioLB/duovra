@@ -3,10 +3,14 @@
 # (los builds de producción no lo admiten). Devuelve JSON { found: [...], missing: [...], title }.
 param(
   [Parameter(Mandatory)][int]$TargetPid,
-  [Parameter(Mandatory)][string[]]$Texts,
+  # Lista de textos en JSON UTF-8 codificado en base64: powershell -File no enlaza una matriz de varios
+  # argumentos y la línea de comandos pierde los acentos con la página de códigos de la consola.
+  [Parameter(Mandatory)][string]$TextsJson,
   [int]$TimeoutSeconds = 60
 )
 $ErrorActionPreference = 'Stop'
+[Console]::OutputEncoding = [Text.Encoding]::UTF8
+$Texts = [string[]]([Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($TextsJson)) | ConvertFrom-Json)
 Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes
 $deadline = (Get-Date).AddSeconds($TimeoutSeconds)
 $found = @{}
@@ -16,6 +20,7 @@ while ((Get-Date) -lt $deadline -and $found.Count -lt $Texts.Count) {
   $windows = [Windows.Automation.AutomationElement]::RootElement.FindAll([Windows.Automation.TreeScope]::Children, $cond)
   foreach ($w in $windows) {
     if (-not $title) { $title = $w.Current.Name }
+    foreach ($t in $Texts) { if (-not $found.ContainsKey($t) -and $w.Current.Name.Contains($t)) { $found[$t] = $w.Current.Name } }
     try { $all = $w.FindAll([Windows.Automation.TreeScope]::Descendants, [Windows.Automation.Condition]::TrueCondition) } catch { continue }
     foreach ($e in $all) {
       try { $name = $e.Current.Name } catch { continue }
