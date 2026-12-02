@@ -23,10 +23,17 @@ Todas las ejecuciones son de GitHub Actions sobre la rama, con fixtures locales 
 
 Los ajustes del arnés (selectores del panel Duo, arrastre en el build aislado y siembra con el formato real) no cambian el producto.
 
-## Pendiente antes de publicar
+## Preparado para la publicación
 
-- **Marcas**: los orbes muestran los logotipos de Claude y OpenAI. Las directrices de Anthropic y OpenAI exigen permiso previo para usarlos en productos de terceros. La licencia CC0 de Simple Icons cubre los trazados, no la marca. Hay que obtener permiso o volver a glifos neutros. Las capturas nuevas de los README y de la web muestran esos orbes.
-- **Worker de Analytics**: desplegar la ingestión y el panel con 1.0.15 antes de publicar la app.
-- **Release real**: `release.yml` solo se ejecuta desde `main` con el entorno `release`. La firma con la clave de producción y la actualización por el canal público (`latest.json`) desde 1.0.14 se comprueban al publicar, según `docs/RELEASE-WEB-SYNC.md`.
-- **Web**: textos y capturas ES/EN preparados en la rama local `feat/web-1.0.15` de `duovra-web-prototype` (compila). No se han desplegado. Falta revisar el compositor ilustrado del hero frente al nuevo Dock.
-- Denominación inglesa de *Rápido* unificada como «Fast» en la app, el README y la web.
+- **Marcas**: se mantienen los logotipos de Claude y OpenAI en los orbes Halo. Fue una decisión explícita del responsable del proyecto, consciente del riesgo de uso de marca (las directrices de Anthropic y OpenAI piden permiso previo; la licencia CC0 de Simple Icons solo cubre los trazados).  y el aviso integrado conservan las atribuciones y la ausencia de afiliación.
+- **Denominación**: *Rápido* se llama «Fast» en inglés en la app, el README y la web.
+- **Analytics**: ingestión y panel compatibles con 1.0.15, preparados y simulados sin desplegar ([procedimiento](analytics-1.0.15-deploy.md)).
+- **Web**: rama local  de  (), sin subir ni desplegar: versión 1.0.15, novedades y Duo ES/EN, capturas nativas de 1.0.15 y portada con el Dock global y los orbes Halo. Compila; revisada en escritorio (ES) y móvil (EN), sin desbordamiento.
+- **Release**: notas generadas por la compilación preparada y descripción de la PR en . Después de  solo ha cambiado documentación (avisos, README y registros).
+
+## Pasos de publicación (requieren autorización)
+
+1. Abrir la PR  →  e integrarla.
+2. Desplegar Analytics: primero la ingestión, después el panel.
+3. Ejecutar **Preparar release firmada de Windows** con . Verificar los artefactos y la firma con la clave pública integrada, etiquetar  y publicar la release.
+4. Probar la actualización por el canal público desde 1.0.14 y desplegar la web ().
