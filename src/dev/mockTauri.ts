@@ -89,12 +89,15 @@ const codexCatalog = {
 
 const MOCK_UPDATE = new URLSearchParams(location.search).has('update');
 const QUOTA = QS.get('quota') ?? 'ok';
+// QA 1.0.15 con datos reales: `scripts/qa/quota-real.mjs` inyecta antes de cargar una instantánea de Claude
+// guardada por el backend y una lectura real de `account/rateLimits/read` (sin llamadas a modelos).
+const REAL_QUOTA = (window as unknown as { __DUOVRA_QA_QUOTA__?: { claude: unknown; codex: unknown } }).__DUOVRA_QA_QUOTA__;
 // Ajustes iniciales de las escenas de prueba.
 let settings: Record<string, unknown> = {
   'appearance.intensity': QS.get('intensity') ?? 'balanced',
   // Última instantánea de cuota de Claude Code con la forma que guarda el backend (rate_limit_event).
   // `?quota=` (QA del Dock 1.0.15): ok (predeterminado) · warn · low · stale · empty · error.
-  ...(QUOTA === 'empty' || QUOTA === 'error' ? {} : { 'quota.claude': { default: { accountId: null, accountLabel: null, receivedAt: now - (QUOTA === 'stale' ? 9 * 3600_000 : 20 * 60_000), status: 'allowed',
+  ...(REAL_QUOTA ? { 'quota.claude': REAL_QUOTA.claude } : QUOTA === 'empty' || QUOTA === 'error' ? {} : { 'quota.claude': { default: { accountId: null, accountLabel: null, receivedAt: now - (QUOTA === 'stale' ? 9 * 3600_000 : 20 * 60_000), status: 'allowed',
     windows: { five_hour: { usedPercent: QUOTA === 'low' ? 95 : QUOTA === 'warn' ? 76 : 54, resetsAt: Math.floor(now / 1000) + (QUOTA === 'stale' ? -3600 : 3 * 3600), status: 'allowed' }, seven_day: { usedPercent: QUOTA === 'low' ? 81 : 74.5, resetsAt: Math.floor(now / 1000) + 2 * 86400, status: 'allowed' } } } } }),
   ...(QS.get('scale') ? { 'ui.textScale': Number(QS.get('scale')) } : {}),
   ...(QS.get('backdrop') ? { 'appearance.backdrop': QS.get('backdrop') } : {}),
@@ -434,6 +437,7 @@ export function install(native = false) {
         case 'agent_account':
           return a.agent === 'codex' ? { account: { type: 'chatgpt', email: 'demo@example.com', planType: 'plus' } } : { status: { loggedIn: true, authMethod: 'claude.ai', email: 'demo@example.com' } };
         case 'codex_rate_limits':
+          if (REAL_QUOTA) return REAL_QUOTA.codex;
           if (QUOTA === 'error') throw new Error('Codex App Server no respondió (simulado)');
           if (QUOTA === 'empty') return { rateLimits: { primary: null, secondary: null } };
           return { rateLimits: { primary: { usedPercent: QUOTA === 'low' ? 97 : QUOTA === 'warn' ? 72 : 34, windowDurationMins: 300, resetsAt: Math.floor(now / 1000) + (QUOTA === 'stale' ? -600 : 7200) }, secondary: { usedPercent: QUOTA === 'low' ? 88 : 12, windowDurationMins: 10080, resetsAt: null }, planType: 'plus' } };
