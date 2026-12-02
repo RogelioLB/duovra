@@ -42,9 +42,9 @@ Una solicitud, dos agentes: **Claude piensa, Codex construye y Duovra los conect
 
 Una revisión superada significa que los cambios cumplen los criterios que Claude revisó, no que estén libres de errores. Consulta [Duo Mode](duo-mode-1.0.13.md) y las [notas de la versión](../CHANGELOG.md#1013).
 
-<p><img src="screenshots/1.0.14/duo-menu-es.png" width="760" alt="Menú simplificado de Duo con Rápido, Con revisión y Automático, inicio sin esperar aprobación y permisos de Codex."></p>
+<p><img src="screenshots/1.0.15/duo-panel-es.png" width="760" alt="Panel de Duo Mode con Rápido, Con revisión y Automático, los papeles Planifica, Construye y Revisa con su modelo y esfuerzo, la revisión del plan y los permisos de Codex."></p>
 
-La captura de Duo Mode procede de una build de QA aislada de 1.0.14 con un proyecto de prueba.
+La captura de Duo Mode procede de una build de QA aislada de 1.0.15 con un proyecto de prueba.
 
 ## Agent Experience · 1.0.11
 

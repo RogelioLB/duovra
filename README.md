@@ -42,9 +42,9 @@ One request, two agents: **Claude thinks, Codex builds, Duovra connects them.** 
 
 A passed review means the changes met the criteria Claude reviewed, not that they are free of bugs. See [Duo Mode](docs/duo-mode-1.0.13.md) and the [release notes](CHANGELOG.md#1013).
 
-<p><img src="docs/screenshots/1.0.14/duo-menu-en.png" width="760" alt="The simplified Duo menu with Quick, With review and Automatic modes, automatic plan approval and Codex permissions."></p>
+<p><img src="docs/screenshots/1.0.15/duo-panel-en.png" width="760" alt="The Duo Mode panel with the Fast, With review and Automatic modes, the Plans, Builds and Reviews roles with their model and effort, plan review and Codex permissions."></p>
 
-The Duo Mode screenshot comes from an isolated QA build of 1.0.14 with a test project.
+The Duo Mode screenshot comes from an isolated QA build of 1.0.15 with a test project.
 
 ## Agent Experience · 1.0.11
 
