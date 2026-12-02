@@ -35,9 +35,9 @@ validateTicket(preflight,{root,parentPid:process.ppid});
 const criticalFloor=mode==='build'?384:512;
 assert(preflight.profile==='standard'&&preflight.operation===mode&&freemem()>=criticalFloor*1024**2,'QA: preflight incompatible o memoria crítica');
 const git=args=>execFileSync('git',args,{cwd:root,encoding:'utf8',windowsHide:true}).trim();
-// 1.0.14: rama de Experience & Efficiency sobre la base acreditada (main 4d2b3f9). La procedencia del
+// 1.0.15: rama de Security & Simplicity sobre la base acreditada (main 4d2b3f9). La procedencia del
 // binario la acredita el resumen de fuentes (sourceDigest) del build propio, no un commit fijo.
-assert(git(['branch','--show-current'])==='feat/duovra-1.0.14','QA: worktree no autorizado');
+assert(git(['branch','--show-current'])==='feat/duovra-1.0.15','QA: worktree no autorizado');
 execFileSync('git',['merge-base','--is-ancestor','4d2b3f9','HEAD'],{cwd:root,windowsHide:true});
 assert(realpathSync(git(['rev-parse','--show-toplevel']))===realpathSync(root));
 const hashFile=async path=>{
