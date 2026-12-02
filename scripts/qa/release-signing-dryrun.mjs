@@ -86,7 +86,7 @@ try {
   assert.equal(manifest.version, signed.version);
   const platform = manifest.platforms?.['windows-x86_64'];
   assert.equal(platform?.signature, signature, 'latest.json lleva la firma del instalador');
-  assert.match(platform?.url ?? '', new RegExp(`/releases/download/v${signed.version.replace(/\./g, '\\.')}/${signed.installerName}$`));
+  assert((platform?.url ?? '').endsWith(`/releases/download/v${signed.version}/${signed.installerName}`), `URL de latest.json: ${platform?.url}`);
   ok('instalador firmado, .sig y latest.json verificables con la clave de prueba', platform.url);
   const sums = readFileSync(join(outputDir, 'SHA256SUMS.txt'), 'utf8').trim().split('\n').map((l) => l.split('  ')[1]);
   assert.deepEqual(sums, [signed.installerName, `Duovra-${signed.version}-windows-x64-portable.zip`, signed.installerName + '.sig', 'latest.json']);
