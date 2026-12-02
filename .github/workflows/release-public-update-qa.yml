@@ -1,0 +1,57 @@
+name: QA de actualización por el canal público
+
+# Tras publicar una release: en un runner limpio instala la versión anterior oficial, siembra datos y
+# deja que la propia aplicación detecte, descargue, verifique e instale la última release estable por
+# el canal público (releases/latest/download/latest.json). Después comprueba la versión, que la app
+# se reabre y que conserva todos los datos. No usa secretos ni publica nada.
+on:
+  workflow_dispatch:
+    inputs:
+      previous:
+        description: Versión anterior publicada desde la que se actualiza
+        required: true
+        default: '1.0.14'
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  public-update:
+    name: Actualización desde ${{ inputs.previous }} por el canal público
+    runs-on: windows-2025
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: '22'
+      - name: Instalador publicado de la versión anterior y su huella
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PREVIOUS: ${{ inputs.previous }}
+        run: |
+          if ($env:PREVIOUS -notmatch '^\d+\.\d+\.\d+$') { throw 'Versión inválida' }
+          gh release download "v$env:PREVIOUS" --repo ${{ github.repository }} --pattern "Duovra-$env:PREVIOUS-windows-x64-setup.exe" --pattern 'SHA256SUMS.txt' --dir old
+          $expected = (Get-Content old/SHA256SUMS.txt | Where-Object { $_ -match 'setup\.exe$' }).Split(' ')[0]
+          $actual = (Get-FileHash -Algorithm SHA256 "old/Duovra-$env:PREVIOUS-windows-x64-setup.exe").Hash.ToLowerInvariant()
+          if ($expected -ne $actual) { throw 'Huella del instalador anterior incorrecta' }
+      - name: Bloquear telemetría y reportes (los datos sembrados son sintéticos)
+        shell: pwsh
+        run: |
+          Add-Content -LiteralPath "$env:WINDIR\System32\drivers\etc\hosts" "`n127.0.0.1 duovra-analytics-ingest.duovra.workers.dev`n127.0.0.1 duovra-bug-reports.duovra.workers.dev`n"
+          Clear-DnsClientCache
+      - name: Actualizar desde la interfaz por el canal público y comparar los datos
+        env:
+          PREVIOUS: ${{ inputs.previous }}
+        run: node scripts/qa/upgrade/upgrade-1014.mjs old/Duovra-${{ inputs.previous }}-windows-x64-setup.exe --public output/qa/public-update
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: always()
+        with:
+          name: public-update-qa
+          path: output/qa/public-update/
+          if-no-files-found: warn
+          retention-days: 30

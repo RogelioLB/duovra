@@ -12,7 +12,7 @@
 // 5. Compara: ninguna fila ni archivo previo puede cambiar ni desaparecer, y la interfaz de 1.0.15
 //    muestra los datos (UI Automation sobre WebView2; los builds de producción no admiten CDP).
 //
-// Uso: node scripts/qa/upgrade/upgrade-1014.mjs <setup-1.0.14.exe> <setup-1.0.15.exe> [carpeta]
+// Uso: node scripts/qa/upgrade/upgrade-1014.mjs <setup-1.0.14.exe> <setup-1.0.15.exe | --public> [carpeta]
 import assert from 'node:assert/strict';
 import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
@@ -24,7 +24,9 @@ import { fileURLToPath } from 'node:url';
 
 const here = fileURLToPath(new URL('.', import.meta.url));
 const [oldSetup, newSetup, outArg = 'output/qa/upgrade-1.0.15'] = process.argv.slice(2);
-assert(oldSetup && newSetup, 'Uso: upgrade-1014.mjs <setup-1.0.14.exe> <setup-1.0.15.exe> [carpeta]');
+assert(oldSetup && newSetup, 'Uso: upgrade-1014.mjs <setup-1.0.14.exe> <setup-1.0.15.exe | --public> [carpeta]');
+// --public: en lugar de instalar 1.0.15 encima, 1.0.14 se actualiza sola por el canal público publicado.
+const publicChannel = newSetup === '--public';
 assert(process.env.GITHUB_ACTIONS === 'true' || process.env.DUOVRA_UPGRADE_QA_SANDBOX === '1',
   'Esta prueba instala Duovra y escribe en el perfil real del usuario: solo en un runner o una máquina desechable.');
 const out = resolve(outArg);
@@ -176,15 +178,52 @@ try {
   await close(first.child, '1.0.14 con datos');
   const preAfterOld = snapshot();
 
+  const texts = [seed.titleA, seed.titleB, seed.message, seed.project.name];
+  const ps = (script, args, ms) => JSON.parse(execFileSync('powershell.exe', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', join(here, script), ...args], { encoding: 'utf8', timeout: ms }).trim());
+  const b64 = (list) => Buffer.from(JSON.stringify(list)).toString('base64');
+  let second;
+  if (publicChannel) {
+    // ---------- Actualización por el canal público, desde la interfaz de 1.0.14 ----------
+    // 1.0.14 consulta releases/latest/download/latest.json al arrancar, verifica la firma con su clave
+    // pública integrada, instala en modo pasivo y se reabre sola.
+    const old = await launch('1.0.14 (busca la actualización publicada)', async (child) => {
+      const r = ps('find-text.ps1', ['-TargetPid', String(child.pid), '-TextsJson', b64([seed.project.name]), '-TimeoutSeconds', '15', '-DismissJson', b64(['Continuar sin estadísticas', 'Continue without statistics'])], 60_000);
+      return r.title ? r : null;
+    });
+    const offer = ps('invoke.ps1', ['-TargetPid', String(old.child.pid), '-PrefixesJson', b64(['Actualización disponible · ', 'Duovra 1.0.15 lista para instalar', 'Actualizar ahora'])], 180_000);
+    log('1.0.14 ofrece la actualización', offer);
+    const direct = !!offer.name?.startsWith('Actualizar ahora');
+    assert(offer.invoked && (direct || /1\.0\.15/.test(offer.name)), 'El canal público no ofreció 1.0.15 a 1.0.14: ' + JSON.stringify(offer));
+    // Si 1.0.14 abrió sola el diálogo de novedades, el primer clic ya fue «Actualizar ahora».
+    const start = direct ? offer : ps('invoke.ps1', ['-TargetPid', String(old.child.pid), '-PrefixesJson', b64(['Actualizar ahora']), '-TimeoutSeconds', '30'], 90_000);
+    log('1.0.14 inicia la actualización', start);
+    assert(start.invoked, 'No se pudo pulsar «Actualizar ahora»');
+    const version = () => { try { return execFileSync('powershell.exe', ['-NoProfile', '-Command', `(Get-Item -LiteralPath '${exe}').VersionInfo.ProductVersion`], { encoding: 'utf8' }).trim(); } catch { return null; } };
+    const running = () => execFileSync('powershell.exe', ['-NoProfile', '-Command', `@(Get-Process duovra -ErrorAction SilentlyContinue | Where-Object { $_.MainWindowHandle -ne 0 } | Select-Object -ExpandProperty Id) -join ','`], { encoding: 'utf8' }).trim().split(',').filter(Boolean).map(Number);
+    const t0 = Date.now();
+    let pid = null;
+    while (Date.now() - t0 < 360_000) {
+      const ids = running().filter((id) => id !== old.child.pid);
+      if (version() === '1.0.15' && ids.length) { pid = ids[0]; break; }
+      await wait(3000);
+    }
+    const reg = execFileSync('reg.exe', ['query', uninstallKey, '/v', 'DisplayVersion'], { encoding: 'utf8' }).match(/DisplayVersion\s+REG_SZ\s+(\S+)/)?.[1];
+    log('actualización aplicada y Duovra reabierta', { ms: Date.now() - t0, version: version(), registro: reg, pid });
+    assert(pid && reg === '1.0.15', '1.0.15 no quedó instalada y abierta tras actualizar');
+    assert(existsSync(dbFile), 'La actualización eliminó la base de datos');
+    const fake = { pid, exitCode: null };
+    const r = ps('find-text.ps1', ['-TargetPid', String(pid), '-TextsJson', b64(texts), '-TimeoutSeconds', '60', '-DismissJson', b64(['Continuar sin estadísticas', 'Continue without statistics'])], 120_000);
+    second = { child: fake, value: r };
+  } else {
   // ---------- 1.0.15 instalado encima ----------
   const after = install(resolve(newSetup), '1.0.15');
   assert.equal(after.reg, '1.0.15');
   assert(existsSync(dbFile), 'La instalación eliminó la base de datos');
-  const texts = [seed.titleA, seed.titleB, seed.message, seed.project.name];
-  const second = await launch('1.0.15', async (child) => {
+  second = await launch('1.0.15', async (child) => {
     const r = JSON.parse(execFileSync('powershell.exe', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', join(here, 'find-text.ps1'), '-TargetPid', String(child.pid), '-TextsJson', Buffer.from(JSON.stringify(texts)).toString('base64'), '-TimeoutSeconds', '20', '-DismissJson', Buffer.from(JSON.stringify(['Continuar sin estadísticas', 'Continue without statistics'])).toString('base64')], { encoding: 'utf8', timeout: 60_000 }).trim());
     return r.title ? r : null;
   });
+  }
   report.ui = second.value;
   // Lo que la interfaz no mostró en la primera pasada se busca otra vez con más margen.
   if (second.value.missing.length) {
