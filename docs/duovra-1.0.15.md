@@ -29,4 +29,4 @@ Los ajustes del arnés (selectores del panel Duo, arrastre en el build aislado y
 - **Worker de Analytics**: desplegar la ingestión y el panel con 1.0.15 antes de publicar la app.
 - **Release real**: `release.yml` solo se ejecuta desde `main` con el entorno `release`. La firma con la clave de producción y la actualización por el canal público (`latest.json`) desde 1.0.14 se comprueban al publicar, según `docs/RELEASE-WEB-SYNC.md`.
 - **Web**: textos y capturas ES/EN preparados en la rama local `feat/web-1.0.15` de `duovra-web-prototype` (compila). No se han desplegado. Falta revisar el compositor ilustrado del hero frente al nuevo Dock.
-- Incoherencia previa (no es regresión): la modalidad *Rápido* se muestra como «Fast» en inglés, pero la documentación y la web dicen *Quick*.
+- Denominación inglesa de *Rápido* unificada como «Fast» en la app, el README y la web.

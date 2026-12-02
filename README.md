@@ -36,7 +36,7 @@ Duo Mode fits in a single panel, shared by the composer and Settings. A global D
 
 One request, two agents: **Claude thinks, Codex builds, Duovra connects them.** Turn on Duo in the composer and Claude Code plans without touching your project, Codex implements the approved plan and, in the *With review* and *Automatic* modes, Claude reviews the actual changes and Codex fixes what it finds. Every phase stays in your conversation with its agent, model and evidence. No new servers or accounts: Duo uses the official CLIs you already have.
 
-- **Quick:** Claude analyzes the project and prepares a plan you can approve; Codex implements it. Without an independent review.
+- **Fast:** Claude analyzes the project and prepares a plan you can approve; Codex implements it. Without an independent review.
 - **With review** (recommended): Claude also reviews the actual changes Codex made.
 - **Automatic:** Codex fixes what Claude's review finds and Claude reviews again, within your cycle limit (3 by default). Incomplete or unverified criteria remain visible.
 

@@ -8,7 +8,7 @@ Duovra's own source code is licensed under the [MIT License](LICENSE). Third-par
 
 ## Trademarks and agent identity
 
-- *Claude* and *Claude Code* are trademarks of Anthropic, PBC. *OpenAI* and *Codex* are trademarks of OpenAI.
+- *Claude* and *Claude Code* are trademarks of Anthropic, PBC. *OpenAI* and *Codex* are trademarks of OpenAI. Duovra is an independent project, not affiliated with or endorsed by either company.
 - Duovra identifies each agent by its name in text and, in the conversation, by neutral glyphs drawn for this project: a terminal prompt `›_` for Claude Code and braces `{ }` for Codex.
 - Since 1.0.15, the quota indicators in the Dock show the Claude logo and the OpenAI logo only to identify which provider each quota belongs to. The vector paths come from [Simple Icons](https://simpleicons.org/) (CC0 1.0): Claude from version 16.39.0 and OpenAI from version 11.0.0. The logos remain trademarks of Anthropic, PBC and OpenAI, aren't covered by this project's MIT license, and their use doesn't imply endorsement. References: [Anthropic trademark guidelines](https://www.anthropic.com/legal/trademark-guidelines) · [OpenAI brand](https://openai.com/brand/).
 - The Duovra name and logo (`assets/brand/`) identify this project. You can use them to refer to Duovra, but not in a way that suggests a fork or derivative is the official project.
