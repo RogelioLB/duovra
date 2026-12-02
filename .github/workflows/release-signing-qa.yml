@@ -9,6 +9,9 @@ name: QA de firma y actualización
 # No publica nada: los artefactos firmados con la clave de prueba no sirven para el actualizador real.
 on:
   workflow_dispatch:
+  # Un workflow que aún no está en main no se puede lanzar a mano: una rama qa/signing-* lo ejecuta.
+  push:
+    branches: ['qa/signing-**']
 
 permissions:
   contents: read
