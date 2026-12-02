@@ -1,7 +1,15 @@
 # Duovra 1.0.14 · Experience & Efficiency
 
-Estado: **implementación y QA nativa completadas**, worktree `Duovra-1.0.14`, rama `feat/duovra-1.0.14`, PR #28. El usuario autorizó correcciones, CI, merge y publicación condicionados a superar los bloqueos. Pendiente generar y acreditar la distribución final firmada antes de publicarla. Los resultados históricos de abajo se conservan con su alcance.
+Estado: **PUBLICADA el 02-12-2026**. [Release v1.0.14](https://github.com/yagues1/duovra/releases/tag/v1.0.14), última estable. Tag y artefactos originales firmados del commit `7ffd63f755c0e0e244f90f85458868ceff8472f6`. Actualizador público activo y web ES/EN sincronizada. Los registros de bloqueos inferiores son históricos y quedan superados por la validación final de Actions.
 
+## Cierre definitivo · 02-12-2026
+
+- Actualización desde 1.0.13 y conservación de datos: [run 46846095958](https://github.com/yagues1/duovra/actions/runs/46846095958), satisfactorio. SQLite íntegro; proyectos, cuentas, conversaciones, mensajes, memoria, instrucciones y preferencias conservados. Telemetría esquema 3 con agregados históricos y lotes pendientes conservados. Portátil abierto y comparación correcta aceptando exclusivamente el marcador de empaquetado Tauri UNK→NSS. Procesos cerrados.
+- Se reutilizaron los seis artefactos del [run firmado 46734745349](https://github.com/yagues1/duovra/actions/runs/46734745349), sin recompilar ni modificar el producto. Las seis descargas públicas coinciden con sus hashes. `latest.json` público anuncia 1.0.14, apunta al instalador completo y conserva la firma acreditada.
+- Se conservan las validaciones anteriores: Rust 293, Vitest 373, Node QA 55, contratos Analytics 48, panel 43, CodeQL cuatro lenguajes y QA nativa 23/23. No se repitieron auditorías ni QA funcional. La ejecución obsoleta 46846041162 fue cancelada y no cuenta como éxito.
+- Web fuente `f6685c33`, exportación previamente validada desplegada sin recompilar: Pages `30a385ff`, https://30a385ff.duovra.pages.dev. `qa:release` público correcto en español e inglés, versión y enlaces del instalador/ZIP 1.0.14.
+- Analytics permanece desplegado: ingestión `4a2e635a`, panel `5d0781e1`, compatibles con 1.0.12/13/14. App iPhone intacta.
+- No se ejecutó Sandbox local ni inferencia con cuentas reales. La comprobación de actualización definitiva se realizó en Windows aislado de GitHub Actions. El flujo temporal quedó deshabilitado.
 ## Seguimiento de cierre · 01-12-2026
 
 - Estado recuperado de Claude Code: worktree limpio en `6417ac0`, PR #28 en borrador. Se conservaron todos sus commits y evidencias.
@@ -15,6 +23,27 @@ Estado: **implementación y QA nativa completadas**, worktree `Duovra-1.0.14`, r
 - Evidencia histórica de Sandbox recuperada de `output/qa/sandbox/out-run1`: instalación limpia, actualización privada desde 1.0.13, integridad SQLite, telemetría esquema 2 → 3 y agregados anteriores conservados. Capturas de identidad de notificaciones en `output/qa/evidencias-1.0.14`. El gancho NSIS ahora comprueba además el AUMID antes de borrar el acceso heredado: conserva accesos ajenos con el mismo nombre o que no se puedan leer. Compilación NSIS mínima correcta; pendiente validarlo en la distribución final y comprobar el canal público.
 - No se han ejecutado nuevas pruebas de inferencia con cuentas reales ni se ha modificado la instalación personal.
 - Web ES/EN preparada con Experience & Efficiency, modalidades actuales, capturas QA nativas 1.0.14 y compositor ilustrado sincronizado. Se conservan diseño, navegación, movimiento y privacidad; compilación y QA se realizan en Actions mediante una rama temporal separada, sin incorporarla a `main` de Desktop. El despliegue público espera a la release.
+
+## Registro histórico de preparación y bloqueos (superados)
+
+- PR #28 integrado en `7ffd63f755c0e0e244f90f85458868ceff8472f6`. CI del merge [46734712787](https://github.com/yagues1/duovra/actions/runs/46734712787) y CodeQL [46734711417](https://github.com/yagues1/duovra/actions/runs/46734711417) satisfactorios. El código de producto y el arnés nativo coinciden con `b73a838`, que superó 23/23 nativas; los commits posteriores solo completaron documentación y capturas.
+- Build firmada [46734745349](https://github.com/yagues1/duovra/actions/runs/46734745349): correcta, `build.json` acredita el merge y árbol limpio. Seis archivos preparados: instalador x64, ZIP portátil, `.exe.sig`, `latest.json`, `SHA256SUMS.txt`, `build.json`.
+- Firma Tauri Ed25519 del instalador y del comentario de versión **verificadas independientemente**. Clave pública idéntica a 1.0.13, versión firmada 1.0.14, URL coherente y hashes correctos. Authenticode: `NotSigned`, igual que la distribución anterior; la firma acreditada es la del actualizador Tauri.
+- Instalador SHA256: `6083e260317a9f69c7d2744085731e14e833d32b61c16c89ce56ef08d6069a54`. Portátil SHA256: `0bb8081cc266e93d389b00a30385e8ff9bd9a45daa6b2700d446e88c1023be1c`.
+- Contenido del ZIP inspeccionado: binario 1.0.14 x64, WebView2Loader y avisos/licencias/icono previstos; sin fixtures ni archivos del puente QA. La build de distribución no activa `qa-isolation` ni `qa-loopback`, fija `VITE_DUOVRA_QA=0` y mantiene los endpoints de producción.
+- Cuatro intentos de Sandbox final **inconcluyentes**: el supervisor estándar detuvo el arranque por `severe-paging` (tres) o `sustained-paging` (uno). No llegó a ejecutarse el recorrido del instalador. Se conservaron preflight, muestras y motivo de cada intento; no se contabilizan como pruebas superadas. Se probó 2560 y 2048 MB de memoria del recinto. A petición del usuario se cerraron Claude y Edge, conservando ChatGPT y la infraestructura de esta sesión; aun así hubo interrupciones. No se modificaron umbrales ni se desactivaron protecciones. Los procesos de las ventanas se retiraron, pero quedó un contenedor residual de Sandbox (aprox. 461 MiB). `wsb list --raw` no enumera sesiones y `hcsdiag list` denegó el acceso por falta de privilegios administrativos. Se respetó la denegación: no se intentó elevar privilegios ni alterar grupos. Hace falta retirar el recinto mediante Windows o reiniciar el equipo antes de retomar. No se acredita limpieza completa de esos intentos de Sandbox; la limpieza completa 73/0 corresponde exclusivamente a la QA nativa de Actions.
+- **Bloqueo vigente**: instalación limpia final, actualización directa 1.0.13 → distribución firmada, portátil, guardia AUMID homónimo y migraciones/datos en esos artefactos finales. La evidencia histórica sobre instalador privado se conserva, pero no sustituye esta comprobación. El canal público tampoco se ha probado ni activado para 1.0.14.
+- Web fuente `f6685c33a7180ddb8da71829a3530e106f23dc74`, exportación preparada y [QA Actions 46735429329](https://github.com/yagues1/duovra/actions/runs/46735429329) **8/8** (ES/EN × 1440/390 × movimiento reducido/normal): teclado, demostraciones, versión y descargas, sin desbordamiento, cero incidencias axe y cero errores de consola/red. Revisión visual escritorio/móvil realizada. No desplegada para evitar anunciar archivos aún no publicados. Rama temporal de compilación retirada y workflow temporal deshabilitado.
+- Alerta Dependabot #2, `cookie` 0.18.2 (Tauri/tauri-runtime/wry), revisada: [GHSA-8wcq-xq25-7fhm](https://github.com/advisories/GHSA-8wcq-xq25-7fhm) exige `fork()` Unix y cookies privadas cifradas; el aviso excluye expresamente Windows. No afecta al objetivo distribuido. La alerta no se ha descartado en GitHub.
+- Memoria persistente actualizada. No se realizó inferencia con cuentas reales ni se modificó la instalación personal.
+
+### Continuación exacta
+
+1. Retomar la prueba final en un Windows Sandbox que pueda arrancar sin interrupción del supervisor; los scripts incluyen guardia de usuario WDAG y rutas de limpieza del recinto verificadas.
+2. Verificar instalación limpia, actualización desde 1.0.13, datos/SQLite/telemetría, identidad/AUMID y portátil con los seis artefactos del run firmado anterior. No reconstruirlos si no cambia el código.
+3. Solo si pasan: crear `v1.0.14` sobre `7ffd63f`, preparar borrador con los seis adjuntos, comprobarlos y publicar estable. El canal debe apuntar a archivos ya presentes.
+4. Verificar descargas públicas, hashes, firma y actualización real desde 1.0.13 en un recinto nuevo con red. Bloquear en el recinto los hosts de ingestión y reportes antes de abrir la aplicación con semillas sintéticas; así nunca se envían estadísticas ficticias.
+5. Desplegar la exportación web validada a Cloudflare Pages y comprobar ES/EN, privacidad, 404 de laboratorio y redirección antigua. Completar este registro y la memoria con los recibos definitivos.
 
 ## Procedencia
 
@@ -137,12 +166,9 @@ Arnés simulado, mismo guion (257 caracteres en 3 ráfagas), medido en el DOM po
 | 22 | Procedencia técnica en cuotas | Corregida | Retirada; se conservan fiabilidad, plan y fecha | — |
 | 23 | Estadísticas | Corregida | Tasa de éxito, tiempo legible, duración media; coste plegado | — |
 | 24 | Textos de cuentas | Corregida | Cabecera de una frase | — |
-| 25 | Notificaciones | Corregida y probada en Sandbox | Instalador privado: nombre/logotipo correctos tras instalación limpia y actualización; capturas antes/después conservadas | Pendiente acreditar también la distribución final |
+| 25 | Notificaciones | Corregida y probada en Sandbox | Instalador privado: nombre/logotipo correctos tras instalación limpia y actualización; capturas antes/después conservadas | Distribución final acreditada en Actions, run 46846095958 |
 | — | Analytics (`4a00524`) | Integrada y desplegada | Migración esquema 3 y conservación histórica; Workers de ingestión y panel compatibles con las tres versiones | Comprobación autenticada de producción no repetida |
 
-## Pendiente antes de publicar
+## Estado definitivo
 
-- Acreditar todas las comprobaciones aplicables sobre el commit definitivo y completar el PR.
-- Generar los seis artefactos firmados, verificar firma y hashes, validar instalación y actualización final en Sandbox.
-- Publicar etiqueta/release y verificar el canal público desde 1.0.13 sin afectar la instalación personal.
-- Desplegar y comprobar la web ES/EN preparada, con diseño y privacidad conservados.
+Release, actualizador y web publicados. Los bloqueos de entorno y arnés anteriores quedan documentados como históricos; no cuentan como validaciones satisfactorias. La prueba intensiva con proveedores reales corresponde al usuario.
