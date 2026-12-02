@@ -127,15 +127,8 @@ for (const [quota, [state, tone]] of Object.entries(expected)) {
 {
   const p = await open({ width: 1366, height: 800 });
   const btn = (label) => p.locator(`.dock [aria-label="${label}"]`);
-  await btn('Proyectos').click();
-  await p.locator('.projects-view').waitFor({ timeout: 4000 });
-  check(await p.locator('.dock').isVisible(), 'navegación: Dock visible en Proyectos');
-  check((await btn('Proyectos').getAttribute('aria-current')) === 'page', 'navegación: Proyectos marcado como actual');
-  await shot(p, 'nav-proyectos');
-  await btn('Conversación').click();
-  await p.locator('.composer').waitFor({ timeout: 4000 });
-  check(true, 'navegación: vuelve a la conversación');
-  for (const [label, section] of [['Estadísticas', 'statistics'], ['Cuentas', 'accounts'], ['Ajustes', 'appearance']]) {
+  check(!(await btn('Proyectos').count()) && !(await btn('Cuentas').count()), 'Dock sin Proyectos ni Cuentas (retirados a petición)');
+  for (const [label, section] of [['Estadísticas', 'statistics'], ['Ajustes', 'appearance']]) {
     await btn(label).click();
     await p.locator(`.settings-dialog[data-section="${section}"]`).waitFor({ timeout: 6000 });
     await p.waitForTimeout(350);
@@ -195,7 +188,7 @@ for (const [quota, [state, tone]] of Object.entries(expected)) {
     await p.keyboard.press('Tab');
   }
   const inDock = order.filter(Boolean);
-  check(inDock.length >= 10, `teclado: ${inDock.length} paradas en el Dock (${inDock.join(' → ')})`);
+  check(inDock.length >= 8, `teclado: ${inDock.length} paradas en el Dock (${inDock.join(' → ')})`);
   await p.locator('.halo-orb[data-agent="codex"]').focus();
   await p.keyboard.press('Enter');
   await p.locator('.halo-panel-body').waitFor({ timeout: 4000 });
@@ -203,7 +196,7 @@ for (const [quota, [state, tone]] of Object.entries(expected)) {
   await p.keyboard.press('Escape');
   await p.waitForTimeout(150);
   check(await p.evaluate(() => document.activeElement?.dataset.agent === 'codex'), 'teclado: Escape devuelve el foco al orbe');
-  await p.locator('.dock [aria-label="Proyectos"]').focus();
+  await p.locator('.dock [aria-label="Estadísticas"]').focus();
   await p.locator('.dock').screenshot({ path: `${outDir}/teclado-foco.png` });
   await p.close();
 }

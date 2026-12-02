@@ -1,4 +1,4 @@
-import { BarChart3, CircleHelp, Command, Bug, FolderKanban, MessagesSquare, PanelLeft, Settings2, UserRound } from 'lucide-react';
+import { BarChart3, CircleHelp, Command, Bug, MessagesSquare, PanelLeft, Settings2 } from 'lucide-react';
 import { useMemo, useRef, useState } from 'react';
 import { useStore } from '../../state/store';
 import { useLayout } from '../../hooks/useLayout';
@@ -17,7 +17,7 @@ import { QuotaOrbs } from './HaloQuota';
  * de conversaciones queda solo para conversaciones y se oculta aparte con el primer botón (Ctrl+B).
  */
 /** Secciones de Ajustes con acceso propio en el Dock: «Ajustes» no reabre en ellas. */
-const OWN_ACCESS: string[] = ['statistics', 'accounts'];
+const OWN_ACCESS: string[] = ['statistics'];
 
 export function Dock({ openPalette }: { openPalette: () => void }) {
   useTr();
@@ -48,16 +48,10 @@ export function Dock({ openPalette }: { openPalette: () => void }) {
         <DockLink label={tr('Conversación')} current={view === 'chat' && !settingsOpen} onClick={() => setView('chat')}>
           <MessagesSquare size={20} strokeWidth={1.6} aria-hidden />
         </DockLink>
-        <DockLink label={tr('Proyectos')} current={view === 'projects' && !settingsOpen} onClick={() => setView('projects')}>
-          <FolderKanban size={20} strokeWidth={1.6} aria-hidden />
-        </DockLink>
         <span className="dock-sep" aria-hidden />
         <ActivityButton />
         <DockLink label={tr('Estadísticas')} current={inSettings('statistics')} onClick={() => setView('settings', 'statistics')}>
           <BarChart3 size={20} strokeWidth={1.6} aria-hidden />
-        </DockLink>
-        <DockLink label={tr('Cuentas')} current={inSettings('accounts')} onClick={() => setView('settings', 'accounts')}>
-          <UserRound size={20} strokeWidth={1.6} aria-hidden />
         </DockLink>
       </div>
 
