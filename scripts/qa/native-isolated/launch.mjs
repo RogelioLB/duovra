@@ -847,7 +847,8 @@ try {
     });
     await step('1.0.15 · arrastre real de archivos y autorización de adjuntos (DUO-SEC-0003)',async()=>{
       await newChat14('claude');
-      const dropDir=join(spec.root,'arrastre');mkdirSync(dropDir,{recursive:true});
+      // Dentro del proyecto sintético: el contrato aislado no admite adjuntos de otras rutas.
+      const dropDir=join(spec.root,'project','arrastre');mkdirSync(dropDir,{recursive:true});
       const dropped=join(dropDir,'arrastrado.txt'),other=join(dropDir,'no-arrastrado.txt');
       writeFileSync(dropped,'Adjunto arrastrado en la QA nativa 1.0.15\n');writeFileSync(other,'No autorizado\n');
       // Registro de avisos desde antes de soltar (un rechazo del backend aparece como toast y caduca).
