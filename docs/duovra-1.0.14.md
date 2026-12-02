@@ -1,7 +1,15 @@
 # Duovra 1.0.14 · Experience & Efficiency
 
-Estado: **PR #28 integrado y distribución final firmada generada; publicación bloqueada por la validación final de Windows Sandbox**. Merge y fuente de los artefactos: `7ffd63f755c0e0e244f90f85458868ceff8472f6`. No se ha creado `v1.0.14`, publicado release ni activado el canal público. La versión estable pública y la web siguen en 1.0.13. Los resultados históricos de abajo se conservan con su alcance.
+Estado: **PUBLICADA el 02-12-2026**. [Release v1.0.14](https://github.com/yagues1/duovra/releases/tag/v1.0.14), última estable. Tag y artefactos originales firmados del commit `7ffd63f755c0e0e244f90f85458868ceff8472f6`. Actualizador público activo y web ES/EN sincronizada. Los registros de bloqueos inferiores son históricos y quedan superados por la validación final de Actions.
 
+## Cierre definitivo · 02-12-2026
+
+- Actualización desde 1.0.13 y conservación de datos: [run 46846095958](https://github.com/yagues1/duovra/actions/runs/46846095958), satisfactorio. SQLite íntegro; proyectos, cuentas, conversaciones, mensajes, memoria, instrucciones y preferencias conservados. Telemetría esquema 3 con agregados históricos y lotes pendientes conservados. Portátil abierto y comparación correcta aceptando exclusivamente el marcador de empaquetado Tauri UNK→NSS. Procesos cerrados.
+- Se reutilizaron los seis artefactos del [run firmado 46734745349](https://github.com/yagues1/duovra/actions/runs/46734745349), sin recompilar ni modificar el producto. Las seis descargas públicas coinciden con sus hashes. `latest.json` público anuncia 1.0.14, apunta al instalador completo y conserva la firma acreditada.
+- Se conservan las validaciones anteriores: Rust 293, Vitest 373, Node QA 55, contratos Analytics 48, panel 43, CodeQL cuatro lenguajes y QA nativa 23/23. No se repitieron auditorías ni QA funcional. La ejecución obsoleta 46846041162 fue cancelada y no cuenta como éxito.
+- Web fuente `f6685c33`, exportación previamente validada desplegada sin recompilar: Pages `30a385ff`, https://30a385ff.duovra.pages.dev. `qa:release` público correcto en español e inglés, versión y enlaces del instalador/ZIP 1.0.14.
+- Analytics permanece desplegado: ingestión `4a2e635a`, panel `5d0781e1`, compatibles con 1.0.12/13/14. App iPhone intacta.
+- No se ejecutó Sandbox local ni inferencia con cuentas reales. La comprobación de actualización definitiva se realizó en Windows aislado de GitHub Actions. El flujo temporal quedó deshabilitado.
 ## Seguimiento de cierre · 01-12-2026
 
 - Estado recuperado de Claude Code: worktree limpio en `6417ac0`, PR #28 en borrador. Se conservaron todos sus commits y evidencias.
@@ -16,7 +24,7 @@ Estado: **PR #28 integrado y distribución final firmada generada; publicación 
 - No se han ejecutado nuevas pruebas de inferencia con cuentas reales ni se ha modificado la instalación personal.
 - Web ES/EN preparada con Experience & Efficiency, modalidades actuales, capturas QA nativas 1.0.14 y compositor ilustrado sincronizado. Se conservan diseño, navegación, movimiento y privacidad; compilación y QA se realizan en Actions mediante una rama temporal separada, sin incorporarla a `main` de Desktop. El despliegue público espera a la release.
 
-## Distribución definitiva preparada y bloqueo de publicación
+## Registro histórico de preparación y bloqueos (superados)
 
 - PR #28 integrado en `7ffd63f755c0e0e244f90f85458868ceff8472f6`. CI del merge [46734712787](https://github.com/yagues1/duovra/actions/runs/46734712787) y CodeQL [46734711417](https://github.com/yagues1/duovra/actions/runs/46734711417) satisfactorios. El código de producto y el arnés nativo coinciden con `b73a838`, que superó 23/23 nativas; los commits posteriores solo completaron documentación y capturas.
 - Build firmada [46734745349](https://github.com/yagues1/duovra/actions/runs/46734745349): correcta, `build.json` acredita el merge y árbol limpio. Seis archivos preparados: instalador x64, ZIP portátil, `.exe.sig`, `latest.json`, `SHA256SUMS.txt`, `build.json`.
@@ -158,12 +166,9 @@ Arnés simulado, mismo guion (257 caracteres en 3 ráfagas), medido en el DOM po
 | 22 | Procedencia técnica en cuotas | Corregida | Retirada; se conservan fiabilidad, plan y fecha | — |
 | 23 | Estadísticas | Corregida | Tasa de éxito, tiempo legible, duración media; coste plegado | — |
 | 24 | Textos de cuentas | Corregida | Cabecera de una frase | — |
-| 25 | Notificaciones | Corregida y probada en Sandbox | Instalador privado: nombre/logotipo correctos tras instalación limpia y actualización; capturas antes/después conservadas | Pendiente acreditar también la distribución final |
+| 25 | Notificaciones | Corregida y probada en Sandbox | Instalador privado: nombre/logotipo correctos tras instalación limpia y actualización; capturas antes/después conservadas | Distribución final acreditada en Actions, run 46846095958 |
 | — | Analytics (`4a00524`) | Integrada y desplegada | Migración esquema 3 y conservación histórica; Workers de ingestión y panel compatibles con las tres versiones | Comprobación autenticada de producción no repetida |
 
-## Pendiente antes de publicar
+## Estado definitivo
 
-- CI, CodeQL y PR completados; mantener las evidencias del commit compilado.
-- Seis artefactos firmados generados y verificados; falta validar instalación y actualización final en Sandbox sin interrupción de recursos.
-- Publicar etiqueta/release y verificar el canal público desde 1.0.13 sin afectar la instalación personal.
-- Desplegar y comprobar la web ES/EN preparada, con diseño y privacidad conservados.
+Release, actualizador y web publicados. Los bloqueos de entorno y arnés anteriores quedan documentados como históricos; no cuentan como validaciones satisfactorias. La prueba intensiva con proveedores reales corresponde al usuario.
