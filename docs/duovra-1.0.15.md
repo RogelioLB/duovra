@@ -25,15 +25,15 @@ Los ajustes del arnés (selectores del panel Duo, arrastre en el build aislado y
 
 ## Preparado para la publicación
 
-- **Marcas**: se mantienen los logotipos de Claude y OpenAI en los orbes Halo. Fue una decisión explícita del responsable del proyecto, consciente del riesgo de uso de marca (las directrices de Anthropic y OpenAI piden permiso previo; la licencia CC0 de Simple Icons solo cubre los trazados).  y el aviso integrado conservan las atribuciones y la ausencia de afiliación.
+- **Marcas**: se mantienen los logotipos de Claude y OpenAI en los orbes Halo. Fue una decisión explícita del responsable del proyecto, consciente del riesgo de uso de marca (las directrices de Anthropic y OpenAI piden permiso previo; la licencia CC0 de Simple Icons solo cubre los trazados). `THIRD_PARTY_NOTICES.md` y el aviso integrado conservan las atribuciones y la ausencia de afiliación.
 - **Denominación**: *Rápido* se llama «Fast» en inglés en la app, el README y la web.
 - **Analytics**: ingestión y panel compatibles con 1.0.15, preparados y simulados sin desplegar ([procedimiento](analytics-1.0.15-deploy.md)).
-- **Web**: rama local  de  (), sin subir ni desplegar: versión 1.0.15, novedades y Duo ES/EN, capturas nativas de 1.0.15 y portada con el Dock global y los orbes Halo. Compila; revisada en escritorio (ES) y móvil (EN), sin desbordamiento.
-- **Release**: notas generadas por la compilación preparada y descripción de la PR en . Después de  solo ha cambiado documentación (avisos, README y registros).
+- **Web**: rama local `feat/web-1.0.15` de `duovra-web-prototype` (`1c2f2f0`), sin subir ni desplegar: versión 1.0.15, novedades y Duo ES/EN, capturas nativas de 1.0.15 y portada con el Dock global y los orbes Halo. Compila; revisada en escritorio (ES) y móvil (EN), sin desbordamiento.
+- **Release**: notas generadas por la compilación preparada y descripción de la PR en `output/release-1.0.15/`. Después de `c5612f8` solo ha cambiado documentación (avisos, README y registros).
 
 ## Pasos de publicación (requieren autorización)
 
-1. Abrir la PR  →  e integrarla.
+1. Abrir la PR `feat/duovra-1.0.15` → `main` e integrarla.
 2. Desplegar Analytics: primero la ingestión, después el panel.
-3. Ejecutar **Preparar release firmada de Windows** con . Verificar los artefactos y la firma con la clave pública integrada, etiquetar  y publicar la release.
-4. Probar la actualización por el canal público desde 1.0.14 y desplegar la web ().
+3. Ejecutar **Preparar release firmada de Windows** con `1.0.15`. Verificar los artefactos y la firma con la clave pública integrada, etiquetar `v1.0.15` y publicar la release.
+4. Probar la actualización por el canal público desde 1.0.14 y desplegar la web (`docs/RELEASE-WEB-SYNC.md`).
