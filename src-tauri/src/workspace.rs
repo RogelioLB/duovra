@@ -671,6 +671,56 @@ mod tests {
         assert_eq!(fs::read_to_string(&sentinel).unwrap(), "fuera", "el centinela no se modifica");
     }
 
+    /// Compatibilidad con pnpm (1.0.15): pnpm enlaza `node_modules/.pnpm/**` con hardlinks desde su
+    /// almacén global (fuera del proyecto) y crea junctions `node_modules/<paquete>`. Se reproduce esa
+    /// estructura: el código del proyecto, los manifiestos, el listado, el catálogo y las menciones
+    /// siguen funcionando, y DUO-SEC-0008 se mantiene (el archivo enlazado desde el almacén no se lee
+    /// ni se referencia, también a través de la junction).
+    #[cfg(windows)]
+    #[test]
+    fn proyecto_pnpm_funciona_sin_debilitar_los_hardlinks() {
+        let fixture = Fixture::new();
+        let store = Fixture::new();
+        let ws = fixture.workspace();
+        let root = fixture.0.to_str().unwrap();
+        fs::write(fixture.0.join("package.json"), r#"{"name":"demo","dependencies":{"left-pad":"1.3.0"}}"#).unwrap();
+        fs::write(fixture.0.join("pnpm-lock.yaml"), "lockfileVersion: '9.0'\n").unwrap();
+        fs::create_dir(fixture.0.join("src")).unwrap();
+        fs::write(fixture.0.join("src/main.ts"), "import pad from 'left-pad';\n").unwrap();
+        // Almacén direccionado por contenido y copia virtual enlazada (hardlink) dentro del proyecto.
+        let stored = store.0.join("files-00-abcdef-index.js");
+        fs::write(&stored, "module.exports = pad;\n").unwrap();
+        let virtual_pkg = fixture.0.join(r"node_modules\.pnpm\left-pad@1.3.0\node_modules\left-pad");
+        fs::create_dir_all(&virtual_pkg).unwrap();
+        fs::hard_link(&stored, virtual_pkg.join("index.js")).unwrap();
+        let junction = fixture.0.join(r"node_modules\left-pad");
+        let made = Command::new("cmd").args(["/C", "mklink", "/J"]).arg(&junction).arg(&virtual_pkg).output().unwrap();
+        assert!(made.status.success(), "{}", String::from_utf8_lossy(&made.stdout));
+
+        // El proyecto sigue siendo utilizable.
+        assert_eq!(ws.read_if_changed("src/main.ts", None).unwrap().unwrap().content, "import pad from 'left-pad';\n");
+        assert!(ws.read_if_changed("package.json", None).unwrap().is_some());
+        assert!(ws.read_if_changed("pnpm-lock.yaml", None).unwrap().is_some());
+        assert_eq!(Workspace::references(root, r#"Revisa @"src/main.ts" y @"package.json""#).unwrap().len(), 2);
+        let top: Vec<_> = ws.list("").unwrap().entries.into_iter().map(|e| e.name).collect();
+        assert!(top.contains(&"src".to_owned()) && top.contains(&"node_modules".to_owned()), "{top:?}");
+        let catalog: Vec<_> = ws.catalog().unwrap().entries.into_iter().map(|e| e.path).collect();
+        assert!(catalog.contains(&"src/main.ts".to_owned()) && catalog.contains(&"package.json".to_owned()), "{catalog:?}");
+        assert!(!catalog.iter().any(|p| p.contains("node_modules")), "el catálogo no recorre node_modules: {catalog:?}");
+        // La junction no se sigue al listar.
+        let modules: Vec<_> = ws.list("node_modules").unwrap().entries.into_iter().map(|e| e.name).collect();
+        assert!(!modules.contains(&"left-pad".to_owned()), "{modules:?}");
+
+        // DUO-SEC-0008 intacto: el archivo del almacén no se lee ni se referencia desde el proyecto.
+        let linked_file = "node_modules/.pnpm/left-pad@1.3.0/node_modules/left-pad/index.js";
+        let error = ws.read_if_changed(linked_file, None).unwrap_err();
+        assert!(format!("{error:#}").contains("hardlink"), "{error:#}");
+        assert!(Workspace::references(root, &format!("@\"{linked_file}\"")).is_err());
+        assert!(ws.read_if_changed("node_modules/left-pad/index.js", None).is_err(), "tampoco a través de la junction");
+        assert_eq!(fs::read_to_string(&stored).unwrap(), "module.exports = pad;\n", "el almacén no se modifica");
+        let _ = fs::remove_dir(&junction);
+    }
+
     #[tokio::test]
     async fn git_real_estado_y_diffs_por_ambito() {
         let fixture = Fixture::new();
