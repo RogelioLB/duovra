@@ -200,7 +200,7 @@ export async function v1016Steps(ctx) {
       };
       lp.inline = await placed('lp-integrado');
       // Un diálogo de Duovra encima oculta la vista nativa (siempre pinta sobre el HTML).
-      await page.keyboard.press('Control+Comma');
+      await openSettings();
       await until(() => page.evaluate(() => !!document.querySelector('.settings-dialog[open]')), 'ajustes sobre Live Preview', 8000);
       await delay(700);
       lp.hiddenUnderDialog = locate('lp-bajo-ajustes');

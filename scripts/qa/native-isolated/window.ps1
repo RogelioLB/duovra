@@ -100,6 +100,15 @@ switch ($Action) {
     # SWP_NOZORDER | SWP_NOACTIVATE
     $ok = [DuovraWindow]::SetWindowPos($h, [IntPtr]::Zero, $x, $y, $w, $hh, 0x0014)
     Start-Sleep -Milliseconds 400
+    # Lo pedido es el AREA CLIENTE (lo que ve el usuario): la ventana sin decoraciones conserva bordes de
+    # redimension invisibles. SetWindowPos ignora WM_GETMINMAXINFO, asi que tampoco se fuerza un tamano
+    # por debajo del minimo de la aplicacion: se pide el cliente exacto y se corrige la diferencia.
+    $c = Info; $dw = $w - [int]$c.clientWidth; $dh = $hh - [int]$c.clientHeight
+    if ($dw -ne 0 -or $dh -ne 0) {
+      $x = $wa.X + [Math]::Max(0, [int](($wa.Width - $w - $dw) / 2)); $y = $wa.Y + [Math]::Max(0, [int](($wa.Height - $hh - $dh) / 2))
+      $ok = [DuovraWindow]::SetWindowPos($h, [IntPtr]::Zero, $x, $y, $w + $dw, $hh + $dh, 0x0014)
+      Start-Sleep -Milliseconds 400
+    }
     $i = Info; $i.requested = @{ width = $Width; height = $Height; physicalWidth = $w; physicalHeight = $hh }; $i.ok = $ok; $i | ConvertTo-Json -Compress
   }
   { $_ -in 'Capture','Locate' } {
