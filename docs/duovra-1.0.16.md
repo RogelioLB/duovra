@@ -170,4 +170,107 @@ Todas las correcciones solicitadas de Fase 3 están implementadas y comprobadas 
 
 No se repitió la auditoría integral de Dot ni se inició la matriz exhaustiva de QA nativa. No se consumió cuota real, enviaron reportes reales, crearon/eliminaron worktrees reales, modificaron credenciales o instalación personal, ni se cambió el repositorio privado del snapshot auditado. Las pruebas de cuenta, puerto, navegación y persistencia son simulaciones locales expresas.
 
-Los cambios permanecen locales en el worktree de desarrollo, sin commit ni push. **La ejecución se detiene aquí.** La validación técnica integral, la QA nativa y cualquier publicación requieren autorización posterior expresa.
+Al cerrar la Fase 3 los cambios quedaron locales, sin commit ni push. Se confirmaron después en `2f320ee` («feat: Duovra 1.0.16 — Clarity & Refinement (Fases 1 y 3)»), al iniciar la validación nativa autorizada (sección siguiente).
+
+## Validación nativa definitiva
+
+Autorizada por el usuario sobre el worktree de desarrollo, a partir del snapshot que Dot auditó (3b764eb9: 15/15 bloques, 413/413 pruebas unitarias, 36/36 comprobaciones focalizadas, 655 archivos, sin hallazgos visuales en Chromium). Se reutilizan esas evidencias; no se repite la auditoría de Dot.
+
+**Condiciones respetadas:** ninguna llamada a proveedores reales (agentes simulados con fixtures, cuentas y cuotas sintéticas); la instalación personal no se toca (todo en runners de GitHub Actions con el arnés aislado: Job Object, monitor de recursos, perfil, datos y WebView2 propios de la sesión); sin publicación, fusión, firma oficial ni despliegue. La rama `feat/duovra-1.0.16` se subió a `yagues1/duovra` por decisión expresa del usuario, sin PR ni release.
+
+### Correspondencia con el snapshot
+
+Comparación archivo a archivo del worktree con el snapshot auditado: **655/655 idénticos** antes de empezar. Toda diferencia posterior es uno de los commits de esta sección.
+
+### Defectos reales encontrados y corregidos
+
+| Defecto | Origen | Corrección | Regresión |
+| --- | --- | --- | --- |
+| Telemetría: al pasar `VERSION` a 1.0.16, `ACCEPTED_VERSIONS` dejaba fuera 1.0.15 y la purga del arranque habría borrado los agregados pendientes de 1.0.15. | Regresión de 1.0.16 (cambio de versión). | `src-tauri/src/telemetry.rs` acepta 1.0.12–1.0.15 y la actual; contrato del Worker de Analytics (`services/analytics/contract.mjs`) con 1.0.15 admitida. `ee0b2b6`. | Prueba Rust nueva; contrato de Analytics 55/55; CI. |
+| Live Preview: tras cerrar Ajustes (botón o Escape) con la vista abierta, la WebView nativa seguía oculta. El diálogo se desmonta dentro de `#root` tras su animación, sin mutación que el observador detectase. | Defecto de Live Preview en WebView2 nativa (no reproducible con el doble de Chromium). | `LivePreview.tsx`: mientras haya un `dialog[open]` que tape la vista, se vuelve a medir cada 250 ms hasta que desaparezca. `1dd27d4`. | QA nativa: la vista reaparece en su sitio con error 0 px. |
+| Estadísticas: «Duración media» inferior a 1 s se mostraba sin redondear («623.2285714285714 ms») y desbordaba la tarjeta (visto en las capturas de Ajustes a 100/125/150 %). | Heredado de 1.0.15 (`fmtDuration`). | `src/lib/format.ts` redondea antes de elegir unidad (999,6 ms → «1.0 s»). `dc9ce0f`. | `format.test.ts` nuevo; suite completa local 414/414; QA nativa 47132007117 muestra «595 ms». |
+
+No se cambió ningún otro comportamiento de producto. Dos intentos de corregir el seguimiento del DPI en la WebView (`337e39d`, `abb264c`) se **retiraron** en `e6746f5`: el síntoma (devicePixelRatio atascado en 1,2269) lo causaba el arnés, que forzaba la ventana por debajo de su mínimo de 760 × 520; sin ese forzado la WebView2 sigue la escala sin ayuda.
+
+### Cambios en el entorno de QA (no afectan a la versión distribuida)
+
+- `qa_isolation.rs`: `webview_args()` común. La WebView2 de Live Preview se crea en el mismo entorno (datos y argumentos) que la principal; con entornos distintos WebView2 falla con `0x8007139F`. Solo se aplica cuando existe una sesión QA acreditada.
+- Contrato aislado: admite `ui.livePreview` (≤ 8 espacios; URL solo loopback; `command` vacío; viewport acotado; recientes loopback) y `report.draft` (campos de texto ≤ 4000 y `attempted`), con pruebas de rechazo (comando, https, claves extra, `consent`, objetos anidados).
+- Arnés nativo: escala real de Windows (`display-scale.ps1`, `DisplayConfigSetDeviceInfo`); ventana dimensionada por área cliente (`window.ps1`); Enter con evento de carácter como un teclado real (`bridge.mjs`, 21/21 pruebas); pasos 1.0.16 en `v1016.mjs`. Las correcciones del arnés (selectores, esperas, montaje diferido, menú de Duo, desplegable de cuentas) no se presentan como defectos del producto.
+
+### Ejecuciones y evidencias
+
+| Ejecución (GitHub Actions) | Commit | Resultado |
+| --- | --- | --- |
+| CI 47112468117 | `2881f3a` | Correcta: frontend, Analytics, `cargo test --lib`, telemetría y build. |
+| CI 47131007583 | `dc9ce0f` | Correcta: frontend, Analytics, `cargo test --lib`, telemetría y build. |
+| QA de firma y actualización 47127968729 | `fef715f` | Correcta (detalle abajo). |
+| QA nativa aislada 47124907672 | `d9e6f40` | `native-smoke-passed`: humo 1.0.12, Duo Mode, recorridos 1.0.14/1.0.15 y los 7 pasos 1.0.16. |
+| QA nativa aislada 47132007117 | `7c51e8a` | `native-smoke-passed`: los mismos recorridos con todos los pasos 1.0.16 en verde, incluidos la cuenta con teclado y la corrección de Estadísticas («595 ms» a 150 % y 760 × 520). **Ejecución de referencia de este dictamen.** |
+
+Las evidencias (capturas, JSON de sesión y registro de recursos) son artefactos de cada ejecución en GitHub Actions; no se incorporan al repositorio.
+
+### DPI real de Windows y WebView2
+
+Escala cambiada de verdad en el monitor del runner (1920 × 1080), no por emulación de viewport. Ventana fijada por área cliente en píxeles lógicos.
+
+| Escala | Tamaños | devicePixelRatio | Ajustes centrado | Marca/proyecto | Agente–Modelo |
+| --- | --- | --- | --- | --- | --- |
+| 100 % | 1366 × 768, 1024 × 640, 760 × 520 | 1 | error ≤ 0,16 px | «QA · Proyecto aislado» completo (125 px) | 1 px |
+| 125 % | 1366 × 768, 1024 × 640, 760 × 520 | 1,2494 | ≤ 0,27 px | completo | 0,99 px |
+| 150 % | 1024 × 640, 760 × 520 | 1,4989 | ≤ 0,23 px | completo | 0,99 px |
+
+- La WebView2 sigue el cambio de escala en 1–2 ms **sin redimensionar** la ventana (`viaResize: false`), y vuelve a 1 al restaurar el 100 %.
+- Barra de título, controles de ventana y cápsula de proyecto dentro del viewport en todos los casos.
+- Ajustes a 760 × 520 en las tres escalas: navegación y contenido completos con desplazamiento propio (U27, comprobado en capturas). El único defecto observado fue el de «Duración media», ya corregido.
+- **NOT TESTED:** 150 % a 1366 × 768 (no cabe en el área de trabajo lógica de 1280 × 672) y 200 % (el monitor del runner solo ofrece 100/125/150/175 %).
+
+### Live Preview nativo
+
+- **Aislamiento:** la página servida en loopback no tiene `__TAURI_INTERNALS__` útil: `live_preview_state`, `qa_ready` y `plugin:event|emit` se rechazan por ACL («not allowed»). El objeto es visible en el marco principal por diseño de Tauri; la defensa es la ACL más `ipc_allowed` (`docs/live-preview.md`, capa 5).
+- **Colocación:** la vista integrada coincide con su marco (error 0 px); oculta bajo Ajustes y de vuelta a 0 px al cerrarlo (defecto corregido).
+- **Ampliación:** dos ciclos ampliar/reducir con foco y Enter, posición a 0 px, estable, fondo inerte y foco restaurado; los tooltips no se acumulan (1 tras salir).
+- **Inspección:** activación y salida con el botón y con Escape; Escape no cierra Workbench.
+- **Escala:** al 150 % con la vista abierta, error 0,5 px (redondeo de 1,5); al volver al 100 %, correcta. Con Workbench cerrado, la vista nativa no queda visible.
+
+### Visores, Duo, cuentas y reporte
+
+- **Visor ampliado** (visual y widget) a 760 × 520 y 1366 × 768: centrado con error de 0,17–0,30 px, estable, mismo nodo al ampliar y volver.
+- **Duo** con revisión del plan activada desde su menú: el plan espera la aprobación y «Leer objetivo completo» deja leer hasta la restricción final («…no publicar ni eliminar archivos.»). Escape devuelve el foco al control.
+- **Cuentas y cuotas** (sintéticas): restante y usado complementarios (58/42 % y 39/61 %). Activación con teclado y foco en el resumen de la cuenta activa: se abre «Cambiar o gestionar cuentas», Enter sobre «Activar cuenta «QA simulada codex b»» y el foco pasa por el cuerpo de Ajustes (el botón sale de la lista) hasta el resumen «Cuenta activa de Codex: QA simulada codex b». Se restaura la cuenta previa al terminar.
+- **Reporte a 760 × 520:** diálogo dentro de la ventana (y 12–508), pie y Enviar visibles (y 449–479), cuerpo desplazable y error de validación identificado (`aria-invalid`). No se envió ningún reporte real.
+
+### Actualización 1.0.15 → 1.0.16 y firma
+
+QA de firma y actualización 47127968729, en un runner limpio:
+
+- Firma con una **clave efímera** generada en la ejecución, distinta de la de producción. No es una firma oficial.
+- Controles negativos rechazados: commit distinto, `SHA256SUMS` alterado, archivo manipulado, archivos inesperados, destino no vacío y comentario de firma alterado.
+- Actualización sobre datos sintéticos de 1.0.15: 0 cambios de datos y de archivos, sin problemas de integridad, `user_version` 2 → 2; recuentos iguales antes y después (proyectos 1, conversaciones 2, mensajes 3, sesiones 1, cuentas 1, `usage_log` 1, ajustes 14). La interfaz encontró los 4 textos esperados.
+- **NOT TESTED:** actualización real por el canal público. Solo es posible cuando 1.0.16 esté publicada (`latest.json`).
+
+### Seguridad de 1.0.15 y Analytics
+
+- Los recorridos nativos de 1.0.14 y 1.0.15 (incluidos los de seguridad) siguen pasando en la QA nativa 1.0.16; además, el IPC desde la página de Live Preview se rechaza y el contrato aislado solo admite los ajustes nuevos con forma estricta.
+- Analytics: la app acepta 1.0.12–1.0.16 y el contrato del Worker queda preparado para 1.0.16 (55/55). **El Worker no está desplegado**: desplegarlo es un requisito previo a publicar, para que acepte los lotes de 1.0.16.
+- Dependabot: la alerta de `cookie` del repositorio no aplica a la aplicación distribuida (no está en el bundle de escritorio). Se deja constancia sin cambiar dependencias.
+
+### Limitaciones y NOT TESTED
+
+- Worktrees (crear y retirar): el contrato aislado deniega Git y las operaciones de worktree. Cubiertos por la suite Rust y la QA de Chromium, no en nativo.
+- DPI de 200 % y 150 % a 1366 × 768 (ver arriba).
+- Las WebView2 hijas (Live Preview) no reciben teclado por el puente CDP: el teclado dentro de la página previsualizada no se probó en nativo.
+- El canal público de actualización y el Worker de Analytics 1.0.16 solo se pueden comprobar tras publicar y desplegar.
+- Proveedores reales: no se invocaron, por la restricción expresa del usuario.
+
+### Dictamen
+
+**Duovra 1.0.16 queda validada técnicamente y en nativo para su publicación**, con los límites anteriores. Ningún defecto conocido queda abierto: los tres defectos reales hallados están corregidos y cubiertos por regresiones, y la última CI (47131007583) y la última QA nativa (47132007117) son correctas sobre `7c51e8a`.
+
+Antes de publicar, y solo con autorización expresa:
+
+1. Desplegar el Worker de Analytics con el contrato 1.0.16.
+2. Firmar con la clave oficial y publicar la release.
+3. Comprobar la actualización real 1.0.15 → 1.0.16 por el canal público y sincronizar la web ES/EN (`docs/RELEASE-WEB-SYNC.md`).
+
+No se ha publicado, fusionado, firmado oficialmente ni desplegado nada. **La ejecución se detiene aquí.**
