@@ -102,3 +102,57 @@ jobs:
           path: output/distribution/Duovra-${{ inputs.version }}/*
           if-no-files-found: error
           retention-days: 14
+
+  verify:
+    name: Verificar los paquetes oficiales en Windows aislado
+    needs: sign
+    runs-on: windows-2025
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: '22'
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: Duovra-${{ inputs.version }}-windows-x64
+          path: official
+      - name: Descargar la versión estable anterior
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release download --repo ${{ github.repository }} --pattern '*-setup.exe' --pattern 'SHA256SUMS.txt' --dir old
+          $setup = Get-ChildItem old/*-setup.exe
+          if (@($setup).Count -ne 1) { throw 'Se esperaba un instalador anterior' }
+          $expected = (Get-Content old/SHA256SUMS.txt | Where-Object { $_.EndsWith($setup.Name) }).Split(' ')[0]
+          if ((Get-FileHash -Algorithm SHA256 $setup.FullName).Hash.ToLowerInvariant() -ne $expected) { throw 'Huella anterior incorrecta' }
+          if ($setup.Name -notmatch '^Duovra-(\d+\.\d+\.\d+)-windows-x64-setup.exe$') { throw 'Nombre anterior inválido' }
+          "DUOVRA_UPGRADE_FROM=$($Matches[1])" >> $env:GITHUB_ENV
+      - name: Bloquear datos sintéticos hacia Analytics y reportes
+        shell: pwsh
+        run: |
+          Add-Content -LiteralPath "$env:WINDIR\System32\drivers\etc\hosts" "`n127.0.0.1 duovra-analytics-ingest.duovra.workers.dev`n127.0.0.1 duovra-bug-reports.duovra.workers.dev`n"
+          Clear-DnsClientCache
+      - name: Instalar el paquete oficial encima de la versión anterior y conservar los datos
+        shell: pwsh
+        env:
+          DUOVRA_UPGRADE_TO: ${{ inputs.version }}
+        run: |
+          node scripts/qa/upgrade/upgrade-1014.mjs "old/Duovra-$env:DUOVRA_UPGRADE_FROM-windows-x64-setup.exe" "official/Duovra-$env:DUOVRA_UPGRADE_TO-windows-x64-setup.exe" output/qa/official-install
+      - name: Extraer y abrir el ZIP oficial con el perfil conservado
+        shell: pwsh
+        env:
+          RELEASE_VERSION: ${{ inputs.version }}
+        run: |
+          Expand-Archive -LiteralPath "official/Duovra-$env:RELEASE_VERSION-windows-x64-portable.zip" -DestinationPath portable
+          node scripts/qa/upgrade/portable-smoke.mjs portable/duovra.exe $env:RELEASE_VERSION output/qa/official-portable
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: always()
+        with:
+          name: Duovra-${{ inputs.version }}-official-qa
+          path: output/qa/official-*
+          if-no-files-found: warn
+          retention-days: 30
