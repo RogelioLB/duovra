@@ -380,7 +380,13 @@ export async function v1016Steps(ctx) {
     const previous = (await invoke('bootstrap')).settings['accounts.active.codex'] ?? null;
     await openSettings();
     await until(() => settingsNav(/^Cuentas y uso$/), 'Cuentas y uso', 6000);
-    const button = await until(() => page.evaluate(() => { const b = [...document.querySelectorAll('.settings-dialog button[aria-label^="Activar cuenta"]')].find((x) => x.getClientRects().length && !x.disabled); if (!b) return null; b.focus(); return b.getAttribute('aria-label'); }), 'cuenta alternativa', 8000);
+    // Al cambiar de sección, Ajustes devuelve el foco a su navegación cuando termina la transición: se
+    // espera a que se asiente y se confirma que el foco sigue en el botón antes de pulsar Enter.
+    await delay(700);
+    const focusAccount = () => page.evaluate(() => { const b = [...document.querySelectorAll('.settings-dialog button[aria-label^="Activar cuenta"]')].find((x) => x.getClientRects().length && !x.disabled); if (!b) return null; b.focus(); return document.activeElement === b ? b.getAttribute('aria-label') : null; });
+    const button = await until(focusAccount, 'cuenta alternativa', 8000);
+    await delay(250);
+    assert.equal(await page.evaluate(() => document.activeElement?.getAttribute('aria-label') ?? null), button, 'el foco no se mantuvo en «Activar cuenta» antes de Enter');
     // Secuencia de focos tras Enter (para distinguir un paso intermedio del destino final).
     await page.evaluate(() => { window.__qa16focus = []; document.addEventListener('focusin', (e) => window.__qa16focus.push((e.target.getAttribute?.('aria-label') ?? e.target.className ?? '').toString().slice(0, 60)), true); });
     await page.keyboard.press('Enter');
