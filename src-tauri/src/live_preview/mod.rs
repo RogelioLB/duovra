@@ -687,7 +687,14 @@ async fn create(app: &AppHandle, space: &str, bounds: &Bounds) -> Result<Arc<Pre
     let title_preview = preview.clone();
     let title_space = space.to_string();
 
-    let builder = WebviewBuilder::new(&preview.label, WebviewUrl::External("about:blank".parse()?))
+    let mut builder = WebviewBuilder::new(&preview.label, WebviewUrl::External("about:blank".parse()?));
+    // En la sesión QA aislada la ventana principal fija carpeta y argumentos del entorno WebView2;
+    // una segunda WebView2 del mismo proceso debe pedir el mismo entorno o su creación falla con
+    // 0x8007139F. Fuera de QA ninguna de las dos fija opciones y comparten las de wry.
+    if let Some(session) = crate::qa_isolation::current() {
+        builder = builder.data_directory(session.webview.clone()).additional_browser_args(&session.webview_args());
+    }
+    let builder = builder
         .incognito(true)
         .zoom_hotkeys_enabled(false)
         .disable_drag_drop_handler()

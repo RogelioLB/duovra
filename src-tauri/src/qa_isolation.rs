@@ -128,6 +128,12 @@ pub fn prepare(config: &tauri::utils::config::Config) -> Result<()> {
 }
 
 impl Session {
+    /// Argumentos del entorno WebView2 de la sesión, por la API (WebView2 158 ignora la variable
+    /// cuando wry fija AdditionalBrowserArguments) y con los predeterminados de wry (DUO-AUD-0047).
+    /// Toda WebView2 del proceso debe usar los mismos o no puede crearse.
+    pub fn webview_args(&self) -> String {
+        format!("--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection {}", self.browser_args)
+    }
     fn data(&self) -> PathBuf { self.root.join("data") }
     fn project(&self) -> PathBuf { self.root.join("project") }
     fn profile(&self, agent: &str, suffix: &str) -> PathBuf {

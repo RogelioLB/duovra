@@ -380,7 +380,7 @@ export async function v1016Steps(ctx) {
 
   // Dictamen del DPI de la WebView2, al final para no ocultar el resto de recorridos.
   await step('1.0.16 · la WebView2 sigue la escala nativa de Windows', async () => {
-    const lost = v.dpiFollow.filter((f) => !f.followed);
-    assert.equal(lost.length, 0, 'devicePixelRatio no siguió la escala de la ventana: ' + JSON.stringify(lost));
+    const lost = [...v.dpiFollow, v.livePreview?.scaleFollow, v.livePreview?.backTo100].filter((f) => f && (!f.followed || f.viaResize));
+    assert.equal(lost.length, 0, 'devicePixelRatio no siguió la escala de Windows sin redimensionar la ventana: ' + JSON.stringify(lost));
   });
 }

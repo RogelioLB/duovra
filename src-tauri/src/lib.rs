@@ -46,6 +46,27 @@ pub(crate) fn context() -> tauri::Context {
     tauri::generate_context!()
 }
 
+/// Tras un cambio de escala de Windows, wry ajusta los límites de la WebView2 en WM_SIZE antes de que
+/// WebView2 aplique la nueva escala de rasterizado, y la página queda con un devicePixelRatio
+/// intermedio (1,227 en lugar de 1,25) hasta el siguiente redimensionado. Se vuelven a fijar los
+/// límites cuando la escala ya está aplicada: dos pasadas para cubrir una detección lenta.
+fn refresh_webview_scale(app: tauri::AppHandle) {
+    tauri::async_runtime::spawn(async move {
+        for wait in [300, 1200] {
+            tokio::time::sleep(std::time::Duration::from_millis(wait)).await;
+            let (Some(window), Some(webview)) = (app.get_window("main"), app.get_webview("main")) else { return };
+            let Ok(size) = window.inner_size() else { return };
+            if size.width < 2 || size.height < 2 { return; }
+            let at = |height: u32| tauri::Rect {
+                position: tauri::PhysicalPosition::new(0, 0).into(),
+                size: tauri::PhysicalSize::new(size.width, height).into(),
+            };
+            let _ = webview.set_bounds(at(size.height - 1));
+            let _ = webview.set_bounds(at(size.height));
+        }
+    });
+}
+
 pub fn run() {
     let context = context();
     qa_isolation::prepare(context.config()).expect("QA: preflight de identidad fallido");
@@ -91,11 +112,7 @@ pub fn run() {
                 let window = app.config().app.windows[0].clone();
                 let _window_handle = tauri::WebviewWindowBuilder::from_config(app, &window)?
                     .data_directory(session.webview.clone())
-                    // WebView2 158 no aplica WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS cuando wry fija
-                    // AdditionalBrowserArguments en las opciones del entorno: se pasan por la API,
-                    // conservando los valores predeterminados de wry (DUO-AUD-0047).
-                    .additional_browser_args(&format!(
-                        "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection {}", session.browser_args))
+                    .additional_browser_args(&session.webview_args())
                     .initialization_script("Object.defineProperty(window, '__DUOVRA_ISOLATED_QA__', {value:true});")
                     .on_navigation(qa_isolation::origin_allowed)
                     .on_new_window(|_, _| tauri::webview::NewWindowResponse::Deny)
@@ -137,6 +154,9 @@ pub fn run() {
             // Las ventanas independientes de Live Preview no sobreviven a la principal.
             if window.label() == "main" && matches!(event, tauri::WindowEvent::Destroyed) {
                 live_preview::close_all(window.app_handle());
+            }
+            if window.label() == "main" && matches!(event, tauri::WindowEvent::ScaleFactorChanged { .. }) {
+                refresh_webview_scale(window.app_handle().clone());
             }
             // DUO-SEC-0003: lo que el usuario arrastra a la ventana principal queda autorizado como
             // adjunto antes de que la interfaz reciba el evento (Tauri emite y después llama aquí, en
