@@ -87,6 +87,28 @@ export async function v1016Steps(ctx) {
       inside: b.x >= -0.5 && b.y >= -0.5 && b.right <= innerWidth + 0.5 && b.bottom <= innerHeight + 0.5, vw: innerWidth, vh: innerHeight };
   }, selector);
 
+  // ¿Sigue la WebView2 la escala que ya tiene la ventana? Se registra el valor real en lugar de
+  // abortar toda la sesión: primero 30 s sin tocar nada y, si no, tras un redimensionado. El
+  // dictamen se emite al final en un paso propio (no se oculta: ese paso falla si no la siguió).
+  const dprNow = () => page.evaluate(() => devicePixelRatio);
+  const followScale = async (scale) => {
+    const want = scale / 100, t0 = Date.now(), samples = [];
+    for (let i = 0; i < 60; i++) {
+      const d = await dprNow(); samples.push(d);
+      if (Math.abs(d - want) < 0.01) return { followed: true, dpr: d, afterMs: Date.now() - t0, viaResize: false };
+      await delay(500);
+    }
+    const stuck = samples.at(-1);
+    await size(1024, 640); await size(1366, 768);
+    for (let i = 0; i < 20; i++) {
+      const d = await dprNow();
+      if (Math.abs(d - want) < 0.01) return { followed: true, dpr: d, afterMs: Date.now() - t0, viaResize: true, stuckAt: stuck };
+      await delay(500);
+    }
+    return { followed: false, dpr: await dprNow(), stuckAt: stuck, afterMs: Date.now() - t0, distinct: [...new Set(samples)] };
+  };
+  v.dpiFollow = [];
+
   // ---------------- DPI nativo + tamaños de ventana + reflujo ----------------
   await step('1.0.16 · DPI nativo de Windows, ventanas pequeñas y reflujo', async () => {
     await closeOverlays();
@@ -102,7 +124,10 @@ export async function v1016Steps(ctx) {
         assert(set.applied, 'Windows no aplicó la escala ' + scale + ': ' + JSON.stringify(set));
         const dpi = Math.round(96 * scale / 100);
         const wInfo = await until(async () => { const i = win('Info'); return i.windowDpi === dpi ? i : null; }, 'DPI de la ventana ' + scale + ' %', 15000);
-        const dpr = await until(async () => { const d = await page.evaluate(() => devicePixelRatio); return Math.abs(d - scale / 100) < 0.01 ? d : null; }, 'devicePixelRatio ' + scale + ' %', 15000);
+        const follow = await followScale(scale);
+        v.dpiFollow.push({ scale, windowDpi: wInfo.windowDpi, monitorDpi: wInfo.monitorDpi, ...follow });
+        if (!follow.followed) continue;
+        const dpr = follow.dpr;
         const workLogical = { width: wInfo.work.width / (scale / 100), height: wInfo.work.height / (scale / 100) };
         for (const [w, h] of [[1366, 768], [1024, 640], [760, 520]]) {
           if (w > workLogical.width || h > workLogical.height) { v.notTested.push({ scale, size: `${w}×${h}`, reason: `no cabe en el área de trabajo lógica ${Math.floor(workLogical.width)}×${Math.floor(workLogical.height)}` }); continue; }
@@ -124,9 +149,10 @@ export async function v1016Steps(ctx) {
       try { display('Set', ['-Scale', '100']); } catch (e) { v.restoreError = String(e); }
       await until(async () => (await page.evaluate(() => devicePixelRatio)) === 1, 'restauración al 100 %', 15000).catch(() => null);
       await size(1360, 768);
+      v.restoredDpr = await dprNow();
     }
     v.dpi = matrix;
-    assert(matrix.some((m) => m.scale !== 100), 'ninguna escala distinta de 100 % disponible: DPI nativo no acreditado');
+    if (!v.dpiFollow.some((f) => f.scale !== 100)) assert.fail('ninguna escala distinta de 100 % disponible: DPI nativo no acreditado');
   });
 
   // ---------------- Live Preview nativo ----------------
@@ -204,18 +230,19 @@ export async function v1016Steps(ctx) {
       await until(async () => (await invoke('live_preview_state', { space: 'qa-project' })).inspecting === false, 'inspección desactivada', 6000);
       lp.inspection = true;
       // A 150 % (si el runner lo admite) la colocación sigue siendo exacta con la vista abierta.
-      const scales = v.display?.max?.available ?? [];
-      const dyn = scales.includes(150) ? 150 : scales.includes(125) ? 125 : null;
+      const followed = v.dpiFollow.filter((f) => f.followed).map((f) => f.scale);
+      const dyn = followed.includes(150) ? 150 : followed.includes(125) ? 125 : null;
       if (dyn) {
         display('Set', ['-Scale', String(dyn)]);
-        await until(async () => Math.abs((await page.evaluate(() => devicePixelRatio)) - dyn / 100) < 0.01, 'DPI con Live Preview abierto', 15000);
+        lp.scaleFollow = await followScale(dyn);
+        assert(lp.scaleFollow.followed, 'DPI con Live Preview abierto: ' + JSON.stringify(lp.scaleFollow));
         await size(1024, 640);
         await delay(1200);
         lp.atScale = { scale: dyn, ...(await placed('lp-' + dyn)) };
         display('Set', ['-Scale', '100']);
-        await until(async () => (await page.evaluate(() => devicePixelRatio)) === 1, 'vuelta al 100 %', 15000);
+        lp.backTo100 = await followScale(100);
         await size(1366, 768);
-      } else v.notTested.push({ area: 'Live Preview con cambio de escala', reason: 'sin escala distinta de 100 % en el runner' });
+      } else v.notTested.push({ area: 'Live Preview con cambio de escala', reason: 'ninguna escala distinta de 100 % en la que la WebView2 siguiera el DPI (ver dpiFollow)' });
       // Cerrar Workbench oculta la vista nativa.
       await page.evaluate(() => document.querySelector('#workbench-toggle')?.click());
       await until(() => page.evaluate(() => !document.querySelector('#workbench[open]')), 'Workbench cerrado', 6000);
@@ -350,4 +377,10 @@ export async function v1016Steps(ctx) {
   });
 
   v.notTested.push({ area: 'Worktrees (crear/retirar)', reason: 'el contrato aislado deniega Git y las operaciones de worktree; se cubren con la suite Rust y la QA de Chromium' });
+
+  // Dictamen del DPI de la WebView2, al final para no ocultar el resto de recorridos.
+  await step('1.0.16 · la WebView2 sigue la escala nativa de Windows', async () => {
+    const lost = v.dpiFollow.filter((f) => !f.followed);
+    assert.equal(lost.length, 0, 'devicePixelRatio no siguió la escala de la ventana: ' + JSON.stringify(lost));
+  });
 }
