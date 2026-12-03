@@ -405,7 +405,7 @@ try {
       assert.equal(waiting.run.state,'awaitingApproval','sin aprobación manual: '+waiting.run.state);
       await until(()=>page.evaluate(()=>!!document.querySelector('.duo-card .duo-plan')),'plan visible en la tarjeta',8000);
       await shotDuo('plan-aprobacion');
-      assert(await clickText('.duo-card button',/Aprobar y construir con Codex/),'botón Aprobar');
+      assert(await clickText('.duo-card button',/^Aprobar y construir$/),'botón Aprobar');
       const done=await duoUntil(cid,['completed','completedWithNotes','incomplete','awaitingIntervention','failed','cancelled'],'Duo verificado completo');
       assert.equal(done.run.state,'completed',JSON.stringify(done.run.detail));
       assert.deepEqual(done.phases.map(p=>p.kind),['plan','build','review']);
@@ -431,7 +431,7 @@ try {
       await sendComposer();
       const cid=await until(async()=>(await invoke('search_conversations',{query:marker})).find(r=>r.conversationId)?.conversationId,'conversación Duo retenida',15000);
       await duoUntil(cid,['awaitingApproval'],'plan retenido');
-      await until(()=>clickText('.duo-card button',/Aprobar y construir con Codex/),'aprobar',8000);
+      await until(()=>clickText('.duo-card button',/^Aprobar y construir$/),'aprobar',8000);
       await until(async()=>(await duoRun(cid))?.run.state==='building'&&(await invoke('bootstrap')).activeRuns.some(x=>x.conversationId===cid),'construcción activa',15000);
       await until(()=>page.evaluate(()=>document.body.innerText.includes('Implemento el plan aprobado')),'streaming de Codex visible',10000);
       await typeComposer('Usa minúsculas en el saludo');
