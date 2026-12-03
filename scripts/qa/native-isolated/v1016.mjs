@@ -381,8 +381,13 @@ export async function v1016Steps(ctx) {
     await openSettings();
     await until(() => settingsNav(/^Cuentas y uso$/), 'Cuentas y uso', 6000);
     const button = await until(() => page.evaluate(() => { const b = [...document.querySelectorAll('.settings-dialog button[aria-label^="Activar cuenta"]')].find((x) => x.getClientRects().length && !x.disabled); if (!b) return null; b.focus(); return b.getAttribute('aria-label'); }), 'cuenta alternativa', 8000);
+    // Secuencia de focos tras Enter (para distinguir un paso intermedio del destino final).
+    await page.evaluate(() => { window.__qa16focus = []; document.addEventListener('focusin', (e) => window.__qa16focus.push((e.target.getAttribute?.('aria-label') ?? e.target.className ?? '').toString().slice(0, 60)), true); });
     await page.keyboard.press('Enter');
-    const focus = await until(() => page.evaluate(() => { const a = document.activeElement; return a && a !== document.body && !a.getAttribute('aria-label')?.startsWith('Activar cuenta') && a.closest('.settings-dialog') ? (a.getAttribute('aria-label') ?? a.textContent.trim()).slice(0, 80) : null; }), 'foco al resumen de la nueva cuenta', 8000);
+    // Destino: el resumen estable de la cuenta activa (SettingsView: activeSummary), no cualquier control.
+    const focus = await until(() => page.evaluate(() => { const a = document.activeElement; return a?.classList.contains('account-active') ? a.getAttribute('aria-label') : null; }), 'foco al resumen de la nueva cuenta', 8000)
+      .catch(async (e) => { throw new Error(e.message + ' · secuencia de focos: ' + JSON.stringify(await page.evaluate(() => window.__qa16focus)) + ' · activo: ' + await page.evaluate(() => document.activeElement?.getAttribute('aria-label') ?? document.activeElement?.className)); });
+    v.accountsFocusTrail = await page.evaluate(() => window.__qa16focus);
     const after = await invoke('bootstrap');
     const changed = ['claude', 'codex'].map((a) => after.settings['accounts.active.' + a]);
     // Porcentajes: restante y usado complementarios donde aparecen juntos.
