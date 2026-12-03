@@ -225,7 +225,11 @@ export async function v1016Steps(ctx) {
           assert(await page.evaluate(() => document.querySelector('.lp-expanded').contains(document.activeElement)), 'el foco salió de la vista ampliada con ' + key);
         }
         const st = await page.evaluate(() => ({ stable: window.__qa16.root === document.querySelector('.lp-root') && window.__qa16.input === document.querySelector('.lp-address input'),
-          isolated: [...document.body.children].filter((el) => el instanceof HTMLElement && !el.classList.contains('lp-expanded') && !el.contains(document.querySelector('.lp-expanded'))).every((el) => el.inert) }));
+          isolated: [...document.body.children].filter((el) => el instanceof HTMLElement && !el.classList.contains('lp-expanded') && !el.contains(document.querySelector('.lp-expanded'))).every((el) => el.inert),
+          // Detalle de lo que no quedó inerte (para distinguir un fondo alcanzable de un nodo decorativo).
+          outside: [...document.body.children].filter((el) => el instanceof HTMLElement && !el.classList.contains('lp-expanded') && !el.inert)
+            .map((el) => ({ tag: el.tagName, id: el.id, cls: String(el.className).slice(0, 80), hidden: el.getAttribute('aria-hidden'), role: el.getAttribute('role'),
+              focusable: el.querySelectorAll('button, input, select, textarea, a[href], [tabindex]:not([tabindex="-1"])').length, text: (el.textContent ?? '').trim().slice(0, 80) })) }));
         assert(st.stable && st.isolated, 'estado/aislamiento de la vista ampliada ' + JSON.stringify(st));
         await delay(700);
         const expanded = await placed('lp-ampliado-' + cycle);
