@@ -2,6 +2,32 @@
 
 All notable changes to Duovra are documented here. Older entries keep their original language.
 
+## 1.0.16
+
+**Clarity & Refinement**
+
+### Español
+
+- **Duo más claro.** La tarjeta muestra una sola duración, el objetivo y una pista de fases con el agente y la acción reales. Junto a la decisión se puede leer el objetivo completo aunque el original haya quedado fuera de vista. La revisión independiente solo se da por hecha cuando existe; *Terminar aquí* y *Detener Duo* quedan claramente separados.
+- **Workbench y archivos.** El resumen del turno cabe en ventanas pequeñas sin perder la cabecera; los archivos con el mismo nombre se distinguen por su carpeta en pestañas, listas y diferencias; el contador de Git refleja el árbol real.
+- **Live Preview.** Detecta servidores locales del proyecto y distingue un puerto disponible de una página que no carga. Al ampliar la vista, el teclado se queda dentro y el foco vuelve a su sitio al reducirla.
+- **Visores.** Diagramas, HTML y vistas interactivas se amplían y vuelven sin recargarse ni perder su estado.
+- **Ajustes, cuentas y cuota.** Cada proveedor agrupa su cuenta activa, su conexión y su cuota; las cuentas se activan con teclado y la cuota restante y la usada suman 100 %. Las filas se recolocan cuando falta espacio.
+- **Proyecto y actividad.** El nombre del proyecto no se recorta por una rama o una conversación largas; los contadores de actividad distinguen conversaciones en ejecución, que necesitan atención y en cola.
+- **Reportes y actualizaciones.** El formulario de reporte mantiene sus acciones visibles e indica qué campo hay que revisar; la pantalla de actualización explica cada paso y el cierre y la reapertura.
+- **Estadísticas voluntarias.** Al actualizar se conservan, con su versión de origen, los datos que 1.0.15 dejó pendientes de enviar.
+
+### English
+
+- **Clearer Duo.** The card shows a single duration, the objective and a phase track with the actual agent and action. Next to a decision you can read the full objective even when the original has scrolled out of view. Independent review is only reported when it happened; *Finish here* and *Stop Duo* are clearly separated.
+- **Workbench and files.** The turn summary fits small windows without losing its header; files with the same name are told apart by their folder in tabs, lists and diffs; the Git badge reflects the real tree.
+- **Live Preview.** Detects the project's local servers and tells an available port apart from a page that fails to load. When the view is expanded, the keyboard stays inside and focus returns when it is reduced.
+- **Viewers.** Diagrams, HTML and interactive views expand and return without reloading or losing their state.
+- **Settings, accounts and quota.** Each provider groups its active account, connection and quota; accounts can be switched with the keyboard, and remaining and used quota add up to 100 %. Rows reflow when space runs out.
+- **Project and activity.** The project name is no longer cut off by a long branch or conversation; activity counters separate running conversations, those that need attention and queued ones.
+- **Reports and updates.** The report form keeps its actions visible and points to the field to review; the update screen explains each step, including closing and reopening.
+- **Voluntary statistics.** Data that 1.0.15 left pending on the device is kept, with its original version, when updating.
+
 ## 1.0.15
 
 **Security & Simplicity**

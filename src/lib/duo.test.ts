@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
-  duoLimits, duoModality, isTerminal, phaseOfNote, preferredEffort, preferredModel, resolveRole, shortModel, stages,
-  type DuoPhase, type DuoRun, type DuoView,
+  duoLimits, duoModality, duoVerification, isTerminal, phaseOfNote, preferredEffort, preferredModel, resolveRole, shortModel, stages,
+  type DuoPhase, type DuoRun, type DuoSummary, type DuoView,
 } from './duo';
 import { centerRows } from './activityCenter';
 import type { ModelInfo, RunView } from './types';
@@ -88,12 +88,12 @@ const phase = (id: string, kind: DuoPhase['kind'], status: DuoPhase['status'], c
 describe('progreso', () => {
   it('etapas reales sin porcentajes', () => {
     const view: DuoView = { run: run(), phases: [phase('f1', 'plan', 'done'), phase('f2', 'build', 'running')] };
-    expect(stages(view).map((s) => [s.key, s.status])).toEqual([['plan', 'done'], ['build', 'active'], ['review', 'pending'], ['result', 'pending']]);
+    expect(stages(view).map((s) => [s.key, s.status])).toEqual([['plan', 'done'], ['build', 'active'], ['review', 'pending']]);
     const quick: DuoView = { run: run({ modality: 'quick', state: 'completed' }), phases: [phase('f1', 'plan', 'done'), phase('f2', 'build', 'done')] };
-    expect(stages(quick).map((s) => s.key)).toEqual(['plan', 'build', 'result']);
+    expect(stages(quick).map((s) => s.key)).toEqual(['plan', 'build']);
     expect(stages(quick).at(-1)?.status).toBe('done');
     const auto: DuoView = { run: run({ modality: 'autonomous', state: 'completed' }), phases: [phase('f1', 'plan', 'done'), phase('f2', 'build', 'done'), phase('f3', 'review', 'done')] };
-    expect(stages(auto).find((s) => s.key === 'fix')?.status).toBe('skipped');
+    expect(stages(auto).find((s) => s.key === 'fix')).toBeUndefined();
   });
 
   it('estados finales', () => {
@@ -123,5 +123,44 @@ describe('Activity Center con Duo', () => {
 
   it('sin Duo no cambia nada', () => {
     expect(centerRows({ c1: live }, {}, [], [])).toHaveLength(1);
+  });
+});
+
+function summary(over: Partial<DuoSummary> = {}): DuoSummary {
+  return { outcome: 'completed', objective: 'Validar el formulario', modality: 'verified', phases: [], changes: [], tests: [],
+    requirements: [{ id: 'A1', status: 'met' }], detected: 0, fixed: 0, pending: [], cycles: 0, durationMs: 100,
+    usage: [], verification: 'reviewed', goal: 'met', ...over };
+}
+
+describe('ejecución y verificación independientes (1.0.16)', () => {
+  const build = phase('b', 'build', 'done');
+  const reviewed = { ...phase('r', 'review', 'done'), contract: { verdict: 'approved', notReviewed: [] } };
+  it('no acredita una revisión en modo Rápido aunque todos los requisitos estén declarados cumplidos', () => {
+    const view = { run: run({ modality: 'quick', state: 'completed', summary: summary({ verification: 'observed' }) }), phases: [build] };
+    expect(duoVerification(view)).toEqual({ label: 'Sin revisión independiente', tone: 'muted' });
+  });
+  it('una construcción terminada no implica revisión terminada', () => {
+    expect(duoVerification({ run: run({ state: 'awaitingIntervention' }), phases: [build] }).label).toBe('Revisión pendiente');
+    expect(duoVerification({ run: run({ state: 'reviewing' }), phases: [build, phase('r', 'review', 'running')] }).label).toBe('Revisión en curso');
+  });
+  it('solo acredita el objetivo revisado con requisitos cumplidos y alcance completo', () => {
+    const view = { run: run({ state: 'completed', summary: summary() }), phases: [build, reviewed] };
+    expect(duoVerification(view).label).toBe('Objetivo verificado');
+    expect(duoVerification({ ...view, phases: [build, { ...reviewed, contract: { notReviewed: ['teclado'] } }] }).label).toBe('Revisión parcial');
+    expect(duoVerification({ ...view, run: run({ summary: summary({ requirements: [{ id: 'A1', status: 'unverified' }] }) }) }).tone).toBe('warn');
+  });
+  it('una revisión anterior a la última corrección no verifica los cambios nuevos', () => {
+    expect(duoVerification({ run: run({ summary: summary() }), phases: [build, reviewed, phase('f', 'fix', 'done')] }).label).toBe('Revisión pendiente');
+  });
+  it('conserva incompleto y revisión interrumpida como estados distintos', () => {
+    expect(duoVerification({ run: run({ state: 'incomplete', summary: summary({ goal: 'partial' }) }), phases: [build, reviewed] }).label).toBe('Objetivo incompleto');
+    expect(duoVerification({ run: run(), phases: [build, phase('r', 'review', 'interrupted')] }).label).toBe('Revisión incompleta');
+  });
+  it('la pista usa al responsable real, no añade Resultado ni correcciones hipotéticas', () => {
+    const inverted = { ...phase('b', 'build', 'running'), agent: 'claude' as const };
+    expect(stages({ run: run(), phases: [inverted] }).find((s) => s.kind === 'build')?.phase?.agent).toBe('claude');
+    expect(stages({ run: run({ modality: 'autonomous' }), phases: [] }).map((s) => s.key)).toEqual(['plan', 'build', 'review']);
+    expect(stages({ run: run({ state: 'failed' }), phases: [] }).every((s) => s.status === 'notRun')).toBe(true);
+    expect(stages({ run: run({ modality: 'quick' }), phases: [build, reviewed] }).some((s) => s.kind === 'review')).toBe(true);
   });
 });

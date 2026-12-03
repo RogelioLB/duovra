@@ -4,16 +4,17 @@
  * curso, las decisiones que esperan al usuario y, al terminar, el estado del objetivo con lo pendiente y
  * la opción de continuar. Los detalles (requisitos, cambios, fases y uso) se despliegan bajo demanda.
  */
-import { memo, useEffect, useId, useState } from 'react';
+import { memo, useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
 import { AnimatePresence, motion } from 'motion/react';
-import { ArrowRight, Check, ChevronDown, CircleAlert, CircleDashed, CircleDot, CirclePause, CirclePlay, CircleX, Flag, PenLine, RotateCcw, Square, X } from 'lucide-react';
+import { Check, ChevronDown, CircleAlert, CircleDashed, CircleDot, CirclePause, CirclePlay, CircleX, Flag, PenLine, RotateCcw, Square, X } from 'lucide-react';
 import { DuoGlyph } from './DuoGlyph';
+import { AgentGlyph } from '../ui/AgentGlyph';
 import { tr, useTr } from '../../i18n';
 import { trBackend } from '../../i18n/backend';
 import { effortLabel, fmtDuration, fmtTokens } from '../../lib/format';
 import { useDuo } from '../../state/duo';
 import {
-  canContinue, goalCounts, goalLabel, goalOf, isRunning, isTerminal, levelLabel, modalityLabel, phaseLabel, roleLabel, severityLabel, stages, stateLabel, stateTone,
+  canContinue, duoVerification, goalCounts, goalLabel, goalOf, isRunning, isTerminal, levelLabel, modalityLabel, phaseLabel, severityLabel, stages, stateLabel, stateTone,
   testResultLabel, verificationLabel,
   type DuoPhase, type DuoReview, type DuoView,
 } from '../../lib/duo';
@@ -47,6 +48,10 @@ export const DuoCard = memo(function DuoCard({ view }: { view: DuoView }) {
   const toggleTransfers = useDuo((s) => s.toggleTransfers);
   const [confirmed, setConfirmed] = useState(false);
   const detailsId = useId();
+  const objectiveRef = useRef<HTMLParagraphElement>(null);
+  const [objectiveVisible, setObjectiveVisible] = useState(true);
+  const continueButton = useRef<HTMLButtonElement>(null);
+  const changesButton = useRef<HTMLButtonElement>(null);
   const active = !isTerminal(run.state);
   const now = useNow(active);
   const elapsed = (run.finishedAt ?? now) - run.createdAt;
@@ -69,7 +74,23 @@ export const DuoCard = memo(function DuoCard({ view }: { view: DuoView }) {
   const built = phases.some((p) => (p.kind === 'build' || p.kind === 'fix') && p.status === 'done');
   const canRereview = (run.state === 'incomplete' || run.state === 'completedWithNotes' || run.state === 'awaitingIntervention' || run.state === 'paused') && built;
   const continuable = built && canContinue(run.summary, run.state);
-  const stage = track.findIndex((st) => st.status === 'active');
+  const objective = run.plan?.objective || run.summary?.objective || run.request;
+  const verification = duoVerification(view);
+  const execution = built && (run.state === 'completed' || run.state === 'completedWithNotes')
+    ? tr('Construcción terminada') : stateLabel(run.state);
+  const decision = run.state === 'awaitingApproval' || run.state === 'awaitingIntervention' || run.state === 'paused' || continuable;
+  useEffect(() => {
+    const el = objectiveRef.current;
+    if (!el || !decision || typeof IntersectionObserver === 'undefined') return;
+    const observer = new IntersectionObserver(([entry]) => setObjectiveVisible(entry.isIntersecting && entry.intersectionRatio >= 0.99), { threshold: [0, 0.99, 1] });
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, [decision, objective]);
+  const context = decision && !objectiveVisible
+    ? <DecisionContext objective={objective} status={`${execution}${built ? ` · ${verification.label}` : ''}`} />
+    : null;
+  const cancelFollow = () => { setFollow(null); requestAnimationFrame(() => continueButton.current?.focus({ preventScroll: true })); };
+  const cancelChanges = () => { setChanges(null); requestAnimationFrame(() => changesButton.current?.focus({ preventScroll: true })); };
 
   return (
     <motion.section className="duo-card" data-tone={tone} aria-label={tr('Ejecución Duo')}
@@ -77,33 +98,29 @@ export const DuoCard = memo(function DuoCard({ view }: { view: DuoView }) {
       <header className="duo-head">
         <DuoGlyph size={16} active={active} />
         <span className="duo-title">{tr('Modo Duo')} <span className="duo-modality">· {modalityLabel(run.modality)}</span></span>
-        <span className="duo-state" data-tone={tone} role="status" aria-live="polite">{stateLabel(run.state)}{run.pauseRequested && active ? ` · ${tr('pausa al terminar la fase')}` : ''}</span>
         <span className="duo-time" aria-label={tr('Tiempo transcurrido')}>{fmtDuration(Math.max(0, elapsed))}</span>
       </header>
 
-      {/* 1.0.14: una sola línea de etapas (icono + nombre) y una barra fina de segmentos debajo. Sin
-          líneas de unión que crucen el texto; el modelo de cada etapa queda en la ayuda emergente. */}
+      <p className="duo-objective" ref={objectiveRef}>{objective}</p>
+      <p className="duo-status-line" role="status" aria-live="polite">
+        <span className="duo-execution" data-tone={tone}>{execution}{run.pauseRequested && active ? ` · ${tr('pausa al terminar la fase')}` : ''}</span>
+        {built && <span className="duo-check-state" data-tone={verification.tone}>· {verification.label}</span>}
+      </p>
       <ol className="duo-steps" aria-label={tr('Fases')}>
-        {track.map((st, i) => (
+        {track.map((st) => (
           <li key={st.key} className="duo-step" data-status={st.status}
             aria-current={st.phase && st.phase.id === run.currentPhase ? 'step' : undefined}
             data-tip={st.phase ? `${st.phase.agent === 'claude' ? 'Claude Code' : 'Codex'} · ${st.phase.model}` : undefined}>
             <StepIcon status={st.status} />
             <span className="duo-step-label">{st.label}</span>
-            <span className="sr-only">{st.status === 'done' ? tr('terminada') : st.status === 'active' ? tr('en curso') : st.status === 'failed' ? tr('detenida') : st.status === 'skipped' ? tr('no fue necesaria') : tr('pendiente')}</span>
-            {i < track.length - 1 && <ArrowRight size={11} aria-hidden className="duo-step-sep" />}
+            <span className="sr-only">{st.status === 'done' ? tr('terminada') : st.status === 'active' ? tr('en curso') : st.status === 'failed' ? tr('detenida') : st.status === 'notRun' ? tr('no ejecutada') : tr('pendiente')}</span>
           </li>
         ))}
       </ol>
-      <div className="duo-bar" aria-hidden>
-        {track.map((st) => <span key={st.key} data-status={st.status} />)}
-      </div>
-
       {current && isRunning(run.state) && (
-        <p className="duo-meta duo-now">
-          <span className="duo-now-dot" aria-hidden />
-          {tr('{role} · {agent} · {model}', { role: roleLabel(current.kind), agent: current.agent === 'claude' ? 'Claude Code' : 'Codex', model: current.model })}
-          {stage >= 0 && <span className="faint">· {tr('paso {n} de {total}', { n: stage + 1, total: track.length })}</span>}
+        <p className="duo-meta duo-now" data-agent={current.agent}>
+          <AgentGlyph agent={current.agent} size={20} />
+          <span>{phaseAction(current)}</span>
           {run.modality === 'autonomous' && run.cycles > 0 && <span className="faint">· {tr('ciclo {n}', { n: run.cycles })}</span>}
           {current.messageId && <button type="button" className="duo-link" onClick={() => jumpTo(current.messageId)}>{tr('Ver en la conversación')}</button>}
         </p>
@@ -119,13 +136,14 @@ export const DuoCard = memo(function DuoCard({ view }: { view: DuoView }) {
 
       {run.state === 'awaitingApproval' && run.plan && <PlanReview view={view} />}
 
+      {follow === null && changes === null && context}
       <div className="duo-actions">
         {run.state === 'awaitingApproval' && (
           <>
             <button type="button" className="btn approval-primary" disabled={busy} onClick={() => void run_({ kind: 'approve' })}>
-              <Check size={14} aria-hidden /> {tr('Aprobar y construir con Codex')}
+              <Check size={14} aria-hidden /> {tr('Aprobar y construir')}
             </button>
-            <button type="button" className="btn" disabled={busy} aria-pressed={changes !== null} onClick={() => setChanges(changes === null ? '' : null)}>
+            <button ref={changesButton} type="button" className="btn" disabled={busy} aria-pressed={changes !== null} onClick={() => setChanges(changes === null ? '' : null)}>
               <PenLine size={13} aria-hidden /> {tr('Pedir cambios')}
             </button>
           </>
@@ -136,10 +154,10 @@ export const DuoCard = memo(function DuoCard({ view }: { view: DuoView }) {
             <CirclePlay size={14} aria-hidden /> {resumeLabel(run.resume)}
           </button>
         )}
-        {continuable && (
-          <button type="button" className="btn approval-primary" disabled={busy} aria-pressed={follow !== null}
-            onClick={() => (follow === null ? setFollow('') : void run_({ kind: 'continue', instruction: follow.trim() || undefined }))}>
-            <CirclePlay size={14} aria-hidden /> {follow === null ? tr('Continuar y resolver lo pendiente') : tr('Continuar ahora')}
+        {continuable && follow === null && (
+          <button ref={continueButton} type="button" className="btn approval-primary" disabled={busy}
+            onClick={() => setFollow('')}>
+            <CirclePlay size={14} aria-hidden /> {tr('Continuar y resolver lo pendiente')}
           </button>
         )}
         {canRereview && run.resume !== 'review' && (
@@ -154,7 +172,7 @@ export const DuoCard = memo(function DuoCard({ view }: { view: DuoView }) {
           </button>
         )}
         {(run.state === 'awaitingIntervention' || run.state === 'paused' || run.state === 'awaitingApproval') && (
-          <button type="button" className="btn" disabled={busy} onClick={() => void run_({ kind: 'finish' })}
+          <button type="button" className="btn duo-end-action" disabled={busy} onClick={() => void run_({ kind: 'finish' })}
             data-tip={tr('Termina con el resultado actual, sin más fases')}>
             <Flag size={13} aria-hidden /> {tr('Terminar aquí')}
           </button>
@@ -173,12 +191,13 @@ export const DuoCard = memo(function DuoCard({ view }: { view: DuoView }) {
         {follow !== null && (
           <motion.form className="duo-changes" initial={{ opacity: 0, height: 0 }} animate={{ opacity: 1, height: 'auto' }} exit={{ opacity: 0, height: 0 }}
             onSubmit={(e) => { e.preventDefault(); void run_({ kind: 'continue', instruction: follow.trim() || undefined }); }}>
-            <label className="duo-label" htmlFor={`${detailsId}-follow`}>{tr('Codex corregirá lo pendiente y Claude lo revisará de nuevo. Puedes añadir una indicación (opcional).')}</label>
+            <label className="duo-label" htmlFor={`${detailsId}-follow`}>{run.modality === 'quick' ? tr('Se continuará el trabajo pendiente. Puedes añadir una indicación (opcional).') : tr('Se corregirá lo pendiente y se revisará de nuevo. Puedes añadir una indicación (opcional).')}</label>
             <textarea id={`${detailsId}-follow`} className="duo-textarea selectable" value={follow} rows={2} autoFocus
               placeholder={tr('Por ejemplo: prioriza los requisitos parciales…')} onChange={(e) => setFollow(e.target.value)} />
+            {context}
             <div className="duo-actions">
               <button type="submit" className="btn approval-primary" disabled={busy}>{tr('Continuar ahora')}</button>
-              <button type="button" className="btn" onClick={() => setFollow(null)}><X size={13} aria-hidden /> {tr('Cancelar')}</button>
+              <button type="button" className="btn" onClick={cancelFollow}><X size={13} aria-hidden /> {tr('Cancelar edición')}</button>
             </div>
           </motion.form>
         )}
@@ -197,10 +216,11 @@ export const DuoCard = memo(function DuoCard({ view }: { view: DuoView }) {
             onSubmit={(e) => { e.preventDefault(); if (changes.trim()) void run_({ kind: 'requestChanges', feedback: changes }); }}>
             <label className="sr-only" htmlFor={`${detailsId}-changes`}>{tr('Cambios para el plan')}</label>
             <textarea id={`${detailsId}-changes`} className="duo-textarea selectable" value={changes} rows={3} autoFocus
-              placeholder={tr('Qué debe cambiar Claude en el plan…')} onChange={(e) => setChanges(e.target.value)} />
+              placeholder={tr('Qué debe cambiar en el plan…')} onChange={(e) => setChanges(e.target.value)} />
+            {context}
             <div className="duo-actions">
-              <button type="submit" className="btn approval-primary" disabled={busy || !changes.trim()}>{tr('Enviar cambios a Claude')}</button>
-              <button type="button" className="btn" onClick={() => setChanges(null)}><X size={13} aria-hidden /> {tr('Cancelar')}</button>
+              <button type="submit" className="btn approval-primary" disabled={busy || !changes.trim()}>{tr('Enviar cambios al plan')}</button>
+              <button type="button" className="btn" onClick={cancelChanges}><X size={13} aria-hidden /> {tr('Cancelar edición')}</button>
             </div>
           </motion.form>
         )}
@@ -224,6 +244,41 @@ export const DuoCard = memo(function DuoCard({ view }: { view: DuoView }) {
   );
 });
 
+/** El resumen sigue compacto; solo ofrece lectura completa cuando hay recorte real. */
+function DecisionContext({ objective, status }: { objective: string; status: string }) {
+  const text = useRef<HTMLElement>(null);
+  const trigger = useRef<HTMLButtonElement>(null);
+  const id = useId();
+  const [clipped, setClipped] = useState(false);
+  const [full, setFull] = useState(false);
+  useLayoutEffect(() => {
+    const el = text.current;
+    if (!el || full) return;
+    const measure = () => setClipped(el.scrollHeight > el.clientHeight + 1);
+    measure();
+    const observer = new ResizeObserver(measure);
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, [objective, full]);
+  useEffect(() => { setFull(false); }, [objective]);
+  const collapse = () => {
+    setFull(false);
+    requestAnimationFrame(() => trigger.current?.focus({ preventScroll: true }));
+  };
+  return <div className="duo-decision-context">
+    <strong ref={text} id={id} className={full ? 'duo-full-objective selectable' : undefined}
+      tabIndex={full ? 0 : undefined} onKeyDown={(event) => {
+        if (full && event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); collapse(); }
+      }}>{objective}</strong>
+    {clipped && <button ref={trigger} type="button" className="duo-link duo-objective-toggle"
+      aria-expanded={full} aria-controls={id} onClick={() => {
+        if (full) collapse();
+        else { setFull(true); requestAnimationFrame(() => text.current?.focus({ preventScroll: true })); }
+      }}>{full ? tr('Contraer objetivo') : tr('Leer objetivo completo')}</button>}
+    <span>{status}</span>
+  </div>;
+}
+
 function StepIcon({ status }: { status: string }) {
   switch (status) {
     case 'done': return <Check size={12} aria-hidden className="duo-step-ic" />;
@@ -233,12 +288,22 @@ function StepIcon({ status }: { status: string }) {
   }
 }
 
+function phaseAction(phase: DuoPhase): string {
+  const agent = phase.agent === 'claude' ? 'Claude Code' : 'Codex';
+  switch (phase.kind) {
+    case 'plan': return tr('{agent} preparando el plan', { agent });
+    case 'build': return tr('{agent} implementando cambios', { agent });
+    case 'fix': return tr('{agent} corrigiendo lo pendiente', { agent });
+    case 'review': return tr('{agent} revisando el resultado', { agent });
+  }
+}
+
 function resumeLabel(step: string): string {
   switch (step) {
     case 'plan': return tr('Repetir la planificación');
-    case 'build': return tr('Construir con Codex');
-    case 'fix': return tr('Corregir con Codex');
-    case 'review': return tr('Revisar con Claude');
+    case 'build': return tr('Continuar la construcción');
+    case 'fix': return tr('Continuar la corrección');
+    case 'review': return tr('Continuar la revisión');
     case 'approval': return tr('Revisar el plan');
     case 'finish': return tr('Cerrar con el resultado observado');
     default: return tr('Continuar');
@@ -252,7 +317,6 @@ function PlanReview({ view }: { view: DuoView }) {
   const reasons = run.approval?.reasons ?? [];
   return (
     <div className="duo-plan">
-      <p className="duo-objective"><strong>{tr('Objetivo')}</strong> {plan.objective}</p>
       <p className="duo-meta">{tr('Plan v{v} · {phases} fases · {tasks} tareas', { v: run.planVersion, phases: plan.phases.length, tasks })}</p>
       {(run.planWarnings ?? []).map((w, i) => <p key={i} className="duo-detail" data-tone="warn"><CircleAlert size={13} aria-hidden />{trBackend(w)}</p>)}
       {reasons.includes('blockingDecisions') && (
@@ -296,7 +360,7 @@ function PlanReview({ view }: { view: DuoView }) {
  */
 function ResultSummary({ view }: { view: DuoView }) {
   const s = view.run.summary!;
-  const goal = goalOf(s);
+  const goal = goalOf(s) === 'met' && duoVerification(view).tone !== 'ok' ? 'pending' : goalOf(s);
   const c = goalCounts(s);
   const unmetReqs = s.requirements.filter((r) => r.status !== 'met');
   const parts = [
@@ -321,7 +385,7 @@ function ResultSummary({ view }: { view: DuoView }) {
         </ul>
       )}
       <p className="duo-verification" data-level={s.verification}>
-        {verificationLabel(s.verification)} · {fmtDuration(s.durationMs)}{s.cycles ? ` · ${tr('{n} ciclos', { n: s.cycles })}` : ''}
+        {verificationLabel(s.verification)}{s.cycles ? ` · ${tr('{n} ciclos', { n: s.cycles })}` : ''}
       </p>
     </div>
   );
@@ -381,7 +445,7 @@ function Details({ view }: { view: DuoView }) {
             {(lastBuild.evidence.files ?? []).slice(0, 20).map((f) => <li key={f.path} data-level={f.level}><code>{f.path}</code> <span>{levelLabel(f.level)}</span></li>)}
             {(lastBuild.evidence.tests ?? []).map((t, i) => <li key={`t${i}`} data-level={t.level}><code>{t.command}</code> <span>{testResultLabel(t.declared)} · {levelLabel(t.level)}</span></li>)}
           </ul>
-          {lastBuild.evidence.reportValid === false && <p className="duo-note">{tr('Codex no entregó el informe estructurado: solo cuenta lo observado.')}</p>}
+          {lastBuild.evidence.reportValid === false && <p className="duo-note">{tr('{agent} no entregó el informe estructurado: solo cuenta lo observado.', { agent: lastBuild.agent === 'claude' ? 'Claude Code' : 'Codex' })}</p>}
         </div>
       )}
       {lastReview?.findings && lastReview.findings.length > 0 && (

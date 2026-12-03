@@ -5,6 +5,7 @@ import { api, errorText, type GitEntry, type GitScope, type GitStatus } from '..
 import { basename } from '../../lib/format';
 import { useStore } from '../../state/store';
 import { tr } from '../../i18n';
+import { FileIdentity } from './FileIdentity';
 
 export function useWorkspaceQuery<T>(read: () => Promise<T>, revision = 0, active = true) {
   const [result, setResult] = useState<{ data?: T; error?: string; read: () => Promise<T>; revision: number }>();
@@ -18,7 +19,7 @@ export function useWorkspaceQuery<T>(read: () => Promise<T>, revision = 0, activ
     );
     return () => { current = false; };
   }, [read, revision, active, pending]);
-  return { data: result?.data, error: result?.error, pending };
+  return { data: result?.read === read ? result.data : undefined, error: result?.read === read ? result.error : undefined, pending };
 }
 
 export function RefreshButton({ onClick, label }: { onClick: () => void; label: string }) {
@@ -125,7 +126,7 @@ export function WorkspaceGit({ projectId, result, refresh, agentChanges }: {
       {status && !status.repository && <p className="workspace-note">{tr('La carpeta no pertenece a un repositorio Git.')}</p>}
       {status?.repository && <>
         <p className="workspace-note">{status.initial && tr('Rama sin commits') + ' · '}
-          {entries.length ? (status.limited ? tr('Al menos {n} archivos con cambios', { n: entries.length }) : tr('{n} archivos con cambios', { n: entries.length })) : status.limited ? tr('Consulta limitada') : tr('Sin cambios en el proyecto')}
+          {tr('Git')} · {entries.length ? (status.limited ? tr('Al menos {n} archivos con cambios', { n: entries.length }) : tr('{n} archivos con cambios', { n: entries.length })) : status.limited ? tr('Consulta limitada') : tr('Sin cambios en el proyecto')}
         </p>
         {status.limited && <p className="workspace-note">{tr('La lista está limitada.')}</p>}
         {scopes().map(([scope, title]) => {
@@ -133,7 +134,7 @@ export function WorkspaceGit({ projectId, result, refresh, agentChanges }: {
           if (!group.length) return null;
           return <section className="workspace-group" key={scope} aria-label={title}>
             <h4>{title} <span>{group.length}</span></h4>
-            {group.map((entry) => <GitRow key={entry.path} entry={entry} scope={scope} projectId={projectId} />)}
+            {group.map((entry) => <GitRow key={entry.path} entry={entry} scope={scope} projectId={projectId} paths={entries.map((file) => file.path)} />)}
           </section>;
         })}
       </>}
@@ -141,7 +142,7 @@ export function WorkspaceGit({ projectId, result, refresh, agentChanges }: {
   </div>;
 }
 
-function GitRow({ entry, scope, projectId }: { entry: GitEntry; scope: GitScope; projectId: string }) {
+function GitRow({ entry, scope, projectId, paths }: { entry: GitEntry; scope: GitScope; projectId: string; paths: string[] }) {
   const code = scope === 'staged' ? entry.index : entry.worktree;
   return <div className="workspace-row">
     <button type="button" title={entry.path} onClick={() => useStore.getState().openTab({
@@ -151,7 +152,7 @@ function GitRow({ entry, scope, projectId }: { entry: GitEntry; scope: GitScope;
       payload: { projectId, path: entry.path, scope },
     })}>
       <span className="workspace-status" aria-label={describe(code)}>{code}</span>
-      <span className="workspace-name">{entry.path}</span>
+      <FileIdentity path={entry.path} paths={paths} />
     </button>
   </div>;
 }

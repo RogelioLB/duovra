@@ -17,6 +17,7 @@ import { connectBridge } from './bridge.mjs';
 import { assertProviderRun } from './provider-oracle.mjs';
 import { finalStatus } from './cleanup-contract.mjs';
 import { advanceWatchdog } from '../managed-watchdog.mjs';
+import { v1016Steps } from './v1016.mjs';
 
 const here=dirname(fileURLToPath(import.meta.url)), root=resolve(here,'../../..');
 // Build QA: perfil debug sobre la caché incremental del worktree (mismas dependencias que la suite
@@ -35,9 +36,9 @@ validateTicket(preflight,{root,parentPid:process.ppid});
 const criticalFloor=mode==='build'?384:512;
 assert(preflight.profile==='standard'&&preflight.operation===mode&&freemem()>=criticalFloor*1024**2,'QA: preflight incompatible o memoria crítica');
 const git=args=>execFileSync('git',args,{cwd:root,encoding:'utf8',windowsHide:true}).trim();
-// 1.0.15: rama de Security & Simplicity sobre la base acreditada (main 4d2b3f9). La procedencia del
+// 1.0.16: rama de Clarity & Refinement sobre la base acreditada (main 4d2b3f9). La procedencia del
 // binario la acredita el resumen de fuentes (sourceDigest) del build propio, no un commit fijo.
-assert(git(['branch','--show-current'])==='feat/duovra-1.0.15','QA: worktree no autorizado');
+assert(git(['branch','--show-current'])==='feat/duovra-1.0.16','QA: worktree no autorizado');
 execFileSync('git',['merge-base','--is-ancestor','4d2b3f9','HEAD'],{cwd:root,windowsHide:true});
 assert(realpathSync(git(['rev-parse','--show-toplevel']))===realpathSync(root));
 const hashFile=async path=>{
@@ -404,7 +405,7 @@ try {
       assert.equal(waiting.run.state,'awaitingApproval','sin aprobación manual: '+waiting.run.state);
       await until(()=>page.evaluate(()=>!!document.querySelector('.duo-card .duo-plan')),'plan visible en la tarjeta',8000);
       await shotDuo('plan-aprobacion');
-      assert(await clickText('.duo-card button',/Aprobar y construir con Codex/),'botón Aprobar');
+      assert(await clickText('.duo-card button',/^Aprobar y construir$/),'botón Aprobar');
       const done=await duoUntil(cid,['completed','completedWithNotes','incomplete','awaitingIntervention','failed','cancelled'],'Duo verificado completo');
       assert.equal(done.run.state,'completed',JSON.stringify(done.run.detail));
       assert.deepEqual(done.phases.map(p=>p.kind),['plan','build','review']);
@@ -416,7 +417,8 @@ try {
       assert(rows[2].prompt.includes('<duovra_observed_evidence>')&&rows[2].prompt.includes('hola.txt'),'evidencias al revisor');
       const msgs=(await invoke('list_messages',{conversationId:cid,includeSessions:false})).messages.filter(m=>m.role==='assistant');
       assert.deepEqual(msgs.map(m=>m.agent),['claude','codex','claude']);
-      await until(()=>page.evaluate(()=>!!document.querySelector('.duo-card .duo-state[data-tone]')&&/Completad|Completed/.test(document.querySelector('.duo-card .duo-state').textContent)),'estado final en la tarjeta',8000);
+      // 1.0.16 (U09/U10): ejecución y verificación en la región de estado; el resultado, en .duo-goal.
+      await until(()=>page.evaluate(()=>{const s=document.querySelector('.duo-card .duo-status-line[role="status"]');return !!s?.querySelector('.duo-execution[data-tone]')&&/Construcción terminada/.test(s.textContent)&&/Objetivo verificado/.test(s.textContent)&&/Objetivo cumplido/.test(document.querySelector('.duo-card .duo-goal')?.textContent??'');}),'estado final en la tarjeta',8000);
       await page.evaluate(()=>document.querySelector('.duo-card .duo-expand')?.click());
       await until(()=>page.evaluate(()=>!!document.querySelector('.duo-card .duo-details')),'detalles',5000);
       await page.evaluate(()=>document.querySelector('.duo-card').scrollIntoView({block:'center'}));
@@ -430,7 +432,7 @@ try {
       await sendComposer();
       const cid=await until(async()=>(await invoke('search_conversations',{query:marker})).find(r=>r.conversationId)?.conversationId,'conversación Duo retenida',15000);
       await duoUntil(cid,['awaitingApproval'],'plan retenido');
-      await until(()=>clickText('.duo-card button',/Aprobar y construir con Codex/),'aprobar',8000);
+      await until(()=>clickText('.duo-card button',/^Aprobar y construir$/),'aprobar',8000);
       await until(async()=>(await duoRun(cid))?.run.state==='building'&&(await invoke('bootstrap')).activeRuns.some(x=>x.conversationId===cid),'construcción activa',15000);
       await until(()=>page.evaluate(()=>document.body.innerText.includes('Implemento el plan aprobado')),'streaming de Codex visible',10000);
       await typeComposer('Usa minúsculas en el saludo');
@@ -490,7 +492,7 @@ try {
       await page.keyboard.press('Escape');
       await until(()=>page.evaluate(()=>!document.querySelector('.settings-dialog[open]')),'cierre de ajustes',5000);
       await page.evaluate(()=>document.querySelector('.duo-card')?.scrollIntoView({block:'center'}));
-      const label=await until(()=>page.evaluate(()=>document.querySelector('.duo-card .duo-state')?.textContent?.trim()),'tarjeta en inglés',5000);
+      const label=await until(()=>page.evaluate(()=>document.querySelector('.duo-card .duo-status-line .duo-execution')?.textContent?.trim()),'tarjeta en inglés',5000);
       assert(/stop|cancel/i.test(label),'estado en inglés: '+label);
       await shotDuo('tarjeta-en');
       await page.evaluate(()=>document.querySelector('.duo-btn')?.click());
@@ -755,7 +757,7 @@ try {
       const partial=await duoUntil(cid,['completed','completedWithNotes','incomplete','awaitingIntervention','failed'],'resultado parcial');
       assert.equal(partial.run.state,'incomplete','objetivo parcial: '+partial.run.state);
       assert.equal(partial.run.config?.maxMinutes??null,null,'sin límite de duración por defecto');
-      await until(()=>page.evaluate(()=>/parcial|pendiente|Incompleto/i.test(document.querySelector('.duo-card .duo-state')?.textContent??'')),'estado parcial en la tarjeta',8000);
+      await until(()=>page.evaluate(()=>/parcial|pendiente|Incompleto/i.test((document.querySelector('.duo-card .duo-status-line')?.textContent??'')+(document.querySelector('.duo-card .duo-goal')?.textContent??''))),'estado parcial en la tarjeta',8000);
       const hidden=await page.evaluate(()=>[...document.querySelectorAll('.msg-user')].filter(e=>e.offsetParent&&/Fase de construcción|Fase de revisión/.test(e.textContent)).length);
       assert.equal(hidden,0,'transferencias internas ocultas por defecto');
       await page.evaluate(()=>document.querySelector('.duo-card .duo-expand')?.click());
@@ -877,6 +879,10 @@ try {
       // Se retira el adjunto para no arrastrarlo a otros pasos.
       await page.evaluate(()=>document.querySelector('.attach-chip button, .attach-chip [aria-label^="Quitar"]')?.click());
     });
+    // ---------------- 1.0.16 · Clarity & Refinement: DPI, ventana, Live Preview y visores nativos ----------------
+    await v1016Steps({step,page,invoke,until,result,out,evidence,here,closeOverlays,openSettings,settingsNav,closeSettings,
+      newChat14,newDuoChat,typeComposer,sendComposer,clickText});
+    persist();
     result.status='native-smoke-passed';
   }
 } catch(error) {

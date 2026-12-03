@@ -9,7 +9,7 @@ import { writeFileSync } from 'node:fs';
 const KEYS = {
   ArrowRight: { code: 'ArrowRight', vk: 39 }, ArrowLeft: { code: 'ArrowLeft', vk: 37 }, ArrowUp: { code: 'ArrowUp', vk: 38 },
   ArrowDown: { code: 'ArrowDown', vk: 40 }, Home: { code: 'Home', vk: 36 }, End: { code: 'End', vk: 35 },
-  Enter: { code: 'Enter', vk: 13 }, Escape: { code: 'Escape', vk: 27 }, Tab: { code: 'Tab', vk: 9 }, Comma: { code: 'Comma', vk: 188, key: ',' },
+  Enter: { code: 'Enter', vk: 13, text: '\r' }, Escape: { code: 'Escape', vk: 27 }, Tab: { code: 'Tab', vk: 9 }, Comma: { code: 'Comma', vk: 188, key: ',' },
 };
 const MODIFIERS = { Alt: 1, Control: 2, Meta: 4, Shift: 8 };
 
@@ -21,6 +21,9 @@ export function keyEvents(combo) {
   const k = KEYS[name] ?? (/^[a-z0-9]$/i.test(name) ? { code: 'Key' + name.toUpperCase(), vk: name.toUpperCase().charCodeAt(0), key: name } : null);
   if (!k) throw new Error('QA: tecla desconocida ' + name);
   const base = { modifiers, key: k.key ?? name, code: k.code, windowsVirtualKeyCode: k.vk, nativeVirtualKeyCode: k.vk };
+  // Una tecla con carácter (Enter) se emite como keyDown con texto, igual que un teclado real: así
+  // genera también el evento de carácter que activa un <button> enfocado.
+  if (k.text && !(modifiers & ~MODIFIERS.Shift)) return [{ type: 'keyDown', ...base, text: k.text, unmodifiedText: k.text }, { type: 'keyUp', ...base }];
   return [{ type: 'rawKeyDown', ...base }, { type: 'keyUp', ...base }];
 }
 

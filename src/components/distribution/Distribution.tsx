@@ -308,27 +308,22 @@ export function UpdateSettings() {
   return (
     <>
       <Card title={tr('Actualizaciones')}>
-        <Field label={tr('Versión instalada')} hint={info?.platform}>
+        <Field label={tr('Versión instalada')} hint={channel
+          ? tr('GitHub Releases de yagues1/duovra por HTTPS. Cada instalador se verifica con la firma de Duovra antes de instalarse.')
+          : tr('Las versiones posteriores de esta edición se instalan manualmente.')}>
           <span className="tabular-nums text-[14px]" style={{ color: 'var(--text-strong)' }}>{info?.version ?? '…'}</span>
-        </Field>
-        <Field
-          label={tr('Canal de actualización')}
-          hint={channel
-            ? tr('GitHub Releases de yagues1/duovra por HTTPS. Cada instalador se verifica con la firma de Duovra antes de instalarse.')
-            : tr('Las versiones posteriores de esta edición se instalan manualmente.')}
-        >
-          <Badge tone={channel ? 'ok' : 'neutral'}>{channel ? tr('Estable · firmado') : tr('Sin canal')}</Badge>
+          <span><span className="sr-only">{tr('Canal de actualización')}: </span><Badge tone={channel ? 'ok' : 'neutral'}>{channel ? tr('Estable · firmado') : tr('Sin canal')}</Badge></span>
         </Field>
         <Field
           label={update ? tr('Duovra {version} disponible', { version: update.version }) : tr('Buscar actualizaciones')}
-          hint={status === 'checking' ? tr('Consultando el canal…') : status === 'current' ? tr('Ya tienes la versión más reciente.') : checkedAt ? tr('Última comprobación: {time}', { time: fmt.time(checkedAt, { hour: '2-digit', minute: '2-digit' }) }) : undefined}
+          hint={checkError ? tr('No se pudo comprobar la actualización.') : status === 'checking' ? tr('Consultando el canal…') : status === 'ready' ? tr('Descarga verificada. Lista para instalar.') : update ? tr('Duovra se cerrará para instalar y se abrirá de nuevo automáticamente. Tus conversaciones, borradores y ajustes se conservan.') : status === 'current' ? tr('Ya tienes la versión más reciente.') : checkedAt ? tr('Última comprobación: {time}', { time: fmt.time(checkedAt, { hour: '2-digit', minute: '2-digit' }) }) : undefined}
         >
           <button type="button" className="btn studio-action" aria-haspopup={update ? 'dialog' : undefined}
             aria-disabled={!update && (!channel || busy)} onClick={() => {
               if (update) open('update');
               else if (channel && !busy) void check(true);
             }}>
-            <RefreshCw size={14} aria-hidden className={busy ? 'animate-spin' : ''} /> {update ? tr('Ver novedades') : tr('Buscar ahora')}
+            <RefreshCw size={14} aria-hidden className={busy ? 'animate-spin' : ''} /> {update ? tr('Ver novedades y actualizar') : tr('Buscar ahora')}
           </button>
         </Field>
         <Field label={tr('Comprobar al iniciar')} hint={tr('Consulta el canal al abrir Duovra y cada 4 horas. No descarga nada sin tu confirmación.')}>

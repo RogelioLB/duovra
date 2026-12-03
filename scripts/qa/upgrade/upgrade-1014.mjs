@@ -23,8 +23,11 @@ import { setTimeout as wait } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 
 const here = fileURLToPath(new URL('.', import.meta.url));
-const [oldSetup, newSetup, outArg = 'output/qa/upgrade-1.0.15'] = process.argv.slice(2);
-assert(oldSetup && newSetup, 'Uso: upgrade-1014.mjs <setup-1.0.14.exe> <setup-1.0.15.exe | --public> [carpeta]');
+// Versiones de origen y destino (1.0.16: 1.0.15 → 1.0.16). Por defecto, la prueba original 1.0.14 → 1.0.15.
+const FROM = process.env.DUOVRA_UPGRADE_FROM ?? '1.0.14', TO = process.env.DUOVRA_UPGRADE_TO ?? '1.0.15';
+assert(/^\d+\.\d+\.\d+$/.test(FROM) && /^\d+\.\d+\.\d+$/.test(TO), 'Versiones de actualización inválidas');
+const [oldSetup, newSetup, outArg = `output/qa/upgrade-${TO}`] = process.argv.slice(2);
+assert(oldSetup && newSetup, `Uso: upgrade-1014.mjs <setup-${FROM}.exe> <setup-${TO}.exe | --public> [carpeta]`);
 // --public: en lugar de instalar 1.0.15 encima, 1.0.14 se actualiza sola por el canal público publicado.
 const publicChannel = newSetup === '--public';
 assert(process.env.GITHUB_ACTIONS === 'true' || process.env.DUOVRA_UPGRADE_QA_SANDBOX === '1',
@@ -115,15 +118,15 @@ const volatile = (rel) => /^(EBWebView|studio\.sqlite3|logs?|crash)/i.test(rel) 
 
 try {
   // ---------- 1.0.14 ----------
-  const before = install(resolve(oldSetup), '1.0.14');
-  assert.equal(before.reg, '1.0.14');
-  let first = await launch('1.0.14 (primer arranque)', async () => {
+  const before = install(resolve(oldSetup), `${FROM}`);
+  assert.equal(before.reg, `${FROM}`);
+  let first = await launch(`${FROM} (primer arranque)`, async () => {
     if (!existsSync(dbFile)) return null;
     const db = open(true);
     try { return tables(db).includes('conversations') && db.prepare('PRAGMA user_version').get().user_version > 0 ? true : null; } finally { db.close(); }
   });
   await wait(4000);
-  await close(first.child, '1.0.14');
+  await close(first.child, `${FROM}`);
 
   // ---------- Datos de usuario con el esquema de 1.0.14 ----------
   const now = Date.now();
@@ -139,7 +142,7 @@ try {
     project: { id: 'qa-up-project', name: 'Proyecto de migración', path: workspace },
     convA: 'qa-up-conv-a', convB: 'qa-up-conv-b',
     titleA: 'Migración QA · conversación con historial', titleB: 'Migración QA · borrador con adjunto',
-    message: 'Respuesta conservada tras actualizar a 1.0.15',
+    message: `Respuesta conservada tras actualizar a ${TO}`,
   };
   {
     const db = open(false);
@@ -150,7 +153,7 @@ try {
     conv.run(seed.convA, seed.project.id, seed.titleA, now - 3600_000, now - 60_000, 'claude', 'haiku', 'medium', '', '{"claude":{"model":"haiku","effort":"medium"}}', '[]', '{"claude":{"mode":"default"}}', '{}', now - 30_000, '{}', '{"duo":"off"}');
     conv.run(seed.convB, seed.project.id, seed.titleB, now - 1800_000, now - 120_000, 'codex', 'gpt-6-luna', 'high', 'Borrador pendiente de enviar', '{}', JSON.stringify([attach]), '{}', '{}', null, '{}', '{"duo":"on"}');
     const msg = db.prepare('INSERT INTO messages (id,conversation_id,seq,role,agent,model,effort,content,items,status,usage,attachments,created_at,completed_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)');
-    msg.run('qa-up-m1', seed.convA, 1, 'user', 'claude', 'haiku', 'medium', 'Pregunta original de 1.0.14', '[]', 'done', 'null', JSON.stringify([{ path: attach, name: 'notas.md', image: false }]), now - 3500_000, now - 3500_000);
+    msg.run('qa-up-m1', seed.convA, 1, 'user', 'claude', 'haiku', 'medium', `Pregunta original de ${FROM}`, '[]', 'done', 'null', JSON.stringify([{ path: attach, name: 'notas.md', image: false }]), now - 3500_000, now - 3500_000);
     msg.run('qa-up-m2', seed.convA, 2, 'assistant', 'claude', 'haiku', 'medium', seed.message, JSON.stringify([{ id: 'qa-up-m2:0', kind: 'text', status: 'completed', text: seed.message }]), 'done', '{"inputTokens":120,"outputTokens":30}', '[]', now - 3490_000, now - 3480_000);
     msg.run('qa-up-m3', seed.convA, 3, 'assistant', 'codex', 'gpt-6-luna', 'high', 'Segunda respuesta, de Codex', '[]', 'done', 'null', '[]', now - 3000_000, now - 2990_000);
     db.prepare('INSERT INTO provider_sessions (conversation_id,agent,session_id,last_seq,account_id,updated_at,native_context) VALUES (?,?,?,?,?,?,?)')
@@ -167,15 +170,15 @@ try {
     })) setting.run(k, JSON.stringify(v));
     db.close();
   }
-  log('datos sembrados con el esquema de 1.0.14');
+  log(`datos sembrados con el esquema de ${FROM}`);
   const pre = snapshot();
   const preFiles = { profile: files(profile, volatile), account: files(accountDir, () => false), project: files(workspace, () => false) };
-  writeFileSync(join(out, 'snapshot-1.0.14.json'), JSON.stringify({ ...pre, files: preFiles }, null, 1));
+  writeFileSync(join(out, `snapshot-${FROM}.json`), JSON.stringify({ ...pre, files: preFiles }, null, 1));
   // 1.0.14 vuelve a abrir los datos sembrados (la siembra es válida para la versión anterior).
-  first = await launch('1.0.14 con datos', async () => true);
+  first = await launch(`${FROM} con datos`, async () => true);
   await wait(6000);
-  assert.equal(first.child.exitCode, null, '1.0.14 se cerró con los datos sembrados');
-  await close(first.child, '1.0.14 con datos');
+  assert.equal(first.child.exitCode, null, `${FROM} se cerró con los datos sembrados`);
+  await close(first.child, `${FROM} con datos`);
   const preAfterOld = snapshot();
 
   const texts = [seed.titleA, seed.titleB, seed.message, seed.project.name];
@@ -186,18 +189,18 @@ try {
     // ---------- Actualización por el canal público, desde la interfaz de 1.0.14 ----------
     // 1.0.14 consulta releases/latest/download/latest.json al arrancar, verifica la firma con su clave
     // pública integrada, instala en modo pasivo y se reabre sola.
-    const old = await launch('1.0.14 (busca la actualización publicada)', async (child) => {
+    const old = await launch(`${FROM} (busca la actualización publicada)`, async (child) => {
       const r = ps('find-text.ps1', ['-TargetPid', String(child.pid), '-TextsJson', b64([seed.project.name]), '-TimeoutSeconds', '15', '-DismissJson', b64(['Continuar sin estadísticas', 'Continue without statistics'])], 60_000);
       return r.title ? r : null;
     });
-    const offer = ps('invoke.ps1', ['-TargetPid', String(old.child.pid), '-PrefixesJson', b64(['Actualización disponible · ', 'Duovra 1.0.15 lista para instalar', 'Actualizar ahora']), '-TimeoutSeconds', '150'], 200_000);
-    log('1.0.14 ofrece la actualización', offer);
+    const offer = ps('invoke.ps1', ['-TargetPid', String(old.child.pid), '-PrefixesJson', b64(['Actualización disponible · ', `Duovra ${TO} lista para instalar`, 'Actualizar ahora']), '-TimeoutSeconds', '150'], 200_000);
+    log(`${FROM} ofrece la actualización`, offer);
     if (!offer.invoked) spawnSync('powershell.exe', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', join(here, 'dump.ps1'), '-TargetPid', String(old.child.pid), '-OutPrefix', join(out, 'diagnostico-oferta')], { stdio: 'ignore', timeout: 120_000 });
     const direct = !!offer.name?.startsWith('Actualizar ahora');
-    assert(offer.invoked && (direct || /1\.0\.15/.test(offer.name)), 'El canal público no ofreció 1.0.15 a 1.0.14: ' + JSON.stringify(offer));
+    assert(offer.invoked && (direct || offer.name?.includes(TO)), `El canal público no ofreció ${TO} a ${FROM}: ` + JSON.stringify(offer));
     // Si 1.0.14 abrió sola el diálogo de novedades, el primer clic ya fue «Actualizar ahora».
     const start = direct ? offer : ps('invoke.ps1', ['-TargetPid', String(old.child.pid), '-PrefixesJson', b64(['Actualizar ahora']), '-TimeoutSeconds', '30'], 90_000);
-    log('1.0.14 inicia la actualización', start);
+    log(`${FROM} inicia la actualización`, start);
     assert(start.invoked, 'No se pudo pulsar «Actualizar ahora»');
     const version = () => { try { return execFileSync('powershell.exe', ['-NoProfile', '-Command', `(Get-Item -LiteralPath '${exe}').VersionInfo.ProductVersion`], { encoding: 'utf8' }).trim(); } catch { return null; } };
     const running = () => execFileSync('powershell.exe', ['-NoProfile', '-Command', `@(Get-Process duovra -ErrorAction SilentlyContinue | Where-Object { $_.MainWindowHandle -ne 0 } | Select-Object -ExpandProperty Id) -join ','`], { encoding: 'utf8' }).trim().split(',').filter(Boolean).map(Number);
@@ -205,22 +208,22 @@ try {
     let pid = null;
     while (Date.now() - t0 < 360_000) {
       const ids = running().filter((id) => id !== old.child.pid);
-      if (version() === '1.0.15' && ids.length) { pid = ids[0]; break; }
+      if (version() === `${TO}` && ids.length) { pid = ids[0]; break; }
       await wait(3000);
     }
     const reg = execFileSync('reg.exe', ['query', uninstallKey, '/v', 'DisplayVersion'], { encoding: 'utf8' }).match(/DisplayVersion\s+REG_SZ\s+(\S+)/)?.[1];
     log('actualización aplicada y Duovra reabierta', { ms: Date.now() - t0, version: version(), registro: reg, pid });
-    assert(pid && reg === '1.0.15', '1.0.15 no quedó instalada y abierta tras actualizar');
+    assert(pid && reg === `${TO}`, `${TO} no quedó instalada y abierta tras actualizar`);
     assert(existsSync(dbFile), 'La actualización eliminó la base de datos');
     const fake = { pid, exitCode: null };
     const r = ps('find-text.ps1', ['-TargetPid', String(pid), '-TextsJson', b64(texts), '-TimeoutSeconds', '60', '-DismissJson', b64(['Continuar sin estadísticas', 'Continue without statistics'])], 120_000);
     second = { child: fake, value: r };
   } else {
   // ---------- 1.0.15 instalado encima ----------
-  const after = install(resolve(newSetup), '1.0.15');
-  assert.equal(after.reg, '1.0.15');
+  const after = install(resolve(newSetup), `${TO}`);
+  assert.equal(after.reg, `${TO}`);
   assert(existsSync(dbFile), 'La instalación eliminó la base de datos');
-  second = await launch('1.0.15', async (child) => {
+  second = await launch(`${TO}`, async (child) => {
     const r = JSON.parse(execFileSync('powershell.exe', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', join(here, 'find-text.ps1'), '-TargetPid', String(child.pid), '-TextsJson', Buffer.from(JSON.stringify(texts)).toString('base64'), '-TimeoutSeconds', '20', '-DismissJson', Buffer.from(JSON.stringify(['Continuar sin estadísticas', 'Continue without statistics'])).toString('base64')], { encoding: 'utf8', timeout: 60_000 }).trim());
     return r.title ? r : null;
   });
@@ -230,15 +233,15 @@ try {
   if (second.value.missing.length) {
     report.ui = JSON.parse(execFileSync('powershell.exe', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', join(here, 'find-text.ps1'), '-TargetPid', String(second.child.pid), '-TextsJson', Buffer.from(JSON.stringify(texts)).toString('base64'), '-TimeoutSeconds', '40'], { encoding: 'utf8', timeout: 90_000 }).trim());
   }
-  log('interfaz de 1.0.15', report.ui);
-  spawnSync('powershell.exe', ['-NoProfile', '-Command', `Add-Type -AssemblyName System.Windows.Forms,System.Drawing; $b=[Windows.Forms.Screen]::PrimaryScreen.Bounds; $i=New-Object Drawing.Bitmap $b.Width,$b.Height; $g=[Drawing.Graphics]::FromImage($i); $g.CopyFromScreen($b.Location,[Drawing.Point]::Empty,$b.Size); $i.Save('${join(out, 'duovra-1.0.15-tras-actualizar.png')}')`], { stdio: 'ignore' });
+  log(`interfaz de ${TO}`, report.ui);
+  spawnSync('powershell.exe', ['-NoProfile', '-Command', `Add-Type -AssemblyName System.Windows.Forms,System.Drawing; $b=[Windows.Forms.Screen]::PrimaryScreen.Bounds; $i=New-Object Drawing.Bitmap $b.Width,$b.Height; $g=[Drawing.Graphics]::FromImage($i); $g.CopyFromScreen($b.Location,[Drawing.Point]::Empty,$b.Size); $i.Save('${join(out, 'duovra-${TO}-tras-actualizar.png')}')`], { stdio: 'ignore' });
   await wait(3000);
-  await close(second.child, '1.0.15');
+  await close(second.child, `${TO}`);
 
   // ---------- Comparación ----------
   const post = snapshot();
   const postFiles = { profile: files(profile, volatile), account: files(accountDir, () => false), project: files(workspace, () => false) };
-  writeFileSync(join(out, 'snapshot-1.0.15.json'), JSON.stringify({ ...post, files: postFiles }, null, 1));
+  writeFileSync(join(out, `snapshot-${TO}.json`), JSON.stringify({ ...post, files: postFiles }, null, 1));
   // Claves que la aplicación mantiene sola al arrancar (no son datos del usuario).
   const appMaintained = /^(ui\.lastSeenVersion|distribution\.|telemetry\.|install\.|update\.|app\.)/;
   const changes = [];

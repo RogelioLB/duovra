@@ -155,6 +155,7 @@
 
 .setting-row {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 16px;
   min-height: calc(52px * var(--density-pad, 1));
@@ -165,10 +166,16 @@
 .settings-card-body > :first-child .setting-row:first-child {
   border-top: 0;
 }
-.setting-text { flex: 1 1 220px; min-width: 0; }
+.setting-text { flex: 1 1 16rem; min-width: min(100%, 16rem); overflow-wrap: anywhere; }
 .setting-label { color: var(--text-primary); font-size: 13.5px; font-weight: 520; line-height: 1.35; }
 .setting-hint { margin-top: 2px; max-width: 520px; color: var(--text-tertiary); font-size: 12.5px; line-height: 1.5; }
-.setting-control { display: flex; flex-shrink: 0; align-items: center; gap: 8px; }
+.setting-control { display: flex; flex: 0 1 auto; min-width: 0; max-width: 100%; flex-wrap: wrap; align-items: center; gap: 8px; }
+.setting-control > :is(.gselect, .input, .segmented) { max-width: 100%; min-width: 0; }
+.setting-control .segmented { flex-wrap: wrap; }
+.setting-control .btn { height: auto; white-space: normal; }
+.setting-control .mono-path { max-width: 100%; }
+.settings-group-head { flex-wrap: wrap; }
+.settings-group-head > .btn { flex: none; }
 /* Grupo: título fuera de la tarjeta, tarjeta con las filas. */
 .settings-group { margin-top: calc(22px * var(--density-pad, 1)); }
 .settings-reset { display: flex; justify-content: flex-end; margin-top: 10px; }
@@ -788,3 +795,18 @@
   .caps-side { flex-direction: row; align-items: center; }
 }
 .stats-more { margin-bottom: 12px; }
+
+/* 1.0.16 · Cuenta activa y cuota comparten proveedor; las demás cuentas no desplazan la lectura. */
+.account-active { padding-top: 12px; }
+.account-active-label { color: var(--text-tertiary); font-size: var(--fs-xs); }
+.account-active-identity { display: grid; gap: 2px; padding: 5px 0 8px; overflow-wrap: anywhere; }
+.account-active-identity strong { color: var(--text-primary); font-size: var(--fs-sm); font-weight: 550; }
+.account-active-identity > span { color: var(--text-tertiary); font: var(--fs-xs) var(--font-mono); }
+.account-management { padding: 8px 0 12px; border-top: 1px solid var(--hairline); }
+.account-management > summary { cursor: pointer; color: var(--text-secondary); font-size: var(--fs-sm); }
+.settings-provider-quota { padding: 9px 0 12px; border-top: 1px solid var(--hairline); }
+.settings-quota-heading { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 4px 12px; font-size: var(--fs-sm); }
+.settings-quota-heading h4 { margin: 0; color: var(--text-secondary); font-size: var(--fs-xs); font-weight: 600; }
+.settings-quota-heading strong { font-weight: 550; }
+.settings-quota-row { padding: 9px 0; }
+.account-option > button > span { overflow-wrap: anywhere; }

@@ -420,13 +420,38 @@ export function roleLabel(kind: DuoPhaseKind): string {
 
 export function verificationLabel(v: DuoSummary['verification']): string {
   switch (v) {
-    case 'reviewed': return tr('Revisado por Claude dentro del alcance revisado');
+    case 'reviewed': return tr('Revisado dentro del alcance documentado');
     case 'reviewedWithNotes': return tr('Revisado con observaciones');
     case 'reviewedWithIssues': return tr('Revisado: quedan problemas');
     case 'observed': return tr('Cambios observados por Duovra, sin revisión independiente');
     case 'declared': return tr('Solo declarado por el agente');
     case 'unverified': return tr('Sin verificar');
   }
+}
+
+/** Presentación conservadora: terminar una fase no acredita el objetivo ni una revisión posterior. */
+export function duoVerification(view: DuoView): { label: string; tone: 'muted' | 'warn' | 'ok' } {
+  const { run, phases } = view;
+  const s = run.summary;
+  if (run.state === 'incomplete' || (s && (goalOf(s) === 'partial' || goalOf(s) === 'blocked'))) {
+    return { label: tr('Objetivo incompleto'), tone: 'warn' };
+  }
+  const lastBuild = phases.findLastIndex((p) => p.kind === 'build' || p.kind === 'fix');
+  const review = phases.slice(lastBuild + 1).findLast((p) => p.kind === 'review');
+  if (!review) {
+    return { label: run.modality === 'quick' ? tr('Sin revisión independiente') : tr('Revisión pendiente'), tone: 'muted' };
+  }
+  if (review.status === 'failed' || review.status === 'cancelled' || review.status === 'interrupted') {
+    return { label: tr('Revisión incompleta'), tone: 'warn' };
+  }
+  if (review.status !== 'done') return { label: tr('Revisión en curso'), tone: 'muted' };
+  if (!review.contract || !s) return { label: tr('Revisión sin verificar'), tone: 'muted' };
+  const contract = review.contract as Partial<DuoReview>;
+  if (goalOf(s) === 'met' && ['reviewed', 'reviewedWithNotes'].includes(s.verification)
+    && !contract.notReviewed?.length && !s.requirements.some((r) => r.status !== 'met')) {
+    return { label: tr('Objetivo verificado'), tone: 'ok' };
+  }
+  return { label: tr('Revisión parcial'), tone: 'warn' };
 }
 
 export function levelLabel(l: EvidenceLevel): string {
@@ -461,24 +486,22 @@ export function severityLabel(s: DuoFinding['severity']): string {
 }
 
 /** Etapas que muestra la pista de progreso (sin porcentajes inventados). */
-export function stages(view: DuoView): { key: string; kind: DuoPhaseKind | 'result'; label: string; status: 'pending' | 'active' | 'done' | 'failed' | 'skipped'; phase?: DuoPhase }[] {
+export function stages(view: DuoView): { key: string; kind: DuoPhaseKind; label: string; status: 'pending' | 'active' | 'done' | 'failed' | 'notRun'; phase?: DuoPhase }[] {
   const { run, phases } = view;
   const latest = (kind: DuoPhaseKind) => [...phases].reverse().find((p) => p.kind === kind);
-  const status = (p?: DuoPhase): 'pending' | 'active' | 'done' | 'failed' =>
-    !p ? 'pending' : p.status === 'done' ? 'done' : p.status === 'running' || p.status === 'starting' ? 'active' : 'failed';
+  const status = (p?: DuoPhase): 'pending' | 'active' | 'done' | 'failed' | 'notRun' =>
+    !p ? isTerminal(run.state) ? 'notRun' : 'pending' : p.status === 'done' ? 'done' : p.status === 'running' || p.status === 'starting' ? 'active' : 'failed';
   const out: ReturnType<typeof stages> = [];
   out.push({ key: 'plan', kind: 'plan', label: phaseLabel('plan'), status: status(latest('plan')), phase: latest('plan') });
   const builds = phases.filter((p) => p.kind === 'build');
   out.push({ key: 'build', kind: 'build', label: phaseLabel('build'), status: status(builds.at(-1)), phase: builds.at(-1) });
-  if (run.modality !== 'quick') {
+  if (run.modality !== 'quick' || latest('review') || latest('fix')) {
     out.push({ key: 'review', kind: 'review', label: phaseLabel('review'), status: status(latest('review')), phase: latest('review') });
     const fix = latest('fix');
-    if (fix || run.modality === 'autonomous') {
-      out.push({ key: 'fix', kind: 'fix', label: fix ? phaseLabel('fix', fix.cycle) : tr('Corrección'), status: fix ? status(fix) : isTerminal(run.state) ? 'skipped' : 'pending', phase: fix });
+    if (fix) {
+      out.push({ key: 'fix', kind: 'fix', label: phaseLabel('fix', fix.cycle), status: status(fix), phase: fix });
     }
   }
-  const outcome = isTerminal(run.state) ? (run.state === 'completed' ? 'done' : run.state === 'completedWithNotes' ? 'done' : 'failed') : 'pending';
-  out.push({ key: 'result', kind: 'result', label: tr('Resultado'), status: outcome });
   // Una fase de revisión posterior a una corrección cuenta como activa en su etapa.
   return out;
 }

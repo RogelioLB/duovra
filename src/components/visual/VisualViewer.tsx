@@ -1,6 +1,6 @@
 import { useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import { ExpandedVisual } from './ExpandedVisual';
-import { CodeXml, Eye, Maximize2, Minimize2, Moon, RotateCw, Sun, X, ZoomIn, ZoomOut } from 'lucide-react';
+import { CodeXml, Eye, Maximize2, Minimize2, Moon, RotateCw, Sun, ZoomIn, ZoomOut } from 'lucide-react';
 import { CopyButton } from '../chat/Markdown';
 import { VISUAL_LABEL, type VisualSource } from '../../lib/visual/types';
 import { VisualCanvas, type ImageBackdrop, type Viewport } from './VisualCanvas';
@@ -71,7 +71,7 @@ export default function VisualViewer({ source, title, path, initialPreview = tru
         {(source.kind === 'html' || reloadFile) && <button className="btn-icon" type="button" aria-label={reloadFile ? tr('Recargar archivo') : tr('Recargar HTML')}
           onClick={reload} data-tip={reloadFile ? tr('Recargar archivo') : tr('Recargar HTML')}><RotateCw size={14} aria-hidden /></button>}
         {!wide && <button ref={expandButton} className="btn-icon" type="button" onClick={() => setWide(true)} aria-label={tr('Ampliar vista')} data-tip={tr('Ampliar vista')}><Maximize2 size={15} aria-hidden /></button>}
-        {wide && <button className="btn-icon" type="button" onClick={collapse} aria-label={tr('Cerrar vista ampliada')} data-tip={tr('Cerrar vista ampliada')}><X size={17} aria-hidden /></button>}
+        {wide && <button className="btn-icon" type="button" data-collapse-visual onClick={collapse} aria-label={tr('Volver a la vista normal')} data-tip={tr('Volver a la vista normal')}><Minimize2 size={15} aria-hidden /></button>}
       </div>
     </div>
     <div className="visual-tools">
@@ -106,5 +106,5 @@ export default function VisualViewer({ source, title, path, initialPreview = tru
     )}
   </div>;
 
-  return wide ? <ExpandedVisual title={title} close={collapse}>{view}</ExpandedVisual> : view;
+  return <ExpandedVisual title={title} close={collapse} expanded={wide}>{view}</ExpandedVisual>;
 }

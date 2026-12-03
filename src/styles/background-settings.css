@@ -126,6 +126,7 @@
 .bg-controls:disabled { opacity: .7; }
 .bg-row {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 16px;
   min-height: 40px;
@@ -133,10 +134,10 @@
   border-top: 1px solid rgb(255 255 255 / .05);
 }
 .bg-controls > .bg-row:first-child, .bg-advanced-body > .bg-row:first-child { border-top: 0; }
-.bg-row-text { display: grid; gap: 2px; flex: 1 1 140px; min-width: 0; }
+.bg-row-text { display: grid; gap: 2px; flex: 1 1 10rem; min-width: min(100%, 10rem); overflow-wrap: anywhere; }
 .bg-row-label { color: var(--text-primary); font-size: 13px; font-weight: 530; }
 .bg-row-hint { color: var(--text-tertiary); font-size: var(--fs-xs); line-height: 1.4; }
-.bg-row-control { display: flex; flex: 0 1 300px; align-items: center; justify-content: flex-end; gap: 10px; min-width: 0; }
+.bg-row-control { display: flex; flex: 0 1 300px; flex-wrap: wrap; align-items: center; gap: 10px; min-width: 0; max-width: 100%; }
 .bg-row-value {
   flex: none;
   min-width: 46px;
@@ -202,3 +203,8 @@
   .background-preset, .background-preset-thumb, .bg-advanced-chev { transition: none; }
   .background-preset:enabled:active .background-preset-thumb { scale: 1; }
 }
+
+/* 1.0.16 · Fondo aplicado y borrador con estados legibles, sin duplicar etiquetas. */
+.background-preset-state { position: absolute; top: 8px; right: 8px; display: inline-flex; align-items: center; gap: 3px; max-width: calc(100% - 16px); padding: 2px 5px; border-radius: 5px; background: var(--surface-panel); color: var(--text-primary); font-size: 9px; line-height: 1.3; box-shadow: 0 0 0 1px var(--hairline); }
+.background-preset-state[data-preview] { color: var(--accent-strong); }
+.background-pending { color: var(--text-secondary); font-size: var(--fs-xs); }

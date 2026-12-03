@@ -128,6 +128,12 @@ pub fn prepare(config: &tauri::utils::config::Config) -> Result<()> {
 }
 
 impl Session {
+    /// Argumentos del entorno WebView2 de la sesión, por la API (WebView2 158 ignora la variable
+    /// cuando wry fija AdditionalBrowserArguments) y con los predeterminados de wry (DUO-AUD-0047).
+    /// Toda WebView2 del proceso debe usar los mismos o no puede crearse.
+    pub fn webview_args(&self) -> String {
+        format!("--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection {}", self.browser_args)
+    }
     fn data(&self) -> PathBuf { self.root.join("data") }
     fn project(&self) -> PathBuf { self.root.join("project") }
     fn profile(&self, agent: &str, suffix: &str) -> PathBuf {
@@ -270,6 +276,12 @@ impl Session {
             let key = args["key"].as_str().unwrap_or_default();
             ensure!(setting_allowed(key, &args["value"]), "QA: ajuste no autorizado");
         }
+        // Live Preview (QA nativa 1.0.16): solo la WebView2 hija integrada hacia el servidor loopback del
+        // lanzador; nunca el navegador externo, otra dirección ni el lanzamiento de servidores.
+        if matches!(command, "live_preview_open" | "live_preview_port_open") {
+            ensure!(loopback_preview(args["url"].as_str().unwrap_or_default()), "QA: Live Preview solo en loopback");
+            ensure!(!args["external"].as_bool().unwrap_or(false), "QA: Live Preview externo no autorizado");
+        }
         self.safe_attachments(&args["attachments"])?;
         self.safe_attachments(&args["paths"])?;
         self.safe_attachments(&args["request"]["attachments"])?;
@@ -315,11 +327,31 @@ fn setting_allowed(key: &str, value: &Value) -> bool {
         // después contra el catálogo de los fixtures; ninguna clave toca rutas, cuentas ni permisos.
         "duo.modality" | "duo.approval" => value.is_null() || value.is_string(),
         "duo.maxCycles" | "duo.maxMinutes" | "duo.maxRetries" | "duo.tokenBudget" => value.is_null() || value.is_number(),
+        // Live Preview recuerda dirección y recientes por espacio: solo el servidor loopback del
+        // lanzador y nunca un comando de desarrollo (en QA no se ejecuta ninguno).
+        "ui.livePreview" => value.is_null() || value.as_object().is_some_and(|spaces| spaces.len() <= 8 && spaces.values().all(lp_space)),
+        // Borrador del reporte de errores: solo sus campos de texto (nunca captura ni consentimiento).
+        "report.draft" => value.is_null() || value.as_object().is_some_and(|o| o.len() <= 8 && o.iter().all(|(k, v)| match k.as_str() {
+            "title" | "description" | "steps" | "expected" | "category" | "id" => v.as_str().is_some_and(|s| s.len() <= 4000),
+            "attempted" => v.is_boolean(),
+            _ => false,
+        })),
         "duo.architect" | "duo.builder" | "duo.reviewer" => value.is_null() || duo_role(value),
         "duo.fallback" => value.is_null() || value.as_object().is_some_and(|o| o.iter()
             .all(|(k, v)| matches!(k.as_str(), "architect" | "builder" | "reviewer") && (v.is_null() || duo_role(v)))),
         _ => false,
     }
+}
+
+/// Configuración de Live Preview de un espacio (`ui.livePreview`), restringida al contrato QA.
+fn lp_space(value: &Value) -> bool {
+    value.as_object().is_some_and(|o| o.iter().all(|(k, v)| match k.as_str() {
+        "url" => v.as_str().is_some_and(|u| u.is_empty() || loopback_preview(u)),
+        "command" => v.as_str().is_some_and(str::is_empty),
+        "viewport" => v.as_object().is_some_and(|vp| vp.len() <= 6 && vp.values().all(|x| x.is_number() || x.is_boolean() || x.as_str().is_some_and(|s| s.len() <= 40))),
+        "recent" => v.as_array().is_some_and(|a| a.len() <= 20 && a.iter().all(|u| u.as_str().is_some_and(loopback_preview))),
+        _ => false,
+    }))
 }
 
 /// Papel de Duo: `{ model, effort }` con texto corto, sin más campos.
@@ -346,7 +378,16 @@ fn allowed(command: &str) -> bool {
         "set_context_prefs" | "usage_summary" | "run_insights" | "insights_usage" |
         "insights_timeline" | "inspect_attachments" | "check_update" | "live_preview_state" |
         "live_preview_server" | "live_preview_console" | "live_preview_network" |
+        "live_preview_open" | "live_preview_bounds" | "live_preview_action" | "live_preview_close" |
+        "live_preview_clear" | "live_preview_inspect" | "live_preview_select_relative" |
+        "live_preview_port_open" | "live_preview_focus_main" |
         "duo_start" | "duo_action" | "duo_list" | "duo_recent" | "set_conversation_duo")
+}
+
+/// Dirección de Live Preview admitida en la QA aislada: `http://127.0.0.1:<puerto>`, sin credenciales.
+fn loopback_preview(url: &str) -> bool {
+    url.parse::<tauri::Url>().is_ok_and(|u| u.scheme() == "http" && u.host_str() == Some("127.0.0.1")
+        && u.port().is_some() && u.username().is_empty() && u.password().is_none())
 }
 
 fn before_activation(command: &str) -> bool {
@@ -650,7 +691,8 @@ mod tests {
     #[test]
     fn contrato_qa_impide_mutar_las_fronteras_de_aislamiento() {
         for cmd in ["create_project", "worktree_import", "import_sessions", "add_account", "remove_account", "start_login",
-            "backup_confirm_restore", "submit_report", "install_update", "live_preview_open_external", "live_preview_server_start"] {
+            "backup_confirm_restore", "submit_report", "install_update", "live_preview_open_external", "live_preview_server_start",
+            "live_preview_detach", "live_preview_capture", "live_preview_save_capture", "live_preview_emulate"] {
             assert!(!allowed(cmd), "{cmd}");
         }
         for cmd in ["bootstrap", "submit_message", "enqueue_message", "respond_approval", "qa_attestation"] { assert!(allowed(cmd)); }
@@ -664,6 +706,15 @@ mod tests {
         assert!(setting_allowed("duo.builder", &json!({ "model": "gpt-6-luna", "effort": null })));
         assert!(setting_allowed("duo.fallback", &json!({ "reviewer": { "model": "haiku" } })));
         assert!(setting_allowed("ui.density", &json!("compact")) && !setting_allowed("ui.density", &json!({ "x": 1 })));
+        let lp = |url: &str, command: &str| json!({ "qa-project": { "url": url, "command": command,
+            "viewport": { "mode": "fill", "device": "desktop", "width": 1440, "height": 900, "landscape": false, "scale": "fit" }, "recent": [url] } });
+        assert!(setting_allowed("ui.livePreview", &lp("http://127.0.0.1:5173/", "")));
+        assert!(!setting_allowed("ui.livePreview", &lp("http://127.0.0.1:5173/", "npm run dev")));
+        assert!(!setting_allowed("ui.livePreview", &lp("https://example.com/", "")));
+        assert!(!setting_allowed("ui.livePreview", &json!({ "qa-project": { "url": "", "extra": 1 } })));
+        assert!(setting_allowed("report.draft", &json!({ "title": "t", "description": "", "steps": "", "expected": "", "category": "funcional", "id": "x", "attempted": false })));
+        assert!(!setting_allowed("report.draft", &json!({ "title": "t", "consent": true })));
+        assert!(!setting_allowed("report.draft", &json!({ "title": { "x": 1 } })));
         assert!(setting_allowed("duo.maxCycles", &json!(3)) && setting_allowed("duo.modality", &json!("autonomous")));
         for (key, value) in [("duo.architect", json!({ "model": "haiku", "path": "x.exe" })), ("duo.architect", json!("haiku")),
             ("duo.builder", json!({ "effort": "high" })), ("duo.fallback", json!({ "other": { "model": "x" } })),
@@ -674,6 +725,12 @@ mod tests {
             assert!(!before_activation(cmd));
         }
         for cmd in ["qa_attestation", "qa_ready", "qa_activate"] { assert!(before_activation(cmd)); }
+        // Live Preview integrado solo hacia el servidor loopback del lanzador.
+        assert!(loopback_preview("http://127.0.0.1:41234/") && loopback_preview("http://127.0.0.1:5173/app?x=1"));
+        for url in ["https://127.0.0.1:41234/", "http://localhost:41234/", "http://127.0.0.1/", "http://a@127.0.0.1:1/",
+            "http://127.0.0.2:41234/", "http://duovra-qa.invalid:80/", "file:///C:/x.html", ""] {
+            assert!(!loopback_preview(url), "{url}");
+        }
         assert!(origin_allowed(&"http://tauri.localhost/index.html".parse().unwrap()));
         for url in ["http://tauri.localhost.invalid", "https://tauri.localhost", "http://tauri.localhost:9333", "http://a@tauri.localhost"] {
             assert!(!origin_allowed(&url.parse().unwrap()));

@@ -5,6 +5,20 @@
  */
 import type { InsightStatus, PlanSnapshot, RunInsights, SubagentInsight } from './insights';
 import type { AgentId, RunView } from './types';
+import { tr } from '../i18n';
+
+/** Contadores traducidos: las conversaciones y los mensajes mantienen unidades distintas. */
+export function activityCountLabel(kind: 'activity' | 'running' | 'attention' | 'queued' | 'messages' | 'workers' | 'runningWorkers', n: number): string {
+  switch (kind) {
+    case 'activity': return n === 1 ? tr('Actividad · {n} conversación con actividad', { n }) : tr('Actividad · {n} conversaciones con actividad', { n });
+    case 'running': return tr('{n} en ejecución', { n });
+    case 'attention': return n === 1 ? tr('{n} requiere atención', { n }) : tr('{n} requieren atención', { n });
+    case 'queued': return n === 1 ? tr('{n} conversación en cola', { n }) : tr('{n} conversaciones en cola', { n });
+    case 'messages': return n === 1 ? tr('{n} mensaje pendiente', { n }) : tr('{n} mensajes pendientes', { n });
+    case 'workers': return n === 1 ? tr('{n} subagente', { n }) : tr('{n} subagentes', { n });
+    case 'runningWorkers': return n === 1 ? tr('{n} subagente activo', { n }) : tr('{n} subagentes activos', { n });
+  }
+}
 
 export type CenterStatus = 'working' | 'approval' | 'answer' | 'stopping' | 'queued' | 'done' | 'error' | 'cancelled';
 
@@ -84,6 +98,15 @@ export function centerRows(
 
 /** Ejecuciones que cuentan en el indicador de la barra lateral. */
 export const isActive = (s: CenterStatus) => s === 'working' || s === 'approval' || s === 'answer' || s === 'stopping';
+
+/** Contadores en conversaciones: los mensajes pendientes nunca se suman como ejecuciones. */
+export function centerSummary(rows: readonly CenterRow[]) {
+  return {
+    running: rows.filter((r) => r.status === 'working' || r.status === 'stopping').length,
+    attention: rows.filter((r) => r.status === 'approval' || r.status === 'answer').length,
+    queued: rows.filter((r) => r.status === 'queued').length,
+  };
+}
 
 /** Fuentes que comunican la lista completa en cada actualización: solo con ellas se conoce el total. */
 export function isCompleteList(source: string): boolean {

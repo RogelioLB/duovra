@@ -9,6 +9,9 @@ test('teclas y modificadores para Input.dispatchKeyEvent', () => {
   assert.equal(down.type, 'rawKeyDown'); assert.equal(up.type, 'keyUp');
   assert.equal(down.modifiers, 2); assert.equal(down.windowsVirtualKeyCode, 188); assert.equal(down.key, ',');
   assert.equal(keyEvents('ArrowRight')[0].code, 'ArrowRight');
+  const [enter] = keyEvents('Enter');
+  assert.equal(enter.type, 'keyDown'); assert.equal(enter.text, '\r');
+  assert.equal(keyEvents('Control+Enter')[0].type, 'rawKeyDown');
   assert.throws(() => keyEvents('Hyper+A'), /modificador/);
   assert.throws(() => keyEvents('F13'), /tecla/);
 });

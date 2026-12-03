@@ -1,27 +1,33 @@
 import { createContext, useContext, useId, useLayoutEffect, useRef, type ReactNode } from 'react';
-import { createPortal } from 'react-dom';
 import { tr } from '../../i18n';
 
 export const ExpandedVisualState = createContext<((open: boolean) => void) | null>(null);
 
-export function ExpandedVisual({ title, close, children }: { title: string; close: () => void; children: ReactNode }) {
+/** Una sola raíz: promover el diálogo a la capa modal no remonta el artefacto ni sus controles. */
+export function ExpandedVisual({ title, close, children, expanded = true }: {
+  title: string; close: () => void; children: ReactNode; expanded?: boolean;
+}) {
   const ref = useRef<HTMLDialogElement>(null);
   const id = useId();
   const setExpanded = useContext(ExpandedVisualState);
   useLayoutEffect(() => {
     const dialog = ref.current!;
-    dialog.showModal();
-    dialog.querySelector<HTMLElement>(`button[aria-label="${tr('Cerrar vista ampliada')}"]`)?.focus({ preventScroll: true });
-    setExpanded?.(true);
-    return () => {
-      dialog.close();
-      setExpanded?.(false);
-    };
-  }, [setExpanded]);
-  return createPortal(<dialog ref={ref} className="visual-expanded" aria-labelledby={id}
-    onCancel={(event) => { event.preventDefault(); event.stopPropagation(); close(); }}
-    onClick={(event) => { if (event.target === event.currentTarget) close(); }}>
-    <span id={id} className="sr-only">{tr('{title} · Vista ampliada', { title })}</span>
+    dialog.close();
+    if (expanded) {
+      dialog.showModal();
+      dialog.querySelector<HTMLElement>('[data-collapse-visual]')?.focus({ preventScroll: true });
+    } else {
+      // open no modal: participa en el flujo con los mismos descendientes y el mismo estado.
+      dialog.setAttribute('open', '');
+    }
+    setExpanded?.(expanded);
+    return () => { dialog.close(); setExpanded?.(false); };
+  }, [expanded, setExpanded]);
+  return <dialog ref={ref} className={expanded ? 'visual-expanded' : 'visual-embedded'}
+    role={expanded ? 'dialog' : 'presentation'} aria-labelledby={expanded ? id : undefined}
+    onCancel={(event) => { if (expanded) { event.preventDefault(); event.stopPropagation(); close(); } }}
+    onClick={(event) => { if (expanded && event.target === event.currentTarget) close(); }}>
+    {expanded && <span id={id} className="sr-only">{tr('{title} · Vista ampliada', { title })}</span>}
     {children}
-  </dialog>, document.body);
+  </dialog>;
 }

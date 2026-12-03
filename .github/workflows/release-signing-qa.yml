@@ -4,8 +4,8 @@ name: QA de firma y actualización
 #  - build: la misma compilación `build:windows -- --stage`, sin secretos ni entorno `release`.
 #  - sign: otro trabajo, sin compilar ni cachés, genera una clave de PRUEBA efímera y firma con las
 #    funciones de sign-windows.mjs (scripts/qa/release-signing-dryrun.mjs), con controles negativos.
-#  - upgrade: en un runner limpio instala 1.0.14 (release publicada), siembra datos, instala encima
-#    el instalador preparado y comprueba que 1.0.15 conserva y muestra todos los datos.
+#  - upgrade: en un runner limpio instala la versión publicada anterior (1.0.15), siembra datos, instala
+#    encima el instalador preparado y comprueba que la nueva conserva y muestra todos los datos.
 # No publica nada: los artefactos firmados con la clave de prueba no sirven para el actualizador real.
 on:
   workflow_dispatch:
@@ -94,7 +94,7 @@ jobs:
           retention-days: 7
 
   upgrade:
-    name: Actualización 1.0.14 → ${{ needs.build.outputs.version }} con datos
+    name: Actualización 1.0.15 → ${{ needs.build.outputs.version }} con datos
     needs: [build, sign]
     runs-on: windows-2025
     timeout-minutes: 30
@@ -109,21 +109,24 @@ jobs:
         with:
           name: signing-qa
           path: signing-qa
-      - name: Instalador publicado de 1.0.14 y su huella
+      - name: Instalador publicado de 1.0.15 y su huella
         shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release download v1.0.14 --repo ${{ github.repository }} --pattern 'Duovra-1.0.14-windows-x64-setup.exe' --pattern 'SHA256SUMS.txt' --dir old
+          gh release download v1.0.15 --repo ${{ github.repository }} --pattern 'Duovra-1.0.15-windows-x64-setup.exe' --pattern 'SHA256SUMS.txt' --dir old
           $expected = (Get-Content old/SHA256SUMS.txt | Where-Object { $_ -match 'setup\.exe$' }).Split(' ')[0]
-          $actual = (Get-FileHash -Algorithm SHA256 old/Duovra-1.0.14-windows-x64-setup.exe).Hash.ToLowerInvariant()
-          if ($expected -ne $actual) { throw "Huella del instalador 1.0.14 incorrecta" }
-      - name: Instalar 1.0.14, sembrar datos, actualizar y comparar
-        run: node scripts/qa/upgrade/upgrade-1014.mjs old/Duovra-1.0.14-windows-x64-setup.exe signing-qa/signed/Duovra-${{ needs.build.outputs.version }}-windows-x64-setup.exe output/qa/upgrade-1.0.15
+          $actual = (Get-FileHash -Algorithm SHA256 old/Duovra-1.0.15-windows-x64-setup.exe).Hash.ToLowerInvariant()
+          if ($expected -ne $actual) { throw "Huella del instalador 1.0.15 incorrecta" }
+      - name: Instalar 1.0.15, sembrar datos, actualizar y comparar
+        env:
+          DUOVRA_UPGRADE_FROM: '1.0.15'
+          DUOVRA_UPGRADE_TO: ${{ needs.build.outputs.version }}
+        run: node scripts/qa/upgrade/upgrade-1014.mjs old/Duovra-1.0.15-windows-x64-setup.exe signing-qa/signed/Duovra-${{ needs.build.outputs.version }}-windows-x64-setup.exe output/qa/upgrade-${{ needs.build.outputs.version }}
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         if: always()
         with:
           name: upgrade-qa
-          path: output/qa/upgrade-1.0.15/
+          path: output/qa/upgrade-${{ needs.build.outputs.version }}/
           if-no-files-found: warn
           retention-days: 14

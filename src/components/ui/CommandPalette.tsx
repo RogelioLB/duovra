@@ -68,7 +68,7 @@ export function CommandPalette({ close }: { close: () => void }) {
     }
     if (scope === 'project' || clean && scope === 'all') {
       items.push(...state.projects.map((item) => ({
-        id: 'project:' + item.id, label: item.name, detail: item.path,
+        id: 'project:' + item.id, label: item.name, detail: tr('Cambiar de proyecto') + ' · ' + item.path,
         run: () => { void useStore.getState().selectProject(item.id); },
       })));
     }

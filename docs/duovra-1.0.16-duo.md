@@ -1,0 +1,17 @@
+# Duovra 1.0.16 · Implementación de Duo
+
+Estado: **implementado; comprobaciones ligeras; pendiente de revisión visual y validación técnica formal**.
+
+| Actuación | Solución aplicada | Archivos |
+| --- | --- | --- |
+| U08 | Objetivo efectivo bajo la identidad de Duo (plan, resumen o petición original). Un `IntersectionObserver` detecta si queda fuera de la región visible y añade objetivo y estado justo antes de las decisiones o del envío del editor. No hay cabecera fija ni scroll automático. El resumen admite hasta tres líneas con el texto completo conservado en el objetivo original y en su título. | `src/components/duo/DuoCard.tsx`, `src/styles/duo.css` |
+| U09 | Estado de ejecución y verificación adyacentes. «Construcción terminada» se separa de «Sin revisión independiente», «Revisión pendiente/en curso/parcial/incompleta» y «Objetivo verificado». La verificación exige revisión completada posterior a la última construcción/corrección, contrato, resumen compatible, requisitos cumplidos y ausencia de alcance no revisado. El resultado no muestra éxito del objetivo basándose solo en la construcción. | `src/lib/duo.ts`, `DuoCard.tsx` |
+| U10 | Identidad y único tiempo total, objetivo, estados próximos, una pista de fases reales con subrayados discretos y una línea de agente/acción. Se retiran Resultado como fase, barra redundante y contador de pasos. Corrección solo aparece si realmente existe; Rápido no anticipa revisión. Las fases no ejecutadas tras un cierre se identifican como tales. Responsable, modelo y tiempos permanecen en detalles. | `DuoCard.tsx`, `src/lib/duo.ts`, `src/styles/duo.css` |
+| U11 | Al abrir continuación desaparece su botón de apertura. Existe una sola confirmación junto al editor y «Cancelar edición» vuelve al control de apertura sin finalizar la ejecución. Terminar y detener tienen separación visual y conservan sus acciones originales. Cancelar correcciones devuelve igualmente el foco al control de origen. | `DuoCard.tsx`, `src/styles/duo.css` |
+| U40 (Duo) | Pista y acciones admiten reflujo; título evita elipsis; columnas de detalles no exceden el ancho disponible; instrucciones y acciones largas se adaptan mediante container query. No cambian límites de zoom, preferencias ni dimensiones globales. | `src/styles/duo.css` |
+
+Decisiones: reutilización de `DuoGlyph`, `AgentGlyph`, Lucide y tokens Graphite Glass; ningún porcentaje ficticio, tarjetas de fases ni nuevos estados de backend. Textos de acciones por función (construcción/corrección/revisión), sin fijar artificialmente el proveedor. El agente de la línea activa procede de la fase real. Los criterios, riesgos, evidencias, transferencias y operaciones siguen accesibles.
+
+Pruebas adaptadas: `src/lib/duo.test.ts` actualiza la pista y añade seis casos de verificación frente a ejecución, revisión anterior a la última corrección, alcance parcial, interrupción y responsables invertidos. No se invocan proveedores. Comprobación ejecutada: `node node_modules/vitest/vitest.mjs run src/lib/duo.test.ts --maxWorkers=1`: **18/18 pruebas superadas**, un archivo, 2,33 s. No se ha ejecutado validación visual ni nativa.
+
+Pendiente: comprobar visualmente objetivos extensos y proximidad de decisiones en historial; navegación de teclado al abrir/cancelar editores; condiciones nativas de Windows/DPI/WebView2. El observador utiliza la intersección real y los ancestros con clipping; su geometría no se ha validado con capturas en esta fase. Las animaciones y controles consolidados siguen iguales.

@@ -136,15 +136,16 @@ function TurnSummary({ turn, messages }: { turn: Message; messages: Message[] })
           <div><dt>{tr('Inicio')}</dt><dd><time dateTime={new Date(turn.createdAt).toISOString()}>{fmt.dateTime(turn.createdAt, { timeStyle: 'short' })}</time></dd></div>
           <div><dt>{tr('Duración')}</dt><dd>{duration ? fmtDuration(duration) : '—'}</dd></div>
           <div><dt>{tr('Operaciones')}</dt><dd>{summary.operations}</dd></div>
-          <div data-tone={incidents ? 'error' : undefined}><dt>{tr('incidencias')}</dt><dd>{incidents}</dd></div>
+          <div data-tone={incidents ? 'error' : undefined}><dt>{tr('Incidencias de operaciones')}</dt><dd>{incidents}</dd></div>
         </dl>
       </header>
 
+      <div className="ap-body">
       {!!run?.approvals.length && (
         <div className="ap-callout" data-tone="warn" role="status">
           <ShieldAlert size={15} aria-hidden />
           <span>{tr('{agent} espera tu autorización para continuar.', { agent: AGENT_NAME[agent] })}</span>
-          <button type="button" className="notice-link" onClick={() => goToTurn(turn.id)}>Responder</button>
+          <button type="button" className="notice-link" onClick={() => goToTurn(turn.id)}>{tr('Responder')}</button>
         </div>
       )}
       {status === 'failed' && (
@@ -154,20 +155,6 @@ function TurnSummary({ turn, messages }: { turn: Message; messages: Message[] })
         </div>
       )}
 
-      {(kinds.length > 0 || extras.length > 0) && (
-        <section className="ap-section" aria-label={tr('Resumen del turno')}>
-          <h3>{tr('Resumen')}</h3>
-          {kinds.length > 0 && <>
-            <div className="ap-bar" role="img" aria-label={kinds.map((k) => k.label).join(', ')}>
-              {kinds.map((k) => <span key={k.kind} data-kind={k.kind} style={{ flexGrow: k.count }} />)}
-            </div>
-            <ul className="ap-legend">
-              {kinds.map((k) => <li key={k.kind} data-kind={k.kind}><i aria-hidden />{k.label}</li>)}
-            </ul>
-          </>}
-          {extras.length > 0 && <p className="ap-note">{extras.join(' · ')}</p>}
-        </section>
-      )}
 
       {problems.length > 0 && (
         <section className="ap-section" aria-label={tr('Errores y rechazos')}>
@@ -179,7 +166,7 @@ function TurnSummary({ turn, messages }: { turn: Message; messages: Message[] })
       {changes.length > 0 && (
         <section className="ap-section">
           <h3>
-            {tr('Archivos cambiados')} <span className="ap-count">{changes.length}</span>
+            {tr('Archivos del turno')} <span className="ap-count">{changes.length}</span>
             <span className="ap-h-aside">
               <span className="add">+{totals.added}</span><span className="del">−{totals.removed}</span>
               <DiffBlocks added={totals.added} removed={totals.removed} />
@@ -203,13 +190,33 @@ function TurnSummary({ turn, messages }: { turn: Message; messages: Message[] })
         </section>
       )}
 
+      {(kinds.length > 0 || extras.length > 0) && (
+        <details className="ap-fold ap-composition">
+          <summary><ChevronRight size={13} aria-hidden />{tr('Desglose de operaciones')}</summary>
+          <div className="ap-section">
+          {kinds.length > 0 && <>
+            <div className="ap-bar" role="img" aria-label={kinds.map((k) => k.label).join(', ')}>
+              {kinds.map((k) => <span key={k.kind} data-kind={k.kind} style={{ flexGrow: k.count }} />)}
+            </div>
+            <ul className="ap-legend">
+              {kinds.map((k) => <li key={k.kind} data-kind={k.kind}><i aria-hidden />{k.label}</li>)}
+            </ul>
+          </>}
+          {extras.length > 0 && <p className="ap-note">{extras.join(' · ')}</p>}
+          </div>
+        </details>
+      )}
+
       {operations.length > 0 && (
         <section className="ap-section">
           <h3>{tr('Línea de tiempo')} <span className="ap-count">{operations.length}</span></h3>
           <div className="ap-list ap-timeline">{operations.map((item) => <TimelineEntry key={item.id} item={item} live={status === 'running'} />)}</div>
         </section>
       )}
-      {!operations.length && status !== 'running' && <p className="ap-note">{tr('Este turno no registró operaciones: el agente solo respondió.')}</p>}
+      {!operations.length && status !== 'running' && <p className="ap-note">{status === 'failed'
+        ? tr('No se registraron operaciones antes del fallo.')
+        : status === 'done' ? tr('Este turno no registró operaciones: el agente solo respondió.')
+          : tr('No se registraron operaciones antes de la interrupción.')}</p>}
 
       <details className="ap-fold ap-details">
         <summary><ChevronRight size={13} aria-hidden /> {tr('Detalles')}</summary>
@@ -222,6 +229,7 @@ function TurnSummary({ turn, messages }: { turn: Message; messages: Message[] })
           store.setView('settings', 'statistics');
         }}><ArrowUpRight size={13} aria-hidden /> {tr('Estadísticas de uso')}</button>
       </details>
+      </div>
     </>
   );
 }

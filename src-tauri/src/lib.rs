@@ -91,11 +91,7 @@ pub fn run() {
                 let window = app.config().app.windows[0].clone();
                 let _window_handle = tauri::WebviewWindowBuilder::from_config(app, &window)?
                     .data_directory(session.webview.clone())
-                    // WebView2 158 no aplica WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS cuando wry fija
-                    // AdditionalBrowserArguments en las opciones del entorno: se pasan por la API,
-                    // conservando los valores predeterminados de wry (DUO-AUD-0047).
-                    .additional_browser_args(&format!(
-                        "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection {}", session.browser_args))
+                    .additional_browser_args(&session.webview_args())
                     .initialization_script("Object.defineProperty(window, '__DUOVRA_ISOLATED_QA__', {value:true});")
                     .on_navigation(qa_isolation::origin_allowed)
                     .on_new_window(|_, _| tauri::webview::NewWindowResponse::Deny)

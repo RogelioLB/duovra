@@ -17,7 +17,8 @@ function Invoke-QaSupervised {
     $env:TEMP=$scratch
     $env:TMP=$scratch
     $arguments=@($NodeScript) + $NodeArgs + @("--session-evidence=$Evidence")
-    $accounting=[DuovraQaJob]::Run($node,$arguments,$Root,1800000)
+    # 45 min: el recorrido 1.0.16 añade la matriz de DPI y ventanas nativas al humo anterior.
+    $accounting=[DuovraQaJob]::Run($node,$arguments,$Root,2700000)
   } catch {
     $accounting=[pscustomobject]@{assigned=$false;querySucceeded=$false;terminationSucceeded=$false;childExitCode=1;error=$_.Exception.Message}
   } finally {

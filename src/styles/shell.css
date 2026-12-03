@@ -54,9 +54,9 @@
 .capsule-chevron { margin-inline-start: 1px; color: var(--text-tertiary); transition: rotate var(--motion-quick) var(--motion-ease); }
 .title-capsule[aria-expanded='true'] .capsule-chevron { rotate: 180deg; }
 .capsule-seg { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
-.capsule-project { flex: 0 0 auto; max-width: 42%; }
-.capsule-thread { flex: 1 1 auto; color: var(--text-strong); font-weight: 560; letter-spacing: -.008em; }
-.title-capsule:not(:has(.capsule-thread)) .capsule-project { max-width: none; color: var(--text-strong); }
+/* El proyecto conserva su ancho natural; rama e hilo absorben la reducción de espacio. */
+.capsule-project { flex: 0 0 auto; max-width: min(240px, 52%); color: var(--text-strong); font-weight: 560; }
+.capsule-thread { flex: 0 3 auto; color: var(--text-secondary); font-weight: 450; letter-spacing: -.008em; }
 [data-intensity='reduced'] .capsule-chevron { transition: none; }
 .titlebar-trailing { display: flex; flex: none; align-items: center; gap: 8px; height: 100%; }
 .titlebar-workbench { width: 30px; height: 30px; }
@@ -374,9 +374,6 @@
 .drop-overlay { position: absolute; z-index: 10; inset: 0; display: grid; place-items: center; pointer-events: none; background: #08090d80; }
 .drop-card { max-width: min(360px, 90%); padding: 20px; text-align: center; }
 
-@media (max-width: 839px) {
-  .capsule-project { max-width: 34%; }
-}
 @media (max-width: 640px) {
   .capsule-folder { display: none; }
   .title-capsule { gap: 5px; padding-inline: 9px 7px; }
@@ -458,10 +455,8 @@
 
 /* Cápsula: tramo del worktree activo */
 .capsule-branch { flex: none; color: var(--accent); opacity: .9; }
-.capsule-space { flex: 0 1 auto; max-width: 30%; color: var(--text-primary); }
-.title-capsule[data-space] .capsule-project { max-width: 28%; }
+.capsule-space { flex: 0 2 auto; max-width: 30%; color: var(--text-primary); }
 @media (max-width: 839px) {
-  .title-capsule[data-space] .capsule-project { max-width: 22%; }
   .capsule-space { max-width: 26%; }
 }
 @media (max-width: 640px) {
@@ -506,6 +501,16 @@
 .wt-check { display: flex; align-items: flex-start; gap: 8px; color: var(--text-secondary); font-size: 12.5px; line-height: 1.45; }
 .wt-check > input { margin-top: 3px; }
 .wt-check[data-disabled] { opacity: .55; }
+.wt-remove-context { margin-bottom: 12px; }
+.wt-remove-context dd { overflow-wrap: anywhere; }
+.wt-delete-consequence { color: var(--danger); }
+.wt-dialog { max-height: calc(100dvh - 32px); overflow-y: auto; overscroll-behavior: contain; }
+.wt-row { flex-wrap: wrap; }
+.wt-row > .input { flex-basis: 130px; }
+.wt-segment { flex-wrap: wrap; }
+.project-management-head > div { flex-basis: 170px; }
+.welcome-project { padding-block: 16px; }
+.welcome-project .empty-thread { margin-block: auto; }
 
 /* Session Manager (1.0.11, fase 3): diálogos compactos sobre los estilos de worktrees */
 .session-edit { min-height: 120px; resize: vertical; font: inherit; line-height: 1.5; }
