@@ -21,7 +21,8 @@ export function fmtTokens(n: number | null | undefined): string {
 
 export function fmtDuration(ms: number | null | undefined): string {
   if (ms == null) return '';
-  if (ms < 1000) return `${ms} ms`;
+  // Una media (Estadísticas) llega fraccionaria: se redondea antes de decidir la unidad.
+  if (Math.round(ms) < 1000) return `${Math.round(ms)} ms`;
   const s = Math.round(ms / 100) / 10;
   if (s < 60) return `${s.toFixed(1)} s`;
   const m = Math.floor(s / 60);

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { displayCommand, fmtShortRelative, relativeTo } from './format';
+import { displayCommand, fmtDuration, fmtShortRelative, relativeTo } from './format';
 
 describe('displayCommand', () => {
   it('extrae el comando del envoltorio de PowerShell de Codex', () => {
@@ -31,5 +31,14 @@ describe('fmtShortRelative', () => {
     expect(fmtShortRelative(now - 2 * 3_600_000, now)).toBe('2 h');
     expect(fmtShortRelative(now - 26 * 3_600_000, now)).toBe('ayer');
     expect(fmtShortRelative(now - 4 * 86_400_000, now)).toBe('4 d');
+  });
+});
+
+describe('fmtDuration', () => {
+  it('redondea una media fraccionaria de milisegundos', () => {
+    expect(fmtDuration(623.2285714285714)).toBe('623 ms');
+    expect(fmtDuration(999.6)).toBe('1.0 s');
+    expect(fmtDuration(42)).toBe('42 ms');
+    expect(fmtDuration(21_800)).toBe('21.8 s');
   });
 });
