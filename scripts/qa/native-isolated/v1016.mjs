@@ -218,7 +218,10 @@ export async function v1016Steps(ctx) {
       assert(identity);
       lp.cycles = [];
       for (let cycle = 0; cycle < 2; cycle++) {
-        await page.evaluate(() => document.querySelector('[data-lp-expand]').click());
+        // Como un usuario de teclado: foco en Ampliar y Enter (un .click() programático no mueve el foco y
+        // la vista devolvería el foco a lo que lo tuviera antes).
+        await page.evaluate(() => document.querySelector('[data-lp-expand]').focus());
+        await page.keyboard.press('Enter');
         await until(() => page.evaluate(() => !!document.querySelector('.lp-expanded') && document.activeElement?.hasAttribute('data-lp-expand')), 'vista ampliada con foco', 6000);
         for (const key of [...Array(14).fill('Tab'), ...Array(14).fill('Shift+Tab')]) {
           await page.keyboard.press(key);
@@ -294,7 +297,8 @@ export async function v1016Steps(ctx) {
     for (const [w, h] of [[760, 520], [1366, 768]]) {
       await size(w, h);
       await page.evaluate(() => { window.__qa16v = { dialog: document.querySelector('.visual-embedded'), first: document.querySelector('.visual-embedded .visual-viewer') }; });
-      await page.evaluate(() => [...document.querySelectorAll('.visual-embedded button[aria-label="Ampliar vista"]')][0].click());
+      await page.evaluate(() => [...document.querySelectorAll('.visual-embedded button[aria-label="Ampliar vista"]')][0].focus());
+      await page.keyboard.press('Enter');
       await until(() => page.evaluate(() => !!document.querySelector('.visual-expanded') && document.activeElement?.hasAttribute('data-collapse-visual')), 'visor ampliado con foco', 6000);
       const box = await dialogBox('.visual-expanded');
       const stable = await page.evaluate(() => window.__qa16v.dialog === document.querySelector('.visual-expanded') && window.__qa16v.first === document.querySelector('.visual-expanded .visual-viewer'));
@@ -317,7 +321,8 @@ export async function v1016Steps(ctx) {
     await until(() => page.evaluate(() => !!document.querySelector('.widget-frame button[aria-label="Abrir vista interactiva en Workbench"]')), 'widget en la respuesta', 20000);
     await page.evaluate(() => document.querySelector('.widget-frame button[aria-label="Abrir vista interactiva en Workbench"]').click());
     await until(() => page.evaluate(() => !!document.querySelector('#workbench[open] .widget-viewer button[aria-label="Ampliar vista"]')), 'widget en Workbench', 10000);
-    await page.evaluate(() => { window.__qa16w = document.querySelector('.widget-viewer'); document.querySelector('.widget-viewer button[aria-label="Ampliar vista"]').click(); });
+    await page.evaluate(() => { window.__qa16w = document.querySelector('.widget-viewer'); document.querySelector('.widget-viewer button[aria-label="Ampliar vista"]').focus(); });
+    await page.keyboard.press('Enter');
     await until(() => page.evaluate(() => document.activeElement?.hasAttribute('data-collapse-visual')), 'widget ampliado con foco', 6000);
     const widget = await page.evaluate(() => { const d = document.querySelector('.widget-viewer').closest('dialog'); const b = (d ?? document.querySelector('.widget-viewer')).getBoundingClientRect();
       return { same: window.__qa16w === document.querySelector('.widget-viewer'), dx: Math.abs(b.x + b.width / 2 - innerWidth / 2), dy: Math.abs(b.y + b.height / 2 - innerHeight / 2) }; });
