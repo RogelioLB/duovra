@@ -345,8 +345,14 @@ export async function v1016Steps(ctx) {
   await step('1.0.16 · Duo: objetivo completo junto a la aprobación, teclado y Escape', async () => {
     await closeOverlays();
     await size(1024, 640);
-    await invoke('set_setting', { key: 'duo.approval', value: 'manual' });
     await newDuoChat();
+    // Revisión del plan activada desde el menú Duo (la interfaz toma la configuración de sus ajustes en
+    // memoria: un set_setting directo no la cambiaría).
+    await page.evaluate(() => document.querySelector('.duo-btn').click());
+    await until(() => page.evaluate(() => !!document.querySelector('.duo-menu [role="switch"][aria-label="Revisar el plan antes de construir"]')), 'menú Duo', 8000);
+    await page.evaluate(() => { const s = document.querySelector('.duo-menu [role="switch"][aria-label="Revisar el plan antes de construir"]'); if (s.getAttribute('aria-checked') !== 'true') s.click(); });
+    await until(async () => (await invoke('bootstrap')).settings['duo.approval'] === 'manual', 'revisión del plan activada', 5000);
+    await closeOverlays();
     const marker = 'QA-DUO-LONG-' + crypto.randomUUID();
     await typeComposer('[QA:DUO-LONG] Crea hola.txt con un saludo · ' + marker);
     await sendComposer();
