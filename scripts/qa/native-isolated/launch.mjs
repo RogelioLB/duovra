@@ -417,7 +417,8 @@ try {
       assert(rows[2].prompt.includes('<duovra_observed_evidence>')&&rows[2].prompt.includes('hola.txt'),'evidencias al revisor');
       const msgs=(await invoke('list_messages',{conversationId:cid,includeSessions:false})).messages.filter(m=>m.role==='assistant');
       assert.deepEqual(msgs.map(m=>m.agent),['claude','codex','claude']);
-      await until(()=>page.evaluate(()=>!!document.querySelector('.duo-card .duo-state[data-tone]')&&/Completad|Completed/.test(document.querySelector('.duo-card .duo-state').textContent)),'estado final en la tarjeta',8000);
+      // 1.0.16 (U09/U10): ejecución y verificación en la región de estado; el resultado, en .duo-goal.
+      await until(()=>page.evaluate(()=>{const s=document.querySelector('.duo-card .duo-status-line[role="status"]');return !!s?.querySelector('.duo-execution[data-tone]')&&/Construcción terminada/.test(s.textContent)&&/Objetivo verificado/.test(s.textContent)&&/Objetivo cumplido/.test(document.querySelector('.duo-card .duo-goal')?.textContent??'');}),'estado final en la tarjeta',8000);
       await page.evaluate(()=>document.querySelector('.duo-card .duo-expand')?.click());
       await until(()=>page.evaluate(()=>!!document.querySelector('.duo-card .duo-details')),'detalles',5000);
       await page.evaluate(()=>document.querySelector('.duo-card').scrollIntoView({block:'center'}));
@@ -491,7 +492,7 @@ try {
       await page.keyboard.press('Escape');
       await until(()=>page.evaluate(()=>!document.querySelector('.settings-dialog[open]')),'cierre de ajustes',5000);
       await page.evaluate(()=>document.querySelector('.duo-card')?.scrollIntoView({block:'center'}));
-      const label=await until(()=>page.evaluate(()=>document.querySelector('.duo-card .duo-state')?.textContent?.trim()),'tarjeta en inglés',5000);
+      const label=await until(()=>page.evaluate(()=>document.querySelector('.duo-card .duo-status-line .duo-execution')?.textContent?.trim()),'tarjeta en inglés',5000);
       assert(/stop|cancel/i.test(label),'estado en inglés: '+label);
       await shotDuo('tarjeta-en');
       await page.evaluate(()=>document.querySelector('.duo-btn')?.click());
@@ -756,7 +757,7 @@ try {
       const partial=await duoUntil(cid,['completed','completedWithNotes','incomplete','awaitingIntervention','failed'],'resultado parcial');
       assert.equal(partial.run.state,'incomplete','objetivo parcial: '+partial.run.state);
       assert.equal(partial.run.config?.maxMinutes??null,null,'sin límite de duración por defecto');
-      await until(()=>page.evaluate(()=>/parcial|pendiente|Incompleto/i.test(document.querySelector('.duo-card .duo-state')?.textContent??'')),'estado parcial en la tarjeta',8000);
+      await until(()=>page.evaluate(()=>/parcial|pendiente|Incompleto/i.test((document.querySelector('.duo-card .duo-status-line')?.textContent??'')+(document.querySelector('.duo-card .duo-goal')?.textContent??''))),'estado parcial en la tarjeta',8000);
       const hidden=await page.evaluate(()=>[...document.querySelectorAll('.msg-user')].filter(e=>e.offsetParent&&/Fase de construcción|Fase de revisión/.test(e.textContent)).length);
       assert.equal(hidden,0,'transferencias internas ocultas por defecto');
       await page.evaluate(()=>document.querySelector('.duo-card .duo-expand')?.click());
