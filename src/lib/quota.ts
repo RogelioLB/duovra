@@ -1,4 +1,4 @@
-import { tr } from '../i18n';
+import { fmt, tr } from '../i18n';
 
 /**
  * Cuotas de los proveedores para los orbes Halo del Dock (1.0.15). Solo normaliza lo que Duovra ya
@@ -31,6 +31,15 @@ export interface QuotaSummary {
 }
 
 const clamp = (n: number) => Math.max(0, Math.min(100, n));
+
+/** Una decimal cuando hace falta; solo se redondea la presentación, nunca el dato recibido. */
+export const formatQuotaPercent = (n: number) => `${fmt.number(n, { maximumFractionDigits: 1 })} %`;
+
+/** Redondea una vez y deriva el complemento en décimas para que ambos sumen siempre 100 %. */
+export function quotaPercentLabels(remaining: number) {
+  const tenths = Math.round(clamp(remaining) * 10);
+  return { remaining: formatQuotaPercent(tenths / 10), used: formatQuotaPercent((1000 - tenths) / 10) };
+}
 
 /** Mismos umbrales que las barras de Ajustes: ≥ 90 % usado es rojo y ≥ 70 % ámbar. */
 export function quotaTone(remaining: number): QuotaTone {

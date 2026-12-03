@@ -62,6 +62,22 @@ export function invalidField(draft: ReportDraft): keyof ReportDraft | undefined 
   if (draft.consent !== true) return 'consent';
 }
 
+export type ReportValidationIssue = { field: keyof ReportDraft; reason: 'required' | 'length' | 'category' | 'consent'; limit?: number; length?: number };
+
+/** Contrato del envío: tanto la entrada como el texto saneado deben respetar los límites. */
+export function validateReportDraft(draft: ReportDraft) {
+  const clean = normalizeDraft(draft);
+  const issues: ReportValidationIssue[] = [];
+  for (const [field, limit] of Object.entries(REPORT_LIMITS) as [keyof typeof REPORT_LIMITS, number][]) {
+    const length = Math.max(draft[field].length, clean[field].length);
+    if (length > limit) issues.push({ field, reason: 'length', limit, length });
+    else if (field !== 'expected' && !clean[field].trim()) issues.push({ field, reason: 'required' });
+  }
+  if (!Object.hasOwn(CATEGORIES, draft.category)) issues.push({ field: 'category', reason: 'category' });
+  if (draft.consent !== true) issues.push({ field: 'consent', reason: 'consent' });
+  return { clean, issues };
+}
+
 export function issueBody(report: Report, date: string, captureStored = false) {
   const section = (label: string, value: string) =>
     `### ${label}\n\n${value.split('\n').map((line) => `    ${line}`).join('\n')}`;

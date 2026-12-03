@@ -4,6 +4,7 @@ import { useLayoutEffect, useRef, useState, type RefObject } from 'react';
 import { Popover, MenuItem } from '../ui/Popover';
 import { fitTabs, type TabFit } from '../../lib/workbenchTabs';
 import { getLocale, tr } from '../../i18n';
+import { fileIdentity } from './FileIdentity';
 
 export interface WorkbenchTabItem {
   id: string | null;
@@ -12,6 +13,7 @@ export interface WorkbenchTabItem {
   /** Pestaña abierta desde la conversación (archivo, diff, salida…); las vistas fijas no la tienen. */
   opened: boolean;
   description?: string;
+  path?: string;
 }
 
 interface Props {
@@ -41,7 +43,9 @@ export function WorkbenchTabs({ baseId, items, active, icons, changeCount, listR
   const fixed = items.filter((i) => !i.opened);
   const opened = items.filter((i) => i.opened);
   const activeIndex = items.findIndex((i) => i.id === active);
-  const key = `${items.map((i) => `${i.id}:${i.title}`).join('|')}#${changeCount}#${getLocale()}`;
+  const filePaths = items.flatMap((item) => item.path ? [item.path] : []);
+  const label = (item: WorkbenchTabItem) => item.path ? fileIdentity(item.path, filePaths).label : item.title;
+  const key = `${items.map((i) => `${i.id}:${label(i)}`).join('|')}#${changeCount}#${getLocale()}`;
 
   useLayoutEffect(() => {
     const host = bar.current;
@@ -77,10 +81,10 @@ export function WorkbenchTabs({ baseId, items, active, icons, changeCount, listR
     const on = !measuring && item.id === active;
     const compact = !measuring && compactFixed(item);
     const badge = item.id === 'git' && changeCount > 0 && <span className="panel-tab-badge"
-      aria-label={changeCount === 1 ? tr('1 archivo cambiado') : tr('{n} archivos cambiados', { n: changeCount })}>{changeCount}</span>;
+      aria-label={tr('Git · {n} archivos', { n: changeCount })}>{changeCount}</span>;
     if (measuring) {
       return <span key={item.id ?? 'overview'} className="panel-tab" data-opened={item.opened || undefined}>
-        <Icon size={13} aria-hidden /><span className="panel-tab-label">{item.title}</span>{badge}
+        <Icon size={13} aria-hidden /><span className="panel-tab-label">{label(item)}</span>{badge}
       </span>;
     }
     const firstOpened = item.opened && visible.findIndex((v) => v.opened) === i;
@@ -91,14 +95,14 @@ export function WorkbenchTabs({ baseId, items, active, icons, changeCount, listR
         role="tab"
         tabIndex={on ? 0 : -1}
         aria-selected={on}
-        aria-label={compact ? item.title : undefined}
+        aria-label={item.id === 'git' ? tr('Git · {n} archivos', { n: changeCount }) : label(item)}
         aria-description={item.description}
         aria-controls={`${baseId}-view`}
         className="panel-tab"
         data-opened={item.opened || undefined}
         data-first-opened={firstOpened || undefined}
         data-compact={compact || undefined}
-        data-tip={compact ? item.title : item.opened ? item.description ?? item.title : undefined}
+        data-tip={compact ? label(item) : item.opened ? item.description ?? label(item) : undefined}
         data-tip-truncated={!compact && item.opened && !item.description ? true : undefined}
         data-tip-side="bottom"
         onClick={() => select(item.id)}
@@ -121,7 +125,7 @@ export function WorkbenchTabs({ baseId, items, active, icons, changeCount, listR
         {on && <motion.span layoutId={baseId + '-pill'} className="panel-tab-pill" aria-hidden
           transition={{ duration: 0.22, ease: [0.23, 1, 0.32, 1] }} />}
         <Icon size={13} aria-hidden />
-        <span className="panel-tab-label">{item.title}</span>
+        <span className="panel-tab-label">{label(item)}</span>
         {badge}
       </button>
     );
@@ -142,7 +146,7 @@ export function WorkbenchTabs({ baseId, items, active, icons, changeCount, listR
           ariaLabel={tr('Pestañas abiertas')}>
           {hiddenItems.map((item) => {
             const Icon = icons[item.kind];
-            return <MenuItem key={item.id} icon={<Icon size={14} />} label={item.title}
+            return <MenuItem key={item.id} icon={<Icon size={14} />} label={label(item)}
               onSelect={() => { setMenu(false); select(item.id); focusActive(); }} />;
           })}
         </Popover>

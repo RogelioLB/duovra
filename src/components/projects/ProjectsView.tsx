@@ -69,7 +69,7 @@ export function ProjectsView() {
       <div className="projects-detail surface-panel flex min-w-0 flex-1 flex-col">
         {current ? (
           <>
-            <div className="flex items-center gap-2 border-b px-5 py-4" style={{ borderColor: 'var(--hairline)' }}>
+            <div className="project-management-head flex flex-wrap items-center gap-2 border-b px-5 py-4" style={{ borderColor: 'var(--hairline)' }}>
               <div className="min-w-0 flex-1">
                 <h2 className="m-0 truncate text-[17px] font-semibold" style={{ color: 'var(--text-strong)' }} data-tip={current.name} data-tip-truncated>
                   {current.name}
@@ -79,8 +79,11 @@ export function ProjectsView() {
               <button className="btn" aria-label={tr('Renombrar proyecto')} data-tip={tr('Renombrar proyecto')} onClick={() => void renameProjectFlow(current)}>
                 <Pencil size={14} /> <span className="btn-label">{tr('Renombrar')}</span>
               </button>
-              <button className="btn" aria-label={tr('Abrir carpeta')} data-tip={tr('Abrir la carpeta en el Explorador')} onClick={() => void revealItemInDir(current.path)}>
-                <FolderOpen size={14} /> <span className="btn-label">{tr('Abrir carpeta')}</span>
+              <button className="btn" onClick={() => { void useStore.getState().selectProject(current.id); }}>
+                <MessageSquarePlus size={14} aria-hidden /> {tr('Abrir espacio de trabajo')}
+              </button>
+              <button className="btn" aria-label={tr('Mostrar en el Explorador')} data-tip={tr('Abrir la carpeta en el Explorador')} onClick={() => void revealItemInDir(current.path)}>
+                <FolderOpen size={14} aria-hidden /> <span className="btn-label">{tr('Explorador')}</span>
               </button>
               <button className="btn btn-danger" aria-label={tr('Quitar proyecto')} data-tip={tr('Quitar de la aplicación (no borra la carpeta)')} onClick={() => void deleteProjectFlow(current)}>
                 <X size={14} /> <span className="btn-label">{tr('Quitar')}</span>

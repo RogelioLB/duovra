@@ -307,7 +307,7 @@ function EmptyConversation({ project }: { project: string }) {
 function NoProject() {
   const addProject = useStore((s) => s.addProject);
   return (
-    <section className="flex flex-1 items-center justify-center">
+    <section className="welcome-project flex min-h-0 flex-1 items-center justify-center overflow-y-auto">
       <motion.div {...RISE} className="empty-thread max-w-[420px]">
         <WelcomeMark />
         <h1 className="m-0 text-[24px] font-semibold tracking-[-0.02em]" style={{ color: 'var(--text-strong)' }}>
@@ -317,7 +317,7 @@ function NoProject() {
           {tr('Un proyecto es una carpeta de tu equipo. Claude Code y Codex trabajarán dentro de ella.')}
         </p>
         <button className="btn btn-primary mt-4" onClick={() => void addProject()}>
-          <FolderPlus size={15} /> {tr('Añadir carpeta')}
+          <FolderPlus size={15} aria-hidden /> {tr('Añadir carpeta')}
         </button>
       </motion.div>
     </section>

@@ -79,7 +79,8 @@ export function UpdateScreen({
   const pct = phase === 'downloading' && progress?.total ? Math.min(100, (progress.received / progress.total) * 100) : undefined;
   const determinate = pct !== undefined;
   const step = STEP_OF[phase];
-  const t = text()[phase];
+  const t = phase === 'downloading' && !progress
+    ? { title: tr('Preparando la descarga'), detail: tr('Esperando el inicio de la transferencia del instalador.') } : text()[phase];
   const canLeave = phase === 'error' || phase === 'waiting';
 
   return (

@@ -22,6 +22,7 @@ import { visualFile } from '../../lib/visual/types';
 import { ExpandedVisualState } from '../visual/ExpandedVisual';
 import { useLivePreview } from '../../state/livePreview';
 import { WorkbenchTabs } from './WorkbenchTabs';
+import { fileIdentity } from './FileIdentity';
 import { tr } from '../../i18n';
 
 const VisualViewer = lazy(() => import('../visual/VisualViewer'));
@@ -39,6 +40,8 @@ export function RightPanel({ mode }: { mode: 'inline' | 'overlay' }) {
   const closeTab = useStore((s) => s.closeTab);
   const setActive = useStore((s) => s.setActiveTab);
   const tab = panel.tabs.find((t) => t.id === panel.active);
+  const tabPaths = panel.tabs.flatMap((item) => 'path' in item.payload ? [String(item.payload.path)] : []);
+  const tabLabel = tab && 'path' in tab.payload ? fileIdentity(String(tab.payload.path), tabPaths).label : tab?.title;
   // Espacio activo (worktree o directorio principal): Workbench nunca mezcla espacios.
   const projectId = useStore(activeSpace);
   const [expanded, setExpanded] = useState(false);
@@ -48,7 +51,8 @@ export function RightPanel({ mode }: { mode: 'inline' | 'overlay' }) {
   const tabList = useRef<HTMLDivElement>(null);
   const dialog = useRef<HTMLDialogElement>(null);
   const latest = useLatestChanges();
-  const changeCount = latest?.changes.filter((c) => c.path !== TURN_DIFF_PATH).length ?? 0;
+  const git = useGitStatus(projectId, panel.open);
+  const changeCount = git.result.data?.entries.length ?? 0;
 
   useLayoutEffect(() => {
     const shell = dialog.current;
@@ -64,7 +68,7 @@ export function RightPanel({ mode }: { mode: 'inline' | 'overlay' }) {
   useLayoutEffect(() => {
     const shell = dialog.current;
     // Promover Workbench a modal aquí pondría su diálogo encima de la vista ampliada.
-    if (!panel.open || !shell || expanded) return;
+    if (!panel.open || !shell || expanded || previewExpanded && !shell.matches(':modal')) return;
     // Live Preview ampliado vive en `body`: con Workbench modal (capa superior) quedaría debajo.
     const modal = mode === 'overlay' && !previewExpanded;
     if (shell.open && shell.matches(':modal') === modal) return;
@@ -73,7 +77,7 @@ export function RightPanel({ mode }: { mode: 'inline' | 'overlay' }) {
     shell.close();
     if (modal) shell.showModal();
     else shell.show();
-    focus?.focus({ preventScroll: true });
+    if (!previewExpanded) focus?.focus({ preventScroll: true });
   }, [expanded, mode, panel.open, previewExpanded]);
 
   useLayoutEffect(() => {
@@ -98,7 +102,7 @@ export function RightPanel({ mode }: { mode: 'inline' | 'overlay' }) {
       <div className="panel-head">
         <h2 id={id + '-title'} className="panel-title">Workbench</h2>
         <div className="flex items-center gap-1">
-          {tab && <button className="btn-icon" aria-label={tr('Cerrar pestaña {title}', { title: tab.title })} data-tip={tr('Cerrar pestaña')} onClick={() => { closeTab(tab.id); focusActive(); }}>
+          {tab && <button className="btn-icon" aria-label={tr('Cerrar pestaña {title}', { title: tabLabel ?? tab.title })} data-tip={tr('Cerrar pestaña')} onClick={() => { closeTab(tab.id); focusActive(); }}>
             <PanelTopClose size={14} aria-hidden />
           </button>}
           <button ref={closeButton} className="btn-icon" aria-label={tr('Cerrar Workbench')} data-tip={`${tr('Cerrar Workbench')} (Esc)`} onClick={close}>
@@ -110,13 +114,14 @@ export function RightPanel({ mode }: { mode: 'inline' | 'overlay' }) {
         select={setActive} close={closeTab} focusActive={focusActive}
         items={tabOptions.map((item) => ({
           id: item.id, title: item.title, kind: item.kind, opened: 'payload' in item,
+          path: 'payload' in item && 'path' in item.payload ? String(item.payload.path) : undefined,
           description: 'payload' in item && 'path' in item.payload
             ? item.kind === 'gitDiff' ? `${tr('Diff Git')} · ${gitView(item.payload.scope as GitScope)} · ${item.payload.path}` : String(item.payload.path)
             : item.kind === 'diff' ? tr('Diff del turno del agente') : undefined,
         }))} />
       <div className="min-h-0 flex-1 overflow-hidden" id={id + '-view'} role="tabpanel"
         aria-labelledby={`${id}-tab-${Math.max(0, tabOptions.findIndex((item) => item.id === panel.active))}`} tabIndex={0}>
-        {projectId && <WorkspacePane key={projectId} projectId={projectId} active={panel.active} latest={latest} />}
+        {projectId && <WorkspacePane key={projectId} projectId={projectId} active={panel.active} latest={latest} result={git.result} refresh={git.refresh} />}
         {projectId && panel.active === 'preview' && <Suspense fallback={loadingVisual}><LivePreview key={projectId} space={projectId} /></Suspense>}
         {tab ? <TabBody key={tab.id} tab={tab} /> : panel.active === null ? <ActivityPanel /> :
           !projectId && <p className="workspace-note">{tr('Selecciona un proyecto.')}</p>}
@@ -139,25 +144,32 @@ export function RightPanel({ mode }: { mode: 'inline' | 'overlay' }) {
   );
 }
 
-function WorkspacePane({ projectId, active, latest }: { projectId: string; active: string | null; latest: ReturnType<typeof useLatestChanges> }) {
-  const files = active === 'files';
-  const visible = files || active === 'git';
-  const [visitedFiles, setVisitedFiles] = useState(files);
-  if (files && !visitedFiles) setVisitedFiles(true);
+function useGitStatus(projectId: string | null | undefined, active: boolean) {
   const [revision, setRevision] = useState(0);
   const busy = useStore((s) => Object.keys(s.runs).some((id) => s.conversations.some((c) => c.id === id && spaceOf(c) === projectId)));
-  const read = useMemo(() => () => api.gitStatus(projectId), [projectId]);
-  const result = useWorkspaceQuery(read, revision, visible);
+  const read = useMemo(() => () => api.gitStatus(projectId!), [projectId]);
+  const result = useWorkspaceQuery(read, revision, active && !!projectId);
   const wasBusy = useRef(busy);
   useEffect(() => {
     if (wasBusy.current && !busy) setRevision((n) => n + 1);
     wasBusy.current = busy;
   }, [busy]);
+  return { result, refresh: () => setRevision((n) => n + 1) };
+}
+
+function WorkspacePane({ projectId, active, latest, result, refresh }: {
+  projectId: string; active: string | null; latest: ReturnType<typeof useLatestChanges>;
+  result: ReturnType<typeof useGitStatus>['result']; refresh: () => void;
+}) {
+  const files = active === 'files';
+  const visible = files || active === 'git';
+  const [visitedFiles, setVisitedFiles] = useState(files);
+  if (files && !visitedFiles) setVisitedFiles(true);
   return <div hidden={!visible} className="workspace-pane">
     {visitedFiles && <div hidden={!files} className="workspace-pane">
-      <WorkspaceFiles active={files} projectId={projectId} git={result.data} refreshGit={() => setRevision((n) => n + 1)} />
+      <WorkspaceFiles active={files} projectId={projectId} git={result.data} refreshGit={refresh} />
     </div>}
-    {active === 'git' && <WorkspaceGit projectId={projectId} result={result} refresh={() => setRevision((n) => n + 1)} agentChanges={<LatestChanges latest={latest} />} />}
+    {active === 'git' && <WorkspaceGit projectId={projectId} result={result} refresh={refresh} agentChanges={<LatestChanges latest={latest} />} />}
   </div>;
 }
 
@@ -187,7 +199,7 @@ function LatestChanges({ latest }: { latest: ReturnType<typeof useLatestChanges>
   const root = useStore(activeRoot);
   if (!latest?.changes.length) return null;
   return <section className="workspace-agent-changes" aria-label={tr('Cambios del agente')}>
-    <h4>{latest.live ? tr('Cambios del turno en curso') : tr('Cambios del último turno')}{latest.agent ? ` · ${latest.agent === 'claude' ? 'Claude Code' : 'Codex'}` : ''}</h4>
+    <h4>{latest.live ? tr('Cambios del turno en curso') : tr('Cambios del último turno')}{latest.changes.some((c) => c.path !== TURN_DIFF_PATH) ? ` · ${latest.changes.filter((c) => c.path !== TURN_DIFF_PATH).length}` : ''}{latest.agent ? ` · ${latest.agent === 'claude' ? 'Claude Code' : 'Codex'}` : ''}</h4>
     <InlineChanges changes={latest.changes} root={root} />
   </section>;
 }
@@ -220,12 +232,10 @@ function TabBody({ tab }: { tab: PanelTab }) {
 
 function Toolbar({ title, sub, children }: { title: string; sub?: string; children?: React.ReactNode }) {
   return (
-    <div className="flex items-center gap-2 px-4 py-2.5">
-      <div className="min-w-0 flex-1">
-        <div className="truncate text-[13px] font-medium" style={{ color: 'var(--text-strong)' }} data-tip={title} data-tip-truncated data-tip-side="bottom">
-          {title}
-        </div>
-        {sub && <div className="truncate font-mono text-[11px] faint" data-tip={sub} data-tip-truncated data-tip-side="bottom">{sub}</div>}
+    <div className="workspace-toolbar">
+      <div className="workspace-toolbar-title">
+        <strong title={title}>{title}</strong>
+        {sub && sub !== title && <small title={sub}>{sub}</small>}
       </div>
       {children}
     </div>

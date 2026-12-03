@@ -48,6 +48,8 @@ export const actions: readonly Action[] = [
     else s.openChatFind();
   } },
   { id: 'settings', get label() { return tr('Abrir Ajustes'); }, shortcut: { key: ',', label: 'Ctrl+,' }, run: (s) => s.setView('settings') },
+  { id: 'add-project', get label() { return tr('Añadir carpeta como proyecto'); }, run: (s) => { void s.addProject(); } },
+  { id: 'manage-projects', get label() { return tr('Gestionar proyectos'); }, run: (s) => s.setView('projects') },
   { id: 'statistics', get label() { return tr('Abrir estadísticas'); }, run: (s) => s.setView('settings', 'statistics') },
   { id: 'claude', get label() { return tr('Cambiar a Claude Code'); }, available: canSwitchTo('claude'), run: (s) => changeAgent('claude', s.activeConversationId!) },
   { id: 'codex', get label() { return tr('Cambiar a Codex'); }, available: canSwitchTo('codex'), run: (s) => changeAgent('codex', s.activeConversationId!) },

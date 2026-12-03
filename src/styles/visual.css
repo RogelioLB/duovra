@@ -105,3 +105,14 @@
   user-select: none;
 }
 .mermaid-sheet img { display: block; max-width: none; }
+
+/* 1.0.16: cabecera común y ampliación sin desmontar widgets, diagramas o documentos. */
+.visual-embedded { position: static; display: block; width: 100%; max-width: none; height: 100%; max-height: none; margin: 0; padding: 0; border: 0; background: transparent; color: inherit; overflow: hidden; }
+.visual-expanded:modal { position: fixed; }
+.visual-title, .visual-tools { flex-shrink: 0; }
+.visual-title h3, .visual-title p { white-space: normal; overflow-wrap: anywhere; }
+.visual-title h3 { font-size: var(--fs-sm); }
+.visual-title-actions { flex-shrink: 0; }
+.visual-tools { gap: 3px; padding-block: 5px; }
+.visual-tools > * { max-width: 100%; }
+.visual-expanded { width: calc(100% - 24px); height: calc(100% - 24px); }

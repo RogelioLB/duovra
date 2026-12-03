@@ -28,6 +28,7 @@ import { accountSelectionPending, catalogModels, useStore, type SettingsSection 
 import { RequestEpoch } from '../../lib/requestEpoch';
 import { api, errorText } from '../../lib/ipc';
 import { useQuota } from '../../state/quota';
+import { claudeWindows, codexPlan, codexWindows, summarize, type ClaudeSnapshot } from '../../lib/quota';
 import type { AgentId, Intensity } from '../../lib/types';
 import { DEFAULT_BACKGROUND } from '../../lib/background';
 import { saveBackgroundPreferences } from '../../state/backgroundPreferences';
@@ -49,6 +50,7 @@ import { AgentCapabilities } from './AgentCapabilities';
 import { ContextSettings } from './ContextSettings';
 import { readingOptions, type MascotMotion, type ReadingSize } from '../../lib/appearance';
 import { BackgroundSettings } from './BackgroundSettings';
+import { QuotaBar } from './QuotaBar';
 import { restoreConfirmBody } from '../../lib/backups';
 import { TelemetryPrivacyCard } from './TelemetryPrivacy';
 import { DuoSettings } from './DuoSettings';
@@ -296,7 +298,6 @@ function SettingsFrame({ open, intensity }: { open: boolean; intensity: Intensit
                   {section === 'accounts' && (
                     <>
                       <Accounts />
-                      <Usage />
                     </>
                   )}
                   {section === 'statistics' && <UsageDashboard />}
@@ -637,6 +638,7 @@ function AccountCard({ agent }: { agent: AgentId }) {
   const [status, setStatus] = useState<Record<string, unknown> | { error: string } | null>(null);
   const reads = useRef(new RequestEpoch()).current;
   const operation = useRef(false);
+  const activeSummary = useRef<HTMLDivElement>(null);
   const [busy, setBusy] = useState(false);
   const [reload, setReload] = useState(0);
   const toast = useStore((s) => s.toast);
@@ -668,15 +670,19 @@ function AccountCard({ agent }: { agent: AgentId }) {
 
   const choose = async (id: string | null) => {
     if (operation.current || accountSelectionPending(agent) || id === selectedNow()) return;
+    const trigger = document.activeElement;
     operation.current = true;
     setBusy(true);
     reads.invalidate();
     setStatus(null);
     try {
       await useStore.getState().setSetting(`accounts.active.${agent}`, id, true);
+      // La alternativa activada deja la lista: el resumen estable es el destino de foco.
+      requestAnimationFrame(() => activeSummary.current?.focus());
     } catch (e) {
       toast(tr('No se pudo guardar el ajuste: {error}', { error: errorText(e) }), 'error');
       setReload((n) => n + 1);
+      requestAnimationFrame(() => { if (trigger instanceof HTMLElement && trigger.isConnected) trigger.focus(); });
     } finally {
       operation.current = false;
       setBusy(false);
@@ -749,23 +755,34 @@ function AccountCard({ agent }: { agent: AgentId }) {
         </>
       }
     >
-      <AccountStatus agent={agent} status={status} />
-      <div className="mt-1 flex flex-col gap-1 pb-2">
-        <AccountOption label={tr('Configuración predeterminada del usuario')} sub={agent === 'codex' ? '%USERPROFILE%\\.codex' : '%USERPROFILE%\\.claude'} on={!active} disabled={busy || switching} onSelect={() => void choose(null)} />
-        {accounts.map((a) => (
-          <AccountOption key={a.id} label={a.label} sub={a.configDir ?? ''} on={active === a.id} disabled={busy || switching} onSelect={() => void choose(a.id)} onRemove={() => void remove(a.id, a.label)} />
-        ))}
-        <button className="btn mt-1 self-start" onClick={() => void add()}><Plus size={13} /> {tr('Añadir cuenta')}</button>
+      <div ref={activeSummary} className="account-active" role="group" tabIndex={-1} aria-label={tr('Cuenta activa de {agent}: {account}', { agent: AGENT_NAME[agent], account: accounts.find((a) => a.id === active)?.label ?? tr('Configuración predeterminada del usuario') })}>
+        <span className="account-active-label">{tr('Cuenta activa')}</span>
+        <div className="account-active-identity">
+          <strong>{accounts.find((a) => a.id === active)?.label ?? tr('Configuración predeterminada del usuario')}</strong>
+          <span>{accounts.find((a) => a.id === active)?.configDir ?? (agent === 'codex' ? '%USERPROFILE%\\.codex' : '%USERPROFILE%\\.claude')}</span>
+        </div>
       </div>
+      <AccountStatus agent={agent} status={status} />
+      {agent === 'claude' ? <ClaudeQuota /> : <CodexQuota />}
+      <details className="account-management">
+        <summary>{tr('Cambiar o gestionar cuentas')}</summary>
+        <div className="mt-1 flex flex-col gap-1 pb-2">
+          {!!active && <AccountOption label={tr('Configuración predeterminada del usuario')} sub={agent === 'codex' ? '%USERPROFILE%\\.codex' : '%USERPROFILE%\\.claude'} disabled={busy || switching} onSelect={() => void choose(null)} />}
+          {accounts.filter((a) => a.id !== active).map((a) => (
+            <AccountOption key={a.id} label={a.label} sub={a.configDir ?? ''} disabled={busy || switching} onSelect={() => void choose(a.id)} onRemove={() => void remove(a.id, a.label)} />
+          ))}
+          <button className="btn mt-1 self-start" onClick={() => void add()}><Plus size={13} /> {tr('Añadir cuenta')}</button>
+        </div>
+      </details>
     </Card>
   );
 }
 
-function AccountOption({ label, sub, on, disabled, onSelect, onRemove }: { label: string; sub: string; on: boolean; disabled?: boolean; onSelect: () => void; onRemove?: () => void }) {
+export function AccountOption({ label, sub, disabled, onSelect, onRemove }: { label: string; sub: string; disabled?: boolean; onSelect: () => void; onRemove?: () => void }) {
   return (
-    <div className="account-option" data-on={on || undefined}>
-      <button role="radio" aria-checked={on} className="flex min-w-0 flex-1 items-center gap-3 text-left" disabled={disabled} onClick={onSelect}>
-        <span className="radio" data-on={on || undefined} aria-hidden />
+    <div className="account-option">
+      <button type="button" aria-label={tr('Activar cuenta «{account}»', { account: label })} className="flex min-w-0 flex-1 items-center gap-3 text-left" disabled={disabled} onClick={onSelect}>
+        <span className="notice-link text-[12px]">{tr('Activar')}</span>
         <span className="min-w-0">
           <span className="block text-[13px]">{label}</span>
           <span className="block truncate font-mono text-[11px] faint">{sub}</span>
@@ -803,124 +820,70 @@ function AccountStatus({ agent, status }: { agent: AgentId; status: Record<strin
 
 // ---------- Uso y cuotas ----------
 
-interface QuotaWindow {
-  usedPercent: number;
-  windowDurationMins: number | null;
-  resetsAt: number | null;
-}
-
-function windowLabel(mins: number | null) {
-  if (!mins) return tr('Ventana');
-  if (mins % 1440 === 0) return tr('Ventana de {n} días', { n: mins / 1440 });
-  if (mins % 60 === 0) return tr('Ventana de {n} h', { n: mins / 60 });
-  return tr('Ventana de {n} min', { n: mins });
-}
-
-const fmtPct = (n: number) => `${fmt.number(n, { maximumFractionDigits: 1 })} %`;
-
-function QuotaBar({ w, label }: { w: QuotaWindow; label?: string }) {
-  const pct = Math.max(0, Math.min(100, w.usedPercent));
-  const tone = pct >= 90 ? 'var(--danger)' : pct >= 70 ? 'var(--warning)' : 'var(--accent)';
+function CodexQuota() {
+  const active = useStore(s => (s.settings['accounts.active.codex'] as string | null | undefined) || null);
+  const switching = useStore(s => !!s.accountChanges.codex);
+  const quota = useQuota((s) => s.codex);
+  const refresh = useQuota((s) => s.refreshCodex);
+  useEffect(() => {
+    const current = useQuota.getState().codex;
+    if (!switching && !(current.accountId === active && (current.data || current.loading || current.error))) void refresh(active);
+  }, [active, switching, refresh]);
+  // Durante un cambio de cuenta no se reutiliza una lectura perteneciente a otra identidad.
+  const data = quota.accountId === active && !switching ? quota.data : null;
+  const windows = codexWindows(data);
+  const plan = codexPlan(data);
+  const summary = summarize(windows, { now: Date.now(), loading: switching || quota.loading, error: quota.accountId === active && !!quota.error });
   return (
-    <div className="py-2.5">
-      <div className="flex items-baseline justify-between text-[13px]">
-        <span>{label ?? windowLabel(w.windowDurationMins)}</span>
-        <span className="tabular-nums" style={{ color: 'var(--text-strong)' }}>{tr('{pct} usado', { pct: fmtPct(pct) })} <span className="faint">· {tr('{pct} restante', { pct: fmtPct(100 - pct) })}</span></span>
+    <div className="settings-provider-quota">
+      <div className="settings-quota-heading">
+        <h4>{tr('Cuota de Codex')}</h4>
+        <button type="button" className="btn-icon" aria-label={tr('Actualizar cuota')} data-tip={tr('Actualizar cuota')} disabled={quota.loading || switching} onClick={() => void refresh(active)}><RefreshCw size={13} aria-hidden className={quota.loading ? 'animate-spin' : undefined} /></button>
       </div>
-      <div className="quota-track mt-1.5">
-        <motion.div className="quota-fill" style={{ background: tone }} initial={{ scaleX: 0 }} animate={{ scaleX: pct / 100 }} transition={{ type: 'spring', stiffness: 120, damping: 22 }} />
-      </div>
-      {w.resetsAt && <div className="mt-1 text-[12px] faint">{tr('Se renueva {date}', { date: fmt.dateTime(w.resetsAt * 1000, { weekday: 'short', day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' }) })}</div>}
+      <QuotaStateBadge state={summary.state} refreshing={quota.loading} />
+      {windows.map((w) => <QuotaBar key={w.key} w={w} stale={summary.state === 'stale'} />)}
+      {summary.state === 'loading' && <p className="text-[13px] muted">{tr('Consultando a Codex App Server…')}</p>}
+      {quota.error && quota.accountId === active && <p className="selectable text-[13px]" role="alert" style={{ color: 'var(--danger)' }}>{quota.error}</p>}
+      {!windows.length && data && <p className="text-[13px] muted">{tr('Codex no informa ventanas de uso para esta cuenta.')}</p>}
+      {(plan.planType || plan.credits) && <p className="mb-1 mt-1 text-[12px] faint">
+        {[plan.planType ? tr('plan {plan}', { plan: plan.planType }) : null,
+          plan.credits ? tr('créditos {value}', { value: plan.credits.hasCredits ? (plan.credits.balance ?? tr('sí')) : tr('no') }) : null].filter(Boolean).join(' · ')}
+      </p>}
     </div>
   );
 }
 
-function Usage() {
-  const [limits, setLimits] = useState<Record<string, unknown> | { error: string } | null>(null);
-  const active = useStore(s => (s.settings['accounts.active.codex'] as string | null | undefined) || null);
-  const switching = useStore(s => !!s.accountChanges.codex);
-  const reads = useRef(new RequestEpoch()).current;
-  useLayoutEffect(() => {
-    setLimits(null);
-    if (switching) return;
-    const token = reads.begin();
-    const publish = (value: Record<string, unknown>) => {
-      if (reads.isCurrent(token) && (useStore.getState().settings['accounts.active.codex'] || null) === active && !accountSelectionPending('codex')) {
-        setLimits(value);
-        // 1.0.15: la misma lectura actualiza el orbe Halo del Dock.
-        useQuota.getState().publishCodex(active, value as Record<string, unknown> | { error: string });
-      }
-      reads.finish(token);
-    };
-    void api.codexRateLimits(active).then(publish, e => publish({ error: errorText(e) }));
-    return () => reads.invalidate();
-  }, [active, switching, reads]);
-  const snap = limits && !('error' in limits) ? (limits.rateLimits as { primary: QuotaWindow | null; secondary: QuotaWindow | null; planType?: string; credits?: { hasCredits: boolean; balance?: string } }) : null;
-  return (
-    <>
-      <Card title={tr('Cuota de Codex')} actions={<Badge tone="ok">{tr('Dato oficial')}</Badge>}>
-        <div className="py-1.5">
-          {!limits && <p className="text-[13px] muted">{tr('Consultando a Codex App Server…')}</p>}
-          {limits && 'error' in limits && <p className="selectable text-[13px]" style={{ color: 'var(--danger)' }}>{String(limits.error)}</p>}
-          {snap && (
-            <>
-              {snap.primary && <QuotaBar w={snap.primary} />}
-              {snap.secondary && <QuotaBar w={snap.secondary} />}
-              {!snap.primary && !snap.secondary && <p className="text-[13px] muted">{tr('Codex no informa ventanas de uso para esta cuenta.')}</p>}
-              {/* 1.0.14: sin la procedencia técnica (método del protocolo); el plan y los créditos sí ayudan. */}
-              {(snap.planType || snap.credits) && <p className="mb-1 mt-1 text-[12px] faint">
-                {[snap.planType ? tr('plan {plan}', { plan: snap.planType }) : null,
-                  snap.credits ? tr('créditos {value}', { value: snap.credits.hasCredits ? (snap.credits.balance ?? tr('sí')) : tr('no') }) : null].filter(Boolean).join(' · ')}
-              </p>}
-            </>
-          )}
-        </div>
-      </Card>
-      <ClaudeQuota />
-    </>
-  );
+function QuotaStateBadge({ state, refreshing = false }: { state: ReturnType<typeof summarize>['state']; refreshing?: boolean }) {
+  return <Badge tone={state === 'stale' ? 'warn' : state === 'error' ? 'error' : state === 'fresh' ? 'ok' : 'neutral'}>
+    {refreshing || state === 'loading' ? tr('Consultando…') : state === 'stale' ? tr('Desactualizado') : state === 'error' ? tr('No se pudo consultar') : state === 'fresh' ? tr('Dato oficial') : tr('Sin datos todavía')}
+  </Badge>;
 }
 
-interface ClaudeWindow { usedPercent: number; resetsAt: number | null; status?: string | null }
-interface ClaudeSnapshot { accountId: string | null; accountLabel: string | null; receivedAt: number; status?: string | null; windows: Record<string, ClaudeWindow> }
-const CLAUDE_WINDOW: Record<string, { label: string; mins: number | null }> = {
-  five_hour: { get label() { return tr('Ventana de 5 h'); }, mins: 300 },
-  seven_day: { get label() { return tr('Ventana de 7 días'); }, mins: 10080 },
-  seven_day_opus: { get label() { return tr('Ventana de 7 días · Opus'); }, mins: 10080 },
-  seven_day_sonnet: { get label() { return tr('Ventana de 7 días · Sonnet'); }, mins: 10080 },
-};
-
-/**
- * Cuota de Claude Code a partir del evento oficial `rate_limit_event` de stream-json. Duovra no hace
- * consultas propias ni lee credenciales: muestra la última instantánea que entregó la CLI al
- * terminar un turno, para la cuenta en la que se ejecutó, y avisa si la ventana ya se renovó.
- */
+/** Última instantánea oficial de la cuenta activa; no hace consultas ni estimaciones. */
 function ClaudeQuota() {
   const stored = useStore((s) => s.settings['quota.claude']) as Record<string, ClaudeSnapshot> | undefined;
   const activeId = useStore((s) => s.settings['accounts.active.claude']) as string | null | undefined;
   const snapshot = stored?.[activeId ?? 'default'];
-  const others = Object.entries(stored ?? {}).filter(([key]) => key !== (activeId ?? 'default')).map(([, value]) => value);
-  const now = Date.now();
-  const windows = snapshot ? Object.entries(snapshot.windows ?? {}) : [];
-  const stale = windows.some(([, w]) => w.resetsAt != null && w.resetsAt * 1000 < now);
+  const others = Object.entries(stored ?? {}).filter(([key]) => key !== (activeId ?? 'default'));
+  const windows = claudeWindows(snapshot);
+  const summary = summarize(windows, { now: Date.now() });
   return (
-    <Card title={tr('Cuota de Claude Code')} actions={snapshot ? <Badge tone={stale ? 'warn' : 'ok'}>{stale ? tr('Desactualizado') : tr('Dato oficial')}</Badge> : <Badge tone="neutral">{tr('Sin datos todavía')}</Badge>}>
-      <div className="py-1.5">
-        {!snapshot ? (
-          <p className="text-[13px] leading-relaxed muted">
-            {tr('Claude Code comunica el uso de la suscripción al terminar cada respuesta. Aparecerá aquí después del primer turno con esta cuenta. Con una API key o un proveedor en la nube puede no comunicarse.')}
-          </p>
-        ) : <>
-          {windows.map(([key, w]) => <QuotaBar key={key} w={{ usedPercent: w.usedPercent, resetsAt: w.resetsAt, windowDurationMins: CLAUDE_WINDOW[key]?.mins ?? null }} label={CLAUDE_WINDOW[key]?.label} />)}
-          {!windows.length && <p className="text-[13px] muted">{tr('El último evento no incluía porcentajes de uso (estado: {status}).', { status: snapshot.status ?? tr('desconocido') })}</p>}
-          <p className="mb-1 mt-1 text-[12px] faint">
-            {snapshot.accountLabel ?? tr('Configuración predeterminada de Claude Code')} · {tr('recibido {date}', { date: fmt.dateTime(snapshot.receivedAt, { dateStyle: 'short', timeStyle: 'short' }) })}
-            {stale && ' · ' + tr('la ventana se renovó desde entonces; se actualizará con el próximo turno')}
-          </p>
-        </>}
-        {others.length > 0 && <p className="mb-1 text-[12px] faint">{others.length === 1 ? tr('También hay datos de otra cuenta; se muestran al activarla.') : tr('También hay datos de {n} otras cuentas; se muestran al activarlas.', { n: others.length })}</p>}
-      </div>
-    </Card>
+    <div className="settings-provider-quota">
+      <div className="settings-quota-heading"><h4>{tr('Cuota de Claude Code')}</h4><QuotaStateBadge state={summary.state} /></div>
+      {!snapshot ? (
+        <p className="text-[13px] leading-relaxed muted">
+          {tr('Claude Code comunica el uso de la suscripción al terminar cada respuesta. Aparecerá aquí después del primer turno con esta cuenta. Con una API key o un proveedor en la nube puede no comunicarse.')}
+        </p>
+      ) : <>
+        {windows.map((w) => <QuotaBar key={w.key} w={w} stale={summary.state === 'stale'} />)}
+        {!windows.length && <p className="text-[13px] muted">{tr('El último evento no incluía porcentajes de uso (estado: {status}).', { status: snapshot.status ?? tr('desconocido') })}</p>}
+        <p className="mb-1 mt-1 text-[12px] faint">
+          {snapshot.accountLabel ?? tr('Configuración predeterminada de Claude Code')} · {tr('recibido {date}', { date: fmt.dateTime(snapshot.receivedAt, { dateStyle: 'short', timeStyle: 'short' }) })}
+          {summary.state === 'stale' && ' · ' + tr('la ventana se renovó desde entonces; se actualizará con el próximo turno')}
+        </p>
+      </>}
+      {others.length > 0 && <p className="mb-1 text-[12px] faint">{others.length === 1 ? tr('También hay datos de otra cuenta; se muestran al activarla.') : tr('También hay datos de {n} otras cuentas; se muestran al activarlas.', { n: others.length })}</p>}
+    </div>
   );
 }
 

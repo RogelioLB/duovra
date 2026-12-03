@@ -228,16 +228,16 @@ function Full() {
 
       <div className="side-section">
         <span>{tr('Proyectos')}</span>
-        <button className="side-section-btn" aria-label={tr('Añadir proyecto')} data-tip={tr('Añadir carpeta como proyecto')} onClick={() => void addProject()}>
+        <button className="side-section-btn" aria-label={tr('Añadir carpeta')} data-tip={tr('Añadir carpeta como proyecto')} onClick={() => void addProject()}>
           <FolderPlus size={14} strokeWidth={1.7} />
         </button>
       </div>
       <nav ref={treeRef} tabIndex={-1} className="side-tree min-h-0 flex-1 overflow-y-auto px-2 pb-2" aria-label={tr('Proyectos y conversaciones')}>
         {projects.length === 0 && (
-          <div className="mx-1 mt-3 rounded-[14px] p-3 text-[13px] leading-relaxed muted" style={{ background: 'var(--surface-sunken)' }}>
+          <div className="mx-1 mt-3 p-3 text-[13px] leading-relaxed muted">
             {tr('Añade la carpeta de un proyecto para empezar a conversar con Claude Code o Codex.')}
-            <button className="btn btn-primary mt-3 w-full justify-center" onClick={() => void addProject()}>
-              <FolderPlus size={15} /> {tr('Añadir proyecto')}
+            <button className="btn mt-3 w-full justify-center" onClick={() => void addProject()}>
+              <FolderPlus size={15} aria-hidden /> {tr('Añadir carpeta')}
             </button>
           </div>
         )}

@@ -57,7 +57,8 @@ export function TitleBar() {
   const projectName = project ? project.name : tr('Sin proyecto');
   // En el directorio principal no se repite nada: la cápsula solo nombra el worktree cuando hay uno activo.
   const spaceName = worktree && view === 'chat' ? worktree.label : null;
-  const fullLabel = [projectName, spaceName, location].filter(Boolean).join(' › ');
+  const spaceContext = spaceName ? worktree?.branch ?? spaceName : null;
+  const fullLabel = [projectName, spaceName, spaceContext !== spaceName ? spaceContext : null, location].filter(Boolean).join(' › ');
 
   return (
     <header
@@ -92,7 +93,7 @@ export function TitleBar() {
             <>
               <ChevronRight size={13} strokeWidth={1.8} className="capsule-sep" aria-hidden />
               <GitBranch size={12} strokeWidth={1.9} className="capsule-branch" aria-hidden />
-              <span className="capsule-seg capsule-space">{spaceName}</span>
+              <span className="capsule-seg capsule-space">{spaceContext}</span>
             </>
           )}
           {location && (
@@ -141,7 +142,7 @@ export function TitleBar() {
             />
           ))}
           {recent.length > 0 && <MenuSeparator />}
-          {projects.length > 0 && <MenuLabel>{tr('Proyectos')}</MenuLabel>}
+          {projects.length > 0 && <MenuLabel>{tr('Cambiar de proyecto')}</MenuLabel>}
           {projects.map((p) => (
             <MenuItem
               key={p.id}

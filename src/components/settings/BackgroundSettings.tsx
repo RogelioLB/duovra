@@ -282,7 +282,7 @@ export function BackgroundSettings({ intensity, onPeek }: { intensity: Intensity
       <header className="bg-head">
         <div className="min-w-0">
           <h3 ref={heading} tabIndex={-1} id={`${uid}-title`}>{tr('Fondo')}</h3>
-          <p>{tr('En uso')} <strong>{(() => { const used = allPresets.find((preset) => preset.id === active.presetId); return used ? presetName(used) : tr('Fondo personalizado'); })()}</strong>{dirty && <> · {tr('En prueba')} <strong>{draftName}</strong></>}</p>
+          <p>{tr('En uso')} <strong>{(() => { const used = allPresets.find((preset) => preset.id === active.presetId); return used ? presetName(used) : tr('Fondo personalizado'); })()}</strong>{dirty && <> · {tr('Vista previa')} <strong>{draftName}</strong></>}</p>
         </div>
         {behind && onPeek && <button className="btn bg-preview-trigger" type="button" onClick={onPeek}>
           <Eye size={14} aria-hidden /> {tr('Ver en la conversación')}
@@ -299,7 +299,7 @@ export function BackgroundSettings({ intensity, onPeek }: { intensity: Intensity
         {CATEGORIES.map((item) => <button key={item} className="btn" type="button" aria-pressed={category === item}
           onClick={() => setCategory(item)}>{categoryLabel(item)}</button>)}
       </div>
-      <Gallery title={category} presets={gallery} active={active} draft={draft} busy={busy} intensity={intensity} onSelect={select}
+      <Gallery title={categoryLabel(category)} presets={gallery} active={active} draft={draft} busy={busy} intensity={intensity} onSelect={select}
         imageId={backgroundImageId(draft.config) ?? backgroundImageId(active.config)} />
 
       {config.kind !== 'minimal' && <fieldset className="bg-controls" key={`${draft.presetId}-${config.kind}`} disabled={busy} aria-label={tr('Ajustes de {name}', { name: draftName })}>
@@ -322,12 +322,13 @@ export function BackgroundSettings({ intensity, onPeek }: { intensity: Intensity
       <footer className="bg-footer">
         {error && <p id={`${uid}-error`} className="background-error" role="alert">{error}</p>}
         <div className="background-actions">
+          {dirty && <span className="background-pending">{tr('Cambios pendientes de aplicar')}</span>}
           {modified && <button type="button" className="btn" disabled={busy} onClick={restore}>
             <RotateCcw size={13} aria-hidden /> {tr('Restaurar valores del preset')}
           </button>}
           <div>
-            <button type="button" className="btn" disabled={!dirty || busy} onClick={cancel}>{tr('Cancelar')}</button>
-            <button type="button" className="btn btn-primary" disabled={!dirty || !complete || busy || !!naming} onClick={apply}>{tr('Aplicar')}</button>
+            <button type="button" className="btn" disabled={!dirty || busy} onClick={cancel}>{tr('Cancelar vista previa')}</button>
+            <button type="button" className="btn btn-primary" disabled={!dirty || !complete || busy || !!naming} onClick={apply}>{tr('Aplicar fondo')}</button>
           </div>
         </div>
         <p className="background-feedback" role="status">{status}</p>
@@ -373,16 +374,17 @@ function Gallery({ title, presets, active, draft, busy, intensity, onSelect, ima
 }) {
   return (
       <div className="background-gallery" role="group" aria-label={title}>
-        {presets.map((preset) => <GalleryItem key={preset.id} preset={preset} active={active.presetId === preset.id} selected={draft.presetId === preset.id}
+        {presets.map((preset) => <GalleryItem key={preset.id} preset={preset} active={active.presetId === preset.id} selected={draft.presetId === preset.id} preview={draft.presetId === preset.id && !sameBackground(active, draft)}
           busy={busy} intensity={intensity} imageId={preset.id === 'image' ? imageId : undefined} onSelect={() => onSelect(preset)} />)}
       </div>
   );
 }
 
-function GalleryItem({ preset, active, selected, busy, intensity, imageId, onSelect }: {
+function GalleryItem({ preset, active, selected, preview, busy, intensity, imageId, onSelect }: {
   preset: BackgroundPreset;
   active: boolean;
   selected: boolean;
+  preview: boolean;
   busy: boolean;
   intensity: Intensity;
   imageId?: string | null;
@@ -393,7 +395,7 @@ function GalleryItem({ preset, active, selected, busy, intensity, imageId, onSel
   const uid = useId();
   return (
     <button type="button" className="background-preset" data-background-preset={preset.id} data-kind={config.kind} aria-pressed={selected}
-      aria-labelledby={uid} aria-describedby={active ? `${uid}-state` : undefined} disabled={busy} onClick={onSelect}>
+      aria-labelledby={uid} aria-describedby={active || preview ? `${uid}-state` : undefined} disabled={busy} onClick={onSelect}>
       <span className="background-preset-thumb" aria-hidden="true">
         {config.kind === 'pattern' ? (
           <PatternBackground pattern={config.pattern} surface="swatch" intensity={intensity} />
@@ -409,7 +411,9 @@ function GalleryItem({ preset, active, selected, busy, intensity, imageId, onSel
         )}
       </span>
       <span id={uid} className="background-preset-name">{presetName(preset)}</span>
-      {active && <span id={`${uid}-state`} className="background-preset-tick" data-tip={tr('En uso')}><Check size={11} aria-hidden="true" /><span className="sr-only">{tr('En uso')}</span></span>}
+      {(active || preview) && <span id={`${uid}-state`} className="background-preset-state" data-preview={preview || undefined}>
+        {preview ? <Eye size={10} aria-hidden /> : <Check size={10} aria-hidden />}{preview ? tr('Vista previa') : tr('En uso')}
+      </span>}
     </button>
   );
 }

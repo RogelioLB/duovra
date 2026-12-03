@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { dialogClassVariants } from './dialogClasses';
 
 // El reset de Tailwind pone `margin: 0` a todos los elementos y anula el `margin: auto` con el que el
 // navegador centra un <dialog> modal: cada diálogo debe declarar su colocación (detectado al instalar
@@ -16,11 +17,16 @@ const placedByCss = (name: string) => rules.some(([, selector, body]) =>
 
 describe('colocación de los diálogos modales', () => {
   const dialogs = Object.entries(sources).flatMap(([file, source]) =>
-    [...source.replace(/\/\*[\s\S]*?\*\/|\/\/.*$/gm, '').matchAll(/<dialog\s[\s\S]*?className=(?:"([^"]*)"|\{`([^`]*)`\})/g)]
-      .map((match) => ({ file, classes: (match[1] ?? match[2] ?? '').split(/\s+/).filter((name) => /^[\w-]+$/.test(name)) })));
+    dialogClassVariants(source).map((variants) => ({ file, variants })));
 
   it('encuentra los diálogos de la aplicación', () => expect(dialogs.length).toBeGreaterThan(7));
-  it.each(dialogs)('$file declara su colocación', ({ classes }) => {
-    expect(classes.some((name) => /^m-/.test(name) || placedByCss(name))).toBe(true);
+  it.each(dialogs)('$file declara su colocación en todas sus variantes', ({ variants }) => {
+    expect(variants.length).toBeGreaterThan(0);
+    for (const classes of variants) expect(classes.some((name) => /^m-/.test(name) || placedByCss(name))).toBe(true);
+  });
+  it('reconoce ambas ramas condicionales sin tomar las clases de sus hijos', () => {
+    expect(dialogClassVariants(`<dialog className={expanded ? 'visual-expanded' : 'visual-embedded'}><div className="child" /></dialog>`))
+      .toEqual([[['visual-expanded'], ['visual-embedded']]]);
+    expect(dialogClassVariants(`<dialog><div className="m-auto" /></dialog>`)).toEqual([[]]);
   });
 });

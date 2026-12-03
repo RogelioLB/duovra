@@ -2,7 +2,7 @@ import { RefreshCw } from 'lucide-react';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { useStore, accountSelectionPending } from '../../state/store';
 import { useQuota } from '../../state/quota';
-import { claudeWindows, codexPlan, codexWindows, summarize, quotaTone, type ClaudeSnapshot, type QuotaSummary, type QuotaWindowView } from '../../lib/quota';
+import { claudeWindows, codexPlan, codexWindows, summarize, quotaTone, formatQuotaPercent, type ClaudeSnapshot, type QuotaSummary, type QuotaWindowView } from '../../lib/quota';
 import type { AgentId } from '../../lib/types';
 import { AGENT_NAME, fmtRelative } from '../../lib/format';
 import { besideDock } from '../activity/ActivityCenter';
@@ -79,21 +79,24 @@ function useCodexQuota(): Detail {
   const now = useNow(codex.receivedAt != null);
   const locale = useLocale();
   return useMemo(() => {
-    const windows = codexWindows(codex.data);
-    const plan = codexPlan(codex.data);
+    // La identidad activa puede cambiar antes de que su lectura llegue al store compartido.
+    const currentAccount = codex.accountId === active && !switching;
+    const data = currentAccount ? codex.data : null;
+    const windows = codexWindows(data);
+    const plan = codexPlan(data);
     return {
-      summary: summarize(windows, { loading: codex.loading && !codex.data, error: !!codex.error, now }),
-      receivedAt: codex.receivedAt,
+      summary: summarize(windows, { loading: switching || (codex.loading && !data), error: currentAccount && !!codex.error, now }),
+      receivedAt: currentAccount ? codex.receivedAt : null,
       source: plan.planType ? tr('plan {plan}', { plan: plan.planType }) : null,
-      error: codex.error,
-      note: codex.data && !windows.length ? tr('Codex no informa ventanas de uso para esta cuenta.') : null,
+      error: currentAccount ? codex.error : null,
+      note: data && !windows.length ? tr('Codex no informa ventanas de uso para esta cuenta.') : null,
       refresh: () => { if (!accountSelectionPending('codex')) void refreshCodex(active); },
       refreshing: codex.loading,
     };
-  }, [codex, now, active, refreshCodex, locale]);
+  }, [codex, now, active, switching, refreshCodex, locale]);
 }
 
-const fmtPct = (n: number) => `${fmt.number(n, { maximumFractionDigits: n < 10 ? 1 : 0 })} %`;
+const fmtPct = formatQuotaPercent;
 
 function stateText(summary: QuotaSummary) {
   switch (summary.state) {

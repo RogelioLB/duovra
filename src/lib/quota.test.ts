@@ -1,10 +1,27 @@
-import { describe, expect, it } from 'vitest';
-import { claudeWindows, codexWindows, quotaTone, summarize } from './quota';
+import { afterEach, describe, expect, it } from 'vitest';
+import { setLocale } from '../i18n';
+import { claudeWindows, codexWindows, formatQuotaPercent, quotaPercentLabels, quotaTone, summarize } from './quota';
+
+afterEach(() => setLocale('es'));
 
 const NOW = 1_800_000_000_000;
 const inSec = (s: number) => Math.floor(NOW / 1000) + s;
 
 describe('cuotas de los orbes Halo', () => {
+  it('presenta enteros, fracciones, límites y redondeos a décimas con complementos de 100', () => {
+    setLocale('en');
+    for (const remaining of [0, 0.01, 0.05, 1, 25.5, 33.25, 50.05, 74.5, 99.95, 100]) {
+      const labels = quotaPercentLabels(remaining);
+      expect(Math.round((parseFloat(labels.remaining) + parseFloat(labels.used)) * 10)).toBe(1000);
+      expect(labels.remaining).toBe(formatQuotaPercent(remaining));
+    }
+    expect(quotaPercentLabels(25.5)).toEqual({ remaining: '25.5 %', used: '74.5 %' });
+    expect(quotaPercentLabels(0)).toEqual({ remaining: '0 %', used: '100 %' });
+    const w = codexWindows({ primary: { usedPercent: 66.667 } })[0];
+    quotaPercentLabels(w.remaining);
+    expect(w.usedPercent).toBe(66.667);
+    expect(w.remaining).toBeCloseTo(33.333);
+  });
   it('convierte el uso en porcentaje restante y lo acota', () => {
     const w = codexWindows({ rateLimits: { primary: { usedPercent: 34, windowDurationMins: 300, resetsAt: inSec(60) }, secondary: { usedPercent: 140, windowDurationMins: 10080, resetsAt: null } } });
     expect(w.map((x) => x.remaining)).toEqual([66, 0]);

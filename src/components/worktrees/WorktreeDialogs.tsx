@@ -207,21 +207,20 @@ function CreateDialog({ project, close, onCreated }: { project: Project; close: 
             )}
           </fieldset>
           <label className="wt-field">
-            <span>{tr('Ubicación')}</span>
+            <span>{tr('Carpeta de destino')}</span>
             <div className="wt-row">
               <input className="input wt-path" value={path} spellCheck={false}
                 onChange={(event) => { setPath(event.target.value); setEdited((e) => ({ ...e, path: true })); }} />
               <button type="button" className="btn" onClick={() => void choose()}>{tr('Elegir…')}</button>
             </div>
           </label>
-          <p className="wt-note">
+          <p className="wt-note" data-tone={pf.mainDirty ? 'warn' : undefined}>
             <Info size={13} aria-hidden />
             <span>{newBranch
               ? tr('El worktree parte de «{base}», no de los cambios sin commit del directorio principal.', { base })
               : tr('El worktree contendrá la rama «{branch}» tal y como está en Git, no los cambios sin commit del directorio principal.', { branch })}
               {' '}{tr('Comparte los objetos de Git del repositorio: no instala dependencias ni copia archivos .env.')}</span>
           </p>
-          {pf.mainDirty && <p className="wt-note" data-tone="warn"><TriangleAlert size={13} aria-hidden /><span>{tr('El directorio principal tiene cambios sin commit: no se trasladan al nuevo worktree.')}</span></p>}
           {check && (check.freeBytes != null || check.estimatedBytes != null) && (
             <p className="wt-meta">
               {check.estimatedBytes != null && tr('Archivos versionados: ~{size}', { size: fmtBytes(check.estimatedBytes) })}
@@ -371,10 +370,15 @@ function RemoveDialog({ worktree, close }: { worktree: Worktree; close: () => vo
     <Shell title={tr('Retirar o eliminar «{name}»', { name: worktree.label })} close={close}
       footer={<>
         <button type="button" className="btn" data-autofocus onClick={close}>{tr('Cancelar')}</button>
-        <button type="button" className={deleteDir ? 'btn btn-danger' : 'btn btn-primary'} disabled={!check || working} onClick={() => void submit()}>
-          {deleteDir ? tr('Eliminar worktree') : tr('Retirar de Duovra')}
+        <button type="button" className={deleteDir || deleteBranch ? 'btn btn-danger' : 'btn btn-primary'} disabled={!check || working} onClick={() => void submit()}>
+          {deleteDir ? tr('Eliminar carpeta y retirar') : deleteBranch ? tr('Retirar y eliminar rama') : tr('Retirar de Duovra')}
         </button>
       </>}>
+      <dl className="wt-facts wt-remove-context">
+        <dt>{tr('Worktree')}</dt><dd>{worktree.label}</dd>
+        <dt>{tr('Rama')}</dt><dd>{(check ? check.branch : worktree.branch) ?? tr('No disponible')}</dd>
+        <dt>{tr('Ubicación')}</dt><dd className="selectable">{worktree.path}</dd>
+      </dl>
       {!check && !error && <p className="muted text-[13px]" role="status">{tr('Comprobando el worktree con Git…')}</p>}
       {check && (
         <div className="wt-remove">
@@ -384,11 +388,14 @@ function RemoveDialog({ worktree, close }: { worktree: Worktree; close: () => vo
           )}
           <label className="wt-check" data-disabled={!check.canRemoveDir || undefined}>
             <input type="checkbox" checked={deleteDir} disabled={!check.canRemoveDir} onChange={(event) => { setDeleteDir(event.target.checked); if (!event.target.checked) setDeleteBranch(false); }} />
-            <span><strong>{tr('Eliminar también la carpeta')}</strong> · {tr('Con «git worktree remove», sin forzar.')}</span>
+            <span><strong>{tr('Eliminar también la carpeta')}</strong> · {tr('Borra los archivos de este worktree del disco con «git worktree remove», sin forzar.')}</span>
           </label>
           {!worktree.managed && <p className="wt-note" data-tone="warn"><TriangleAlert size={13} aria-hidden /><span>{tr('Este worktree no lo creó Duovra: otra herramienta podría estar usándolo.')}</span></p>}
           {!check.exists && <p className="wt-note"><Info size={13} aria-hidden /><span>{tr('La carpeta ya no existe: solo queda retirar la referencia.')}</span></p>}
           <Problems errors={check.blockers} warnings={check.warnings} />
+          {deleteDir && <p className="wt-note wt-delete-consequence" role="status"><TriangleAlert size={13} aria-hidden />
+            <span>{tr('Se eliminará la carpeta {path}. Esta acción no se puede deshacer desde Duovra.', { path: worktree.path })}</span>
+          </p>}
           {check.branch && (
             <label className="wt-check" data-disabled={!branchAllowed || undefined}>
               <input type="checkbox" checked={deleteBranch && branchAllowed} disabled={!branchAllowed} onChange={(event) => setDeleteBranch(event.target.checked)} />

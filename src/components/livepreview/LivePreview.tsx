@@ -15,6 +15,8 @@ import {
 } from '../../lib/livePreview';
 import { confirmDialog } from '../ui/Dialog';
 import { ensurePreviewEvents } from './previewEvents';
+import { serverCandidates } from './serverCandidates';
+import { isolatePreviewFocus } from './previewFocus';
 import { getLocale, tr, useTr } from '../../i18n';
 import '../../styles/live-preview.css';
 
@@ -38,17 +40,21 @@ export default function LivePreview({ space }: { space: string }) {
   const slot = useRef<HTMLDivElement>(null);
   const [host] = useState(() => document.createElement('div'));
   useLayoutEffect(() => {
+    const origin = document.activeElement instanceof HTMLElement ? document.activeElement : null;
     const target = expanded ? document.body : slot.current;
     if (!target) return;
     host.className = expanded ? 'lp-expanded' : 'lp-host';
     if (expanded) {
-      host.setAttribute('role', 'region');
+      host.setAttribute('role', 'dialog');
+      host.setAttribute('aria-modal', 'true');
       host.setAttribute('aria-label', tr('Live Preview ampliado'));
     } else {
       host.removeAttribute('role');
+      host.removeAttribute('aria-modal');
       host.removeAttribute('aria-label');
     }
     if (host.parentNode !== target) target.appendChild(host);
+    if (expanded) return isolatePreviewFocus(host, origin);
   }, [expanded, host]);
   useLayoutEffect(() => () => host.remove(), [host]);
   // Al salir de la vista (otra pestaña, otro espacio, Workbench cerrado) no queda nada ampliado.
@@ -340,7 +346,7 @@ function NavBar({ space, url, recent, open, busy, navigate, close }: {
   const act = (action: 'back' | 'forward' | 'reload' | 'stop') => void lpApi.action(space, action).catch((e) => toast(errorText(e), 'error'));
   const local = current ? isLocalUrl(current) : true;
   return (
-    <div className="lp-navbar">
+    <div className="lp-navbar" role="group" aria-label={tr('Navegación')}>
       <div className="lp-nav-group">
         <IconButton label={tr('Atrás')} disabled={!open || !nav?.canGoBack} onClick={() => act('back')}><ArrowLeft size={14} /></IconButton>
         <IconButton label={tr('Adelante')} disabled={!open || !nav?.canGoForward} onClick={() => act('forward')}><ArrowRight size={14} /></IconButton>
@@ -358,7 +364,7 @@ function NavBar({ space, url, recent, open, busy, navigate, close }: {
         <span className="lp-address-icon" data-tip={local ? tr('Servidor local') : tr('Sitio externo · aislado')}>
           {local ? <ShieldCheck size={12} aria-hidden /> : <Globe size={12} aria-hidden />}
         </span>
-        <input ref={input} className="selectable" value={draft} list={listId} spellCheck={false}
+        <input id={`lp-address-${space}`} ref={input} className="selectable" value={draft} list={listId} spellCheck={false}
           aria-label={tr('Dirección de la página')} placeholder="http://localhost:5173"
           onFocus={(e) => { setEditing(true); e.currentTarget.select(); }}
           onBlur={() => setEditing(false)}
@@ -368,7 +374,7 @@ function NavBar({ space, url, recent, open, busy, navigate, close }: {
       </form>
       <div className="lp-nav-group">
         <IconButton label={tr('Abrir en el navegador')} disabled={!current} onClick={() => void lpApi.openExternal(current).catch((e) => toast(errorText(e), 'error'))}><ExternalLink size={13} /></IconButton>
-        <IconButton label={expanded ? tr('Reducir') : tr('Ampliar')} disabled={!open} onClick={() => setExpanded(!expanded)}>
+        <IconButton expandControl label={expanded ? tr('Reducir') : tr('Ampliar')} disabled={!open} onClick={() => setExpanded(!expanded)}>
           {expanded ? <Minimize2 size={13} /> : <Maximize2 size={13} />}
         </IconButton>
         <IconButton label={tr('Abrir en ventana independiente')} disabled={!open} onClick={() => {
@@ -402,13 +408,21 @@ function ToolStrip({ space, drawer, toggleDrawer, responsive, setResponsive }: {
   };
   return (
     <div className="lp-tools" role="toolbar" aria-label={tr('Herramientas de Live Preview')}>
+      <div className="lp-tool-group" role="group" aria-label={tr('Inspección')}>
       <ToolButton on={inspecting} label={inspecting ? tr('Salir de la selección (Esc)') : tr('Seleccionar un elemento de la página')}
         onClick={() => void lpApi.inspect(space, !inspecting).catch((e) => toast(errorText(e), 'error'))}>
         <MousePointerClick size={13} /><span>{inspecting ? tr('Seleccionando…') : tr('Inspeccionar')}</span>
       </ToolButton>
       <ToolButton label={tr('Capturar el área visible')} onClick={() => void shoot()}><Camera size={13} /></ToolButton>
       <ToolButton on={responsive} label={tr('Tamaños de pantalla')} onClick={() => setResponsive(!responsive)}><Smartphone size={13} /></ToolButton>
-      <span className="lp-tools-sep" aria-hidden />
+      <ToolButton on={drawer === 'captures'} label={tr('Capturas')} onClick={() => toggleDrawer('captures')}>
+        <Images size={13} />{!!captures && <Badge>{captures}</Badge>}
+      </ToolButton>
+      {drawer !== 'element' && useLivePreview.getState().element[space] && (
+        <ToolButton label={tr('Elemento seleccionado')} onClick={() => toggleDrawer('element')}><MousePointerClick size={13} /><span>{tr('Elemento')}</span></ToolButton>
+      )}
+      </div>
+      <div className="lp-tool-group" role="group" aria-label={tr('Diagnóstico')}>
       <ToolButton on={drawer === 'console'} label={tr('Consola')} onClick={() => toggleDrawer('console')}>
         <ScrollText size={13} />{!!counts?.errors && <Badge tone="error">{counts.errors}</Badge>}
         {!counts?.errors && !!counts?.warnings && <Badge tone="warn">{counts.warnings}</Badge>}
@@ -416,15 +430,11 @@ function ToolStrip({ space, drawer, toggleDrawer, responsive, setResponsive }: {
       <ToolButton on={drawer === 'network'} label={tr('Red')} onClick={() => toggleDrawer('network')}>
         <Network size={13} />{!!counts?.failed && <Badge tone="error">{counts.failed}</Badge>}
       </ToolButton>
-      <ToolButton on={drawer === 'captures'} label={tr('Capturas')} onClick={() => toggleDrawer('captures')}>
-        <Images size={13} />{!!captures && <Badge>{captures}</Badge>}
-      </ToolButton>
       <ToolButton on={drawer === 'server'} label={server?.running ? tr('Servidor iniciado por Duovra') : tr('Servidor de desarrollo')} onClick={() => toggleDrawer('server')}>
         <Server size={13} />{server?.running && <span className="lp-dot" aria-label={tr('En marcha')} />}
       </ToolButton>
-      {drawer !== 'element' && useLivePreview.getState().element[space] && (
-        <ToolButton label={tr('Elemento seleccionado')} onClick={() => toggleDrawer('element')}><span>{tr('Elemento')}</span></ToolButton>
-      )}
+
+      </div>
     </div>
   );
 }
@@ -506,30 +516,58 @@ function EmptyState({ space, url, recent, navigate, failure, busy }: {
   const conversationId = useStore((s) => s.activeConversationId);
   const messages = useStore((s) => (conversationId ? s.messages[conversationId] : undefined));
   const sameSpace = useStore((s) => s.conversations.some((c) => c.id === conversationId && spaceOf(c) === space));
-  const announced = useLivePreview((s) => s.live[space]?.server?.urls ?? NONE);
+  const server = useLivePreview((s) => s.live[space]?.server);
+  const announced = server?.urls ?? NONE;
   const detected = useMemo(() => {
     const fromAgents = sameSpace ? detectedUrls(messages) : [];
-    return [...announced, ...fromAgents].filter((u, i, all) => all.indexOf(u) === i && u !== url).slice(0, 5);
-  }, [messages, sameSpace, announced, url]);
+    return serverCandidates(announced, fromAgents);
+  }, [messages, sameSpace, announced]);
+  const [ports, setPorts] = useState<{ key: string; values: Record<string, boolean | null> }>();
+  const [revision, setRevision] = useState(0);
+  const key = JSON.stringify([space, detected, server?.running, server?.revision, revision]);
+  useEffect(() => {
+    if (!native || !detected.length) return;
+    let alive = true;
+    // Una comprobación TCP acotada por dirección al cambiar la detección; sin polling ni navegación.
+    void Promise.all(detected.map(async (address) => {
+      try { return [address, await lpApi.portOpen(address)] as const; }
+      catch { return [address, null] as const; }
+    })).then((entries) => { if (alive) setPorts({ key, values: Object.fromEntries(entries) }); });
+    return () => { alive = false; };
+  }, [key]);
+  const ready = ports?.key === key;
+  const available = ready ? detected.filter((address) => ports.values[address] === true) : [];
+  const [selected, setSelected] = useState('');
+  const primary = available.includes(selected) ? selected : available[0];
   if (!native) return <div className="lp-empty"><p className="workspace-note">{tr('Live Preview necesita la aplicación de escritorio.')}</p></div>;
-  const others = recent.filter((u) => u !== url).slice(0, 3);
+  const others = recent.filter((u) => u !== url && !detected.includes(u)).slice(0, 3);
   return (
     <div className="lp-empty">
       <Globe size={22} aria-hidden className="lp-empty-icon" />
       <h3>Live Preview</h3>
-      <p>{tr('Abre tu servidor de desarrollo para verlo, inspeccionarlo y enviar elementos al agente.')}</p>
-      {url && <button type="button" className="lp-primary" disabled={busy} onClick={() => void navigate(url)}><Play size={12} aria-hidden />{tr('Abrir {url}', { url: shortUrl(url, 40) })}</button>}
-      {detected.length > 0 && <div className="lp-suggest">
-        <span>{tr('Servidores detectados')}</span>
-        {detected.map((u) => <button key={u} type="button" className="lp-chip" onClick={() => void navigate(u)}
-          data-tip={tr('Mencionado por el agente o por el servidor. No se abre solo.')}>{shortUrl(u, 36)}</button>)}
-      </div>}
+      {primary ? <div className="lp-detected">
+        <p><Server size={13} aria-hidden />{tr('Servidor detectado')}</p>
+        <p className="lp-hint">{tr('Puerto disponible. La carga de la página se comprueba al abrirla.')}</p>
+        {available.length > 1 ? <select className="lp-select" aria-label={tr('Servidor local')} value={primary} onChange={(e) => setSelected(e.target.value)}>
+          {available.map((address) => <option key={address} value={address}>{address}</option>)}
+        </select> : <code className="selectable">{primary}</code>}
+        <button type="button" className="lp-primary" disabled={busy} onClick={() => void navigate(primary)}><Play size={12} aria-hidden />{tr('Abrir vista previa')}</button>
+      </div> : <>
+        <p>{tr('Abre tu servidor de desarrollo para verlo, inspeccionarlo y enviar elementos al agente.')}</p>
+        {url && <button type="button" className="lp-primary" disabled={busy} onClick={() => void navigate(url)}><Play size={12} aria-hidden />{tr('Abrir {url}', { url: shortUrl(url, 40) })}</button>}
+      </>}
+      {detected.length > 0 && !ready && <p className="lp-hint" role="status">{tr('Comprobando servidores detectados…')}</p>}
+      {ready && detected.filter((address) => !available.includes(address)).map((address) => <p key={address} className="lp-hint">
+        <code>{shortUrl(address, 48)}</code> · {ports.values[address] === false ? tr('Sin proceso en el puerto') : tr('Disponibilidad no comprobada')}
+      </p>)}
+      {detected.length > 0 && <button type="button" className="lp-link" disabled={!ready} onClick={() => setRevision((value) => value + 1)}>{tr('Comprobar servidores')}</button>}
+      <button type="button" className="lp-link" onClick={() => document.getElementById(`lp-address-${space}`)?.focus()}>{tr('Introducir otra dirección')}</button>
       {others.length > 0 && <div className="lp-suggest">
         <span>{tr('Recientes')}</span>
-        {others.map((u) => <button key={u} type="button" className="lp-chip" onClick={() => void navigate(u)}>{shortUrl(u, 36)}</button>)}
+        {others.map((u) => <button key={u} type="button" className="lp-chip" disabled={busy} onClick={() => void navigate(u)}>{shortUrl(u, 36)}</button>)}
       </div>}
-      {failure && <p className="lp-error" role="alert">{failure}</p>}
-      {url && <PortHint url={url} />}
+      {failure && <p className="lp-error" role="alert">{tr('No se pudo abrir la página.')} {failure}</p>}
+      {url && !detected.includes(url) && <PortHint url={url} />}
     </div>
   );
 }
@@ -589,8 +627,8 @@ function DetachedNote({ space }: { space: string }) {
 
 const NONE: string[] = [];
 
-export function IconButton({ label, onClick, disabled, children }: { label: string; onClick: () => void; disabled?: boolean; children: ReactNode }) {
-  return <button type="button" className="btn-icon lp-icon" aria-label={label} data-tip={label} disabled={disabled} onClick={onClick}>{children}</button>;
+export function IconButton({ label, onClick, disabled, children, expandControl }: { label: string; onClick: () => void; disabled?: boolean; children: ReactNode; expandControl?: boolean }) {
+  return <button type="button" className="btn-icon lp-icon" aria-label={label} data-tip={label} data-lp-expand={expandControl || undefined} disabled={disabled} onClick={onClick}>{children}</button>;
 }
 
 function ToolButton({ label, onClick, on, children }: { label: string; onClick: () => void; on?: boolean; children: ReactNode }) {

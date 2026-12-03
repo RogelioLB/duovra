@@ -6,7 +6,7 @@ import { fmtTokens } from '../../lib/format';
 import { memo, useEffect, useMemo, useRef, useState } from 'react';
 import { useShallow } from 'zustand/react/shallow';
 import { activityLabel, deriveActivity } from '../../lib/activity';
-import { centerRows, isActive, subagentSummary, taskProgress, type CenterRow, type CenterStatus, type QueueOverview } from '../../lib/activityCenter';
+import { activityCountLabel, centerRows, centerSummary, isActive, subagentSummary, taskProgress, type CenterRow, type CenterStatus, type QueueOverview } from '../../lib/activityCenter';
 import { AGENT_NAME, displayTitle } from '../../lib/format';
 import type { RunInsights } from '../../lib/insights';
 import { api } from '../../lib/ipc';
@@ -54,7 +54,7 @@ export function ActivityButton() {
   const open = useActivityCenter((s) => s.open);
   const setOpen = useActivityCenter((s) => s.setOpen);
   const count = useActiveCount();
-  const label = count ? tr('Actividad · {n} en curso', { n: count }) : tr('Actividad');
+  const label = count ? activityCountLabel('activity', count) : tr('Actividad');
   const point = useMemo(() => (open ? besideDock(ref.current) : undefined), [open]);
   return (
     <>
@@ -100,16 +100,26 @@ function ActivityCenterBody({ close }: { close: () => void }) {
   const duos = useMemo(() => duoViews.filter((v) => !isTerminal(v.run.state)).map((v) => ({ conversationId: v.run.conversationId, state: v.run.state })), [duoViews]);
   const rows = useMemo(() => centerRows(runs, pending, queues, recent, duos), [runs, pending, queues, recent, duos]);
   const insights = useRunInsights(rows.map((r) => r.run?.messageId).filter((id): id is string => !!id));
-  const active = rows.filter((r) => isActive(r.status) || r.status === 'queued');
+  const active = rows.filter((r) => isActive(r.status));
+  const queued = rows.filter((r) => r.status === 'queued');
+  const summary = centerSummary(rows);
   const finished = rows.filter((r) => !isActive(r.status) && r.status !== 'queued');
   return (
     <div className="ac-body" data-popover-focus tabIndex={-1}>
       <header className="ac-head">
         <strong>{tr('Actividad')}</strong>
-        <span role="status">{active.length ? tr('{n} en curso', { n: active.length }) : tr('Sin ejecuciones activas')}</span>
+        <span role="status">{[
+          summary.running ? activityCountLabel('running', summary.running) : '',
+          summary.attention ? activityCountLabel('attention', summary.attention) : '',
+          summary.queued ? activityCountLabel('queued', summary.queued) : '',
+        ].filter(Boolean).join(' · ') || tr('Sin ejecuciones activas')}</span>
       </header>
       {!rows.length && <p className="ac-empty">{tr('Cuando un agente trabaje en cualquier proyecto, lo verás aquí.')}</p>}
       {active.length > 0 && <ul className="ac-list">{active.map((r) => <Row key={r.conversationId} row={r} insights={r.run ? insights[r.run.messageId] : undefined} close={close} />)}</ul>}
+      {queued.length > 0 && <section className="ac-queued" aria-label={tr('Conversaciones en cola')}>
+        <div className="ac-sub"><span>{tr('Conversaciones en cola')}</span></div>
+        <ul className="ac-list">{queued.map((r) => <Row key={r.conversationId} row={r} close={close} />)}</ul>
+      </section>}
       {finished.length > 0 && (
         <section className="ac-recent" aria-label={tr('Terminadas en esta sesión')}>
           <div className="ac-sub">
@@ -192,8 +202,8 @@ const Row = memo(function Row({ row, insights, close }: { row: CenterRow; insigh
             : <span className="ac-progress" data-indeterminate aria-hidden><span className="ac-track"><span /></span></span>)}
           {(workers.total > 0 || row.queued > 0) && (
             <span className="ac-meta">
-              {[workers.running ? tr('{n} subagentes activos', { n: workers.running }) : workers.total ? tr('{n} subagentes', { n: workers.total }) : '',
-                row.queued && row.status !== 'queued' ? tr('{n} en cola', { n: row.queued }) : row.status === 'queued' ? tr('{n} mensajes', { n: row.queued }) : '',
+              {[workers.running ? activityCountLabel('runningWorkers', workers.running) : workers.total ? activityCountLabel('workers', workers.total) : '',
+                row.queued ? activityCountLabel('messages', row.queued) : '',
               ].filter(Boolean).join(' · ')}
             </span>
           )}

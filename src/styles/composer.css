@@ -267,7 +267,8 @@
 .agent-label { padding-inline-end: 1px; }
 /* 1.0.14: el agente se identifica por su mascota y forma un único bloque con modelo y esfuerzo. */
 .agent-btn { padding-inline: 3px; }
-.agent-btn + .model-btn { margin-inline-start: -4px; padding-inline-start: 3px; }
+/* La proximidad visual no debe superponer los rectángulos interactivos. */
+.agent-btn + .model-btn { margin-inline-start: 0; padding-inline-start: 3px; }
 /* Selectores secundarios (modo de trabajo y permisos): solo icono, junto a Enviar. */
 .composer-icon-picker { justify-content: center; width: 30px; padding: 0; }
 .mode-btn.composer-icon-picker[data-mode='build'] { color: var(--text-tertiary); }

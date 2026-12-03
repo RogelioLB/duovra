@@ -1,10 +1,11 @@
 import { FileText, SquareArrowOutUpRight } from 'lucide-react';
 import { useMemo, useState } from 'react';
 import { diffStats, TURN_DIFF_PATH, type DiffLine } from '../../lib/diff';
-import { basename, relativeTo } from '../../lib/format';
+import { basename } from '../../lib/format';
 import type { FileChange } from '../../lib/types';
 import { changeLines, openDiffTab } from '../chat/TimelineItems';
 import { tr } from '../../i18n';
+import { FileIdentity } from './FileIdentity';
 
 export const MAX_LINES = 6_000;
 
@@ -46,7 +47,7 @@ export function ChangeRows({ changes, root, selected, onSelect }: {
         <li key={c.path}>
           <button type="button" className="wb-change" aria-current={selected === c.path || undefined} onClick={() => onSelect(c)}>
             <FileText size={13} aria-hidden />
-            <span className="wb-change-path" data-tip={c.path} data-tip-truncated>{relativeTo(c.path, root)}</span>
+            {c.path === TURN_DIFF_PATH ? <span className="workspace-file-label">{tr('Diff completo del turno')}</span> : <FileIdentity path={c.path} root={root} paths={changes.map((change) => change.path)} />}
             <span className="add">+{s.added}</span>
             <span className="del">−{s.removed}</span>
           </button>
@@ -68,8 +69,8 @@ export function InlineChanges({ changes, root }: { changes: FileChange[]; root?:
       {changes.length > 1 && <ChangeRows changes={changes} root={root} selected={change.path} onSelect={(c) => setPath(c.path)} />}
       <section className="wb-diff" aria-label={change.path === TURN_DIFF_PATH ? tr('Diff completo del turno') : tr('Diff de {name}', { name: basename(change.path) })}>
         <header className="wb-diff-head">
-          <span className="wb-diff-path" data-tip={change.path} data-tip-truncated>
-            {change.path === TURN_DIFF_PATH ? tr('Diff completo del turno') : relativeTo(change.path, root)}
+          <span className="wb-diff-path">
+            {change.path === TURN_DIFF_PATH ? tr('Diff completo del turno') : <FileIdentity path={change.path} root={root} paths={changes.map((entry) => entry.path)} />}
           </span>
           <span className="add">+{stats.added}</span>
           <span className="del">−{stats.removed}</span>
