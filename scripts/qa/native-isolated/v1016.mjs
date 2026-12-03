@@ -13,7 +13,7 @@ const MAGENTA = 'FF00AA';
 const PAGE = `<!doctype html><html lang="es"><head><meta charset="utf-8"><title>Fixture QA 1.0.16</title>
 <style>html,body{margin:0;height:100%;background:#ff00aa;color:#fff;font:16px system-ui}main{padding:24px}</style></head>
 <body><main><h1 id="fixture">Live Preview nativo · fixture</h1><p>Página local servida por el lanzador QA.</p></main>
-<script>fetch('/beacon?tauri='+(typeof window.__TAURI_INTERNALS__)+'&webview='+(!!(window.chrome&&window.chrome.webview))+'&dpr='+devicePixelRatio).catch(()=>{});</script>
+<script>(async()=>{const T=window.__TAURI_INTERNALS__;const r={};const tries=[['live_preview_state',{space:'qa-project'}],['qa_ready',{}],['plugin:event|emit',{event:'qa-lp',payload:null}]];for(const [c,a] of tries){if(!T||typeof T.invoke!=='function'){r[c]='sin-invoke';continue;}try{const v=await Promise.race([T.invoke(c,a).then(()=>'ok'),new Promise((ok)=>setTimeout(()=>ok('sin-respuesta'),4000))]);r[c]=v;}catch(e){r[c]='rechazado: '+String((e&&e.message)||e).slice(0,160);}}const q=new URLSearchParams({tauri:typeof T,webview:String(!!(window.chrome&&window.chrome.webview)),dpr:String(devicePixelRatio),ipc:JSON.stringify(r)});fetch('/beacon?'+q).catch(()=>{});})();</script>
 </body></html>`;
 
 /** Servidor loopback propio del lanzador: la única dirección que admite el contrato QA para Live Preview. */
@@ -99,13 +99,20 @@ export async function v1016Steps(ctx) {
       await delay(500);
     }
     const stuck = samples.at(-1);
+    // Diagnóstico antes de tocar la ventana: CSS frente a físico y cronología de valores.
+    const css = await page.evaluate(() => ({ dpr: devicePixelRatio, inner: [innerWidth, innerHeight], outer: [outerWidth, outerHeight],
+      screen: [screen.width, screen.height], vv: visualViewport?.scale ?? null }));
+    const info = win('Info');
+    const timeline = samples.map((d, i) => [i * 500, d]).filter(([, d], i) => i === 0 || d !== samples[i - 1]);
+    const diag = { css, client: [info.clientWidth, info.clientHeight], windowDpi: info.windowDpi,
+      physicalOverCss: [info.clientWidth / css.inner[0], info.clientHeight / css.inner[1]], timeline };
     await size(1024, 640); await size(1366, 768);
     for (let i = 0; i < 20; i++) {
       const d = await dprNow();
-      if (Math.abs(d - want) < 0.01) return { followed: true, dpr: d, afterMs: Date.now() - t0, viaResize: true, stuckAt: stuck };
+      if (Math.abs(d - want) < 0.01) return { followed: true, dpr: d, afterMs: Date.now() - t0, viaResize: true, stuckAt: stuck, diag };
       await delay(500);
     }
-    return { followed: false, dpr: await dprNow(), stuckAt: stuck, afterMs: Date.now() - t0, distinct: [...new Set(samples)] };
+    return { followed: false, dpr: await dprNow(), stuckAt: stuck, afterMs: Date.now() - t0, diag };
   };
   v.dpiFollow = [];
 
@@ -174,9 +181,12 @@ export async function v1016Steps(ctx) {
       }, srv.url);
       const state = await until(async () => { const s = await invoke('live_preview_state', { space: 'qa-project' }); return s?.alive && s.nav?.url?.startsWith(srv.url) && !s.nav.loading ? s : null; }, 'página cargada en la WebView2 hija', 20000);
       lp.state = { alive: state.alive, url: state.nav.url };
-      const beacon = await until(async () => srv.beacons.at(-1) ?? null, 'baliza de la página', 10000);
-      // Aislamiento: la página no ve los puentes IPC de Duovra.
-      assert.equal(beacon.tauri, 'undefined', 'la página ve __TAURI_INTERNALS__');
+      const beacon = await until(async () => srv.beacons.at(-1) ?? null, 'baliza de la página', 25000);
+      // Aislamiento: la página no puede usar los puentes IPC de Duovra.
+      // docs/live-preview.md, capa 5: en el marco principal Tauri define __TAURI_INTERNALS__ como no
+      // configurable y sigue visible; lo que se exige es que ninguna orden enviada con él se ejecute.
+      const ipc = JSON.parse(beacon.ipc ?? '{}');
+      assert(Object.keys(ipc).length === 3 && Object.values(ipc).every((r) => r !== 'ok'), 'la página pudo invocar comandos: ' + beacon.ipc);
       assert.equal(beacon.webview, 'false', 'la página ve chrome.webview');
       lp.isolation = beacon;
       await delay(900);
