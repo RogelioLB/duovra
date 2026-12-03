@@ -383,7 +383,17 @@ export async function v1016Steps(ctx) {
     // Al cambiar de sección, Ajustes devuelve el foco a su navegación cuando termina la transición: se
     // espera a que se asiente y se confirma que el foco sigue en el botón antes de pulsar Enter.
     await delay(700);
-    const focusAccount = () => page.evaluate(() => { const b = [...document.querySelectorAll('.settings-dialog button[aria-label^="Activar cuenta"]')].find((x) => x.getClientRects().length && !x.disabled); if (!b) return null; b.focus(); return document.activeElement === b ? b.getAttribute('aria-label') : null; });
+    // Las alternativas viven en el desplegable «Cambiar o gestionar cuentas» (cerrado por defecto): se abre el
+    // de Codex con su resumen, como un usuario, y se usa una alternativa de Codex (la que se restaura al final).
+    const focusAccount = () => page.evaluate(() => {
+      const box = [...document.querySelectorAll('.settings-dialog details.account-management')].at(-1);
+      if (!box) return null;
+      if (!box.open) box.querySelector('summary')?.click();
+      const b = [...box.querySelectorAll('button[aria-label^="Activar cuenta"]')].find((x) => x.getClientRects().length && !x.disabled && !/predeterminada/.test(x.getAttribute('aria-label')));
+      if (!b) return null;
+      b.scrollIntoView({ block: 'center' }); b.focus();
+      return document.activeElement === b ? b.getAttribute('aria-label') : null;
+    });
     const button = await until(focusAccount, 'cuenta alternativa', 8000);
     await delay(250);
     assert.equal(await page.evaluate(() => document.activeElement?.getAttribute('aria-label') ?? null), button, 'el foco no se mantuvo en «Activar cuenta» antes de Enter');
