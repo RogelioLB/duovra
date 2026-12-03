@@ -225,12 +225,19 @@ export async function v1016Steps(ctx) {
           assert(await page.evaluate(() => document.querySelector('.lp-expanded').contains(document.activeElement)), 'el foco salió de la vista ampliada con ' + key);
         }
         const st = await page.evaluate(() => ({ stable: window.__qa16.root === document.querySelector('.lp-root') && window.__qa16.input === document.querySelector('.lp-address input'),
-          isolated: [...document.body.children].filter((el) => el instanceof HTMLElement && !el.classList.contains('lp-expanded') && !el.contains(document.querySelector('.lp-expanded'))).every((el) => el.inert),
+          // Los tooltips (#app-tooltip, sin nada enfocable) acompañan a los controles de la propia vista
+          // ampliada y deben verse; cualquier otro nodo del fondo tiene que quedar inerte.
+          isolated: [...document.body.children].filter((el) => el instanceof HTMLElement && !el.classList.contains('lp-expanded') && !el.contains(document.querySelector('.lp-expanded'))
+            && !(el.getAttribute('role') === 'tooltip' && !el.querySelector('button, input, select, textarea, a[href], [tabindex]'))).every((el) => el.inert),
           // Detalle de lo que no quedó inerte (para distinguir un fondo alcanzable de un nodo decorativo).
           outside: [...document.body.children].filter((el) => el instanceof HTMLElement && !el.classList.contains('lp-expanded') && !el.inert)
             .map((el) => ({ tag: el.tagName, id: el.id, cls: String(el.className).slice(0, 80), hidden: el.getAttribute('aria-hidden'), role: el.getAttribute('role'),
               focusable: el.querySelectorAll('button, input, select, textarea, a[href], [tabindex]:not([tabindex="-1"])').length, text: (el.textContent ?? '').trim().slice(0, 80) })) }));
         assert(st.stable && st.isolated, 'estado/aislamiento de la vista ampliada ' + JSON.stringify(st));
+        // Los tooltips salen con una animación breve: pasado ese tiempo no deben acumularse en el DOM.
+        await delay(600);
+        st.tooltipsAfter = await page.evaluate(() => document.querySelectorAll('[role="tooltip"]').length);
+        assert(st.tooltipsAfter <= 1, 'tooltips acumulados tras el recorrido con Tab: ' + st.tooltipsAfter);
         await delay(700);
         const expanded = await placed('lp-ampliado-' + cycle);
         const live = await invoke('live_preview_state', { space: 'qa-project' });
@@ -239,7 +246,7 @@ export async function v1016Steps(ctx) {
         await until(() => page.evaluate(() => !document.querySelector('.lp-expanded') && document.activeElement?.hasAttribute('data-lp-expand')), 'reducción con foco restaurado', 6000);
         await delay(700);
         const back = await placed('lp-reducido-' + cycle);
-        lp.cycles.push({ expanded: expanded.error, reduced: back.error, stable: st.stable, isolated: st.isolated });
+        lp.cycles.push({ expanded: expanded.error, reduced: back.error, stable: st.stable, isolated: st.isolated, tooltipsDuringTab: st.outside.length, tooltipsAfter: st.tooltipsAfter });
       }
       // Inspección: activar y salir sin perder la página.
       await page.evaluate(() => document.querySelector('.lp-tool-group .lp-tool').click());

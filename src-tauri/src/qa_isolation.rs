@@ -348,7 +348,7 @@ fn lp_space(value: &Value) -> bool {
     value.as_object().is_some_and(|o| o.iter().all(|(k, v)| match k.as_str() {
         "url" => v.as_str().is_some_and(|u| u.is_empty() || loopback_preview(u)),
         "command" => v.as_str().is_some_and(str::is_empty),
-        "viewport" => v.as_object().is_some_and(|vp| vp.len() <= 6 && vp.values().all(|x| x.is_number() || x.as_str().is_some_and(|s| s.len() <= 40))),
+        "viewport" => v.as_object().is_some_and(|vp| vp.len() <= 6 && vp.values().all(|x| x.is_number() || x.is_boolean() || x.as_str().is_some_and(|s| s.len() <= 40))),
         "recent" => v.as_array().is_some_and(|a| a.len() <= 20 && a.iter().all(|u| u.as_str().is_some_and(loopback_preview))),
         _ => false,
     }))
@@ -707,7 +707,7 @@ mod tests {
         assert!(setting_allowed("duo.fallback", &json!({ "reviewer": { "model": "haiku" } })));
         assert!(setting_allowed("ui.density", &json!("compact")) && !setting_allowed("ui.density", &json!({ "x": 1 })));
         let lp = |url: &str, command: &str| json!({ "qa-project": { "url": url, "command": command,
-            "viewport": { "mode": "fill", "device": "", "width": 0, "height": 0 }, "recent": [url] } });
+            "viewport": { "mode": "fill", "device": "desktop", "width": 1440, "height": 900, "landscape": false, "scale": "fit" }, "recent": [url] } });
         assert!(setting_allowed("ui.livePreview", &lp("http://127.0.0.1:5173/", "")));
         assert!(!setting_allowed("ui.livePreview", &lp("http://127.0.0.1:5173/", "npm run dev")));
         assert!(!setting_allowed("ui.livePreview", &lp("https://example.com/", "")));
