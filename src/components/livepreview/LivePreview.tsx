@@ -250,6 +250,7 @@ function useNativeView(space: string, frame: RefObject<HTMLDivElement | null>, a
     }
     let raf = 0;
     let last = '';
+    let watch = 0;
     const timers = new Set<number>();
     // Una WebView nativa siempre se pinta encima del HTML: se oculta mientras un diálogo modal de
     // Duovra está abierto o mientras un menú se superpone a su hueco (no por menús lejanos).
@@ -266,6 +267,12 @@ function useNativeView(space: string, frame: RefObject<HTMLDivElement | null>, a
         const el = frame.current;
         const r = el?.getBoundingClientRect();
         const visible = !!el && !!r && r.width > 2 && r.height > 2 && el.checkVisibility() && !covered(r);
+        // Un diálogo puede desaparecer sin mutación observable: React lo desmonta dentro de #root
+        // tras su animación de salida, después de que `open` ya se midiera. Mientras esté abierto se
+        // vuelve a medir, o la vista nativa seguiría oculta al cerrarlo (Ajustes, Escape).
+        if (!visible && !watch && document.querySelector('dialog[open]:not(#workbench)')) {
+          watch = window.setTimeout(() => { watch = 0; sync(); }, 250);
+        }
         const { device: simulated, zoom: scale } = view.current;
         const b: Bounds | null = visible ? { x: r.left, y: r.top, width: r.width, height: r.height, cssWidth: window.innerWidth, zoom: scale, device: simulated } : null;
         placeToasts(b);
@@ -298,6 +305,7 @@ function useNativeView(space: string, frame: RefObject<HTMLDivElement | null>, a
     return () => {
       resync.current = () => undefined;
       cancelAnimationFrame(raf);
+      window.clearTimeout(watch);
       timers.forEach((t) => window.clearTimeout(t));
       ro.disconnect();
       mo.disconnect();
