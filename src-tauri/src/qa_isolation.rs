@@ -327,11 +327,31 @@ fn setting_allowed(key: &str, value: &Value) -> bool {
         // después contra el catálogo de los fixtures; ninguna clave toca rutas, cuentas ni permisos.
         "duo.modality" | "duo.approval" => value.is_null() || value.is_string(),
         "duo.maxCycles" | "duo.maxMinutes" | "duo.maxRetries" | "duo.tokenBudget" => value.is_null() || value.is_number(),
+        // Live Preview recuerda dirección y recientes por espacio: solo el servidor loopback del
+        // lanzador y nunca un comando de desarrollo (en QA no se ejecuta ninguno).
+        "ui.livePreview" => value.is_null() || value.as_object().is_some_and(|spaces| spaces.len() <= 8 && spaces.values().all(lp_space)),
+        // Borrador del reporte de errores: solo sus campos de texto (nunca captura ni consentimiento).
+        "report.draft" => value.is_null() || value.as_object().is_some_and(|o| o.len() <= 8 && o.iter().all(|(k, v)| match k.as_str() {
+            "title" | "description" | "steps" | "expected" | "category" | "id" => v.as_str().is_some_and(|s| s.len() <= 4000),
+            "attempted" => v.is_boolean(),
+            _ => false,
+        })),
         "duo.architect" | "duo.builder" | "duo.reviewer" => value.is_null() || duo_role(value),
         "duo.fallback" => value.is_null() || value.as_object().is_some_and(|o| o.iter()
             .all(|(k, v)| matches!(k.as_str(), "architect" | "builder" | "reviewer") && (v.is_null() || duo_role(v)))),
         _ => false,
     }
+}
+
+/// Configuración de Live Preview de un espacio (`ui.livePreview`), restringida al contrato QA.
+fn lp_space(value: &Value) -> bool {
+    value.as_object().is_some_and(|o| o.iter().all(|(k, v)| match k.as_str() {
+        "url" => v.as_str().is_some_and(|u| u.is_empty() || loopback_preview(u)),
+        "command" => v.as_str().is_some_and(str::is_empty),
+        "viewport" => v.as_object().is_some_and(|vp| vp.len() <= 6 && vp.values().all(|x| x.is_number() || x.as_str().is_some_and(|s| s.len() <= 40))),
+        "recent" => v.as_array().is_some_and(|a| a.len() <= 20 && a.iter().all(|u| u.as_str().is_some_and(loopback_preview))),
+        _ => false,
+    }))
 }
 
 /// Papel de Duo: `{ model, effort }` con texto corto, sin más campos.
@@ -686,6 +706,15 @@ mod tests {
         assert!(setting_allowed("duo.builder", &json!({ "model": "gpt-6-luna", "effort": null })));
         assert!(setting_allowed("duo.fallback", &json!({ "reviewer": { "model": "haiku" } })));
         assert!(setting_allowed("ui.density", &json!("compact")) && !setting_allowed("ui.density", &json!({ "x": 1 })));
+        let lp = |url: &str, command: &str| json!({ "qa-project": { "url": url, "command": command,
+            "viewport": { "mode": "fill", "device": "", "width": 0, "height": 0 }, "recent": [url] } });
+        assert!(setting_allowed("ui.livePreview", &lp("http://127.0.0.1:5173/", "")));
+        assert!(!setting_allowed("ui.livePreview", &lp("http://127.0.0.1:5173/", "npm run dev")));
+        assert!(!setting_allowed("ui.livePreview", &lp("https://example.com/", "")));
+        assert!(!setting_allowed("ui.livePreview", &json!({ "qa-project": { "url": "", "extra": 1 } })));
+        assert!(setting_allowed("report.draft", &json!({ "title": "t", "description": "", "steps": "", "expected": "", "category": "funcional", "id": "x", "attempted": false })));
+        assert!(!setting_allowed("report.draft", &json!({ "title": "t", "consent": true })));
+        assert!(!setting_allowed("report.draft", &json!({ "title": { "x": 1 } })));
         assert!(setting_allowed("duo.maxCycles", &json!(3)) && setting_allowed("duo.modality", &json!("autonomous")));
         for (key, value) in [("duo.architect", json!({ "model": "haiku", "path": "x.exe" })), ("duo.architect", json!("haiku")),
             ("duo.builder", json!({ "effort": "high" })), ("duo.fallback", json!({ "other": { "model": "x" } })),

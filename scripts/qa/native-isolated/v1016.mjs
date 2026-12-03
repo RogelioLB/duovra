@@ -202,8 +202,10 @@ export async function v1016Steps(ctx) {
       };
       lp.inline = await placed('lp-integrado');
       // Un diálogo de Duovra encima oculta la vista nativa (siempre pinta sobre el HTML).
-      await openSettings();
+      // Sin closeOverlays (cerraría el Workbench): el botón Ajustes del Dock, con Live Preview a la vista.
+      await page.evaluate(() => document.querySelector('nav.dock button[aria-label="Ajustes"]').click());
       await until(() => page.evaluate(() => !!document.querySelector('.settings-dialog[open]')), 'ajustes sobre Live Preview', 8000);
+      assert(await page.evaluate(() => !!document.querySelector('.lp-frame')), 'Ajustes cerró el Workbench: la prueba de ocultación no sería válida');
       await delay(700);
       lp.hiddenUnderDialog = locate('lp-bajo-ajustes');
       assert.equal(lp.hiddenUnderDialog, null, 'la WebView2 hija sigue visible encima de Ajustes');
