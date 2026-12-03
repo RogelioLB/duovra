@@ -197,7 +197,7 @@ try {
     log(`${FROM} ofrece la actualización`, offer);
     if (!offer.invoked) spawnSync('powershell.exe', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', join(here, 'dump.ps1'), '-TargetPid', String(old.child.pid), '-OutPrefix', join(out, 'diagnostico-oferta')], { stdio: 'ignore', timeout: 120_000 });
     const direct = !!offer.name?.startsWith('Actualizar ahora');
-    assert(offer.invoked && (direct || new RegExp(TO.replace(/\./g, '\\.')).test(offer.name)), `El canal público no ofreció ${TO} a ${FROM}: ` + JSON.stringify(offer));
+    assert(offer.invoked && (direct || offer.name?.includes(TO)), `El canal público no ofreció ${TO} a ${FROM}: ` + JSON.stringify(offer));
     // Si 1.0.14 abrió sola el diálogo de novedades, el primer clic ya fue «Actualizar ahora».
     const start = direct ? offer : ps('invoke.ps1', ['-TargetPid', String(old.child.pid), '-PrefixesJson', b64(['Actualizar ahora']), '-TimeoutSeconds', '30'], 90_000);
     log(`${FROM} inicia la actualización`, start);

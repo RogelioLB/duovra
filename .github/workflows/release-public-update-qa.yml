@@ -45,9 +45,12 @@ jobs:
           Add-Content -LiteralPath "$env:WINDIR\System32\drivers\etc\hosts" "`n127.0.0.1 duovra-analytics-ingest.duovra.workers.dev`n127.0.0.1 duovra-bug-reports.duovra.workers.dev`n"
           Clear-DnsClientCache
       - name: Actualizar desde la interfaz por el canal público y comparar los datos
+        shell: pwsh
         env:
-          PREVIOUS: ${{ inputs.previous }}
-        run: node scripts/qa/upgrade/upgrade-1014.mjs old/Duovra-${{ inputs.previous }}-windows-x64-setup.exe --public output/qa/public-update
+          DUOVRA_UPGRADE_FROM: ${{ inputs.previous }}
+        run: |
+          $env:DUOVRA_UPGRADE_TO = (Get-Content package.json -Raw | ConvertFrom-Json).version
+          node scripts/qa/upgrade/upgrade-1014.mjs "old/Duovra-$env:DUOVRA_UPGRADE_FROM-windows-x64-setup.exe" --public output/qa/public-update
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         if: always()
         with:
