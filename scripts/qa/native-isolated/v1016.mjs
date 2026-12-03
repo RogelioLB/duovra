@@ -323,6 +323,9 @@ export async function v1016Steps(ctx) {
     await newChat14('claude');
     await typeComposer('[QA:WIDGET-CLAUDE] Muestra el panel interactivo');
     await sendComposer();
+    // Los widgets se montan al acercarse al viewport (Markdown.tsx, useNearFence): la respuesta termina
+    // desplazada al final, así que se lleva el primero a la vista, como haría el usuario.
+    await until(() => page.evaluate(() => { const m = document.querySelector('.widget-mount'); m?.scrollIntoView({ block: 'center' }); return !!m; }), 'bloque de widget en la respuesta', 20000);
     await until(() => page.evaluate(() => !!document.querySelector('.widget-frame button[aria-label="Abrir vista interactiva en Workbench"]')), 'widget en la respuesta', 20000);
     await page.evaluate(() => document.querySelector('.widget-frame button[aria-label="Abrir vista interactiva en Workbench"]').click());
     await until(() => page.evaluate(() => !!document.querySelector('#workbench[open] .widget-viewer button[aria-label="Ampliar vista"]')), 'widget en Workbench', 10000);
