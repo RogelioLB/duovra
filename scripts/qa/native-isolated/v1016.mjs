@@ -67,14 +67,16 @@ export async function v1016Steps(ctx) {
       composer: r(document.querySelector('.composer')),
       send: r(document.querySelector('.send-btn')),
       agentModelGap: a && m ? Math.round((m.x - a.right) * 100) / 100 : null,
-      titleControlsInside: titleControls.every((b) => b.x >= -0.5 && b.right <= innerWidth + 0.5 && b.y >= -0.5),
+      // Ancho real del viewport (con DPR no entero es fraccionario; innerWidth se redondea).
+      viewport: { w: document.documentElement.getBoundingClientRect().width, h: visualViewport?.height ?? innerHeight },
+      titleControlsOutside: titleControls.filter((b) => !(b.x >= -0.5 && b.y >= -0.5 && b.right <= document.documentElement.getBoundingClientRect().width + 1)),
       titleControls: titleControls.length,
     };
   });
   const checkShell = (s, label) => {
     assert(s.overflowX <= 0 && s.bodyOverflowX <= 0, label + ': desbordamiento horizontal ' + JSON.stringify(s));
     assert(s.dock && Math.abs(s.dock.w - 56) <= 0.5, label + ': Dock ' + JSON.stringify(s.dock));
-    assert(s.titleControlsInside && s.titleControls > 0, label + ': controles de la barra de título fuera de la ventana');
+    assert(s.titleControls > 0 && s.titleControlsOutside.length === 0, label + ': controles de la barra de título fuera de la ventana ' + JSON.stringify({ viewport: s.viewport, inner: [s.width, s.height], dpr: s.dpr, count: s.titleControls, outside: s.titleControlsOutside }));
     if (s.project) assert(s.project.full <= s.project.visible + 1, label + ': proyecto recortado ' + JSON.stringify(s.project));
     if (s.composer) assert(s.composer.bottom <= s.height + 0.5 && s.composer.x >= -0.5 && s.composer.right <= s.width + 0.5, label + ': compositor fuera de la ventana');
     if (s.send) assert(s.send.bottom <= s.height + 0.5 && s.send.right <= s.width + 0.5, label + ': botón Enviar fuera de la ventana');
@@ -140,7 +142,7 @@ export async function v1016Steps(ctx) {
           if (w > workLogical.width || h > workLogical.height) { v.notTested.push({ scale, size: `${w}×${h}`, reason: `no cabe en el área de trabajo lógica ${Math.floor(workLogical.width)}×${Math.floor(workLogical.height)}` }); continue; }
           const sized = await size(w, h);
           const s = await shell();
-          checkShell(s, `${scale} % ${w}×${h}`);
+          try { checkShell(s, `${scale} % ${w}×${h}`); } catch (e) { capture(`fallo-${scale}-${w}x${h}`); throw e; }
           await openSettings();
           await delay(450);
           const settings = await dialogBox('.settings-dialog[open]');
