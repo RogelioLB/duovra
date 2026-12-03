@@ -270,6 +270,12 @@ impl Session {
             let key = args["key"].as_str().unwrap_or_default();
             ensure!(setting_allowed(key, &args["value"]), "QA: ajuste no autorizado");
         }
+        // Live Preview (QA nativa 1.0.16): solo la WebView2 hija integrada hacia el servidor loopback del
+        // lanzador; nunca el navegador externo, otra dirección ni el lanzamiento de servidores.
+        if matches!(command, "live_preview_open" | "live_preview_port_open") {
+            ensure!(loopback_preview(args["url"].as_str().unwrap_or_default()), "QA: Live Preview solo en loopback");
+            ensure!(!args["external"].as_bool().unwrap_or(false), "QA: Live Preview externo no autorizado");
+        }
         self.safe_attachments(&args["attachments"])?;
         self.safe_attachments(&args["paths"])?;
         self.safe_attachments(&args["request"]["attachments"])?;
@@ -346,7 +352,16 @@ fn allowed(command: &str) -> bool {
         "set_context_prefs" | "usage_summary" | "run_insights" | "insights_usage" |
         "insights_timeline" | "inspect_attachments" | "check_update" | "live_preview_state" |
         "live_preview_server" | "live_preview_console" | "live_preview_network" |
+        "live_preview_open" | "live_preview_bounds" | "live_preview_action" | "live_preview_close" |
+        "live_preview_clear" | "live_preview_inspect" | "live_preview_select_relative" |
+        "live_preview_port_open" | "live_preview_focus_main" |
         "duo_start" | "duo_action" | "duo_list" | "duo_recent" | "set_conversation_duo")
+}
+
+/// Dirección de Live Preview admitida en la QA aislada: `http://127.0.0.1:<puerto>`, sin credenciales.
+fn loopback_preview(url: &str) -> bool {
+    url.parse::<tauri::Url>().is_ok_and(|u| u.scheme() == "http" && u.host_str() == Some("127.0.0.1")
+        && u.port().is_some() && u.username().is_empty() && u.password().is_none())
 }
 
 fn before_activation(command: &str) -> bool {
@@ -650,7 +665,8 @@ mod tests {
     #[test]
     fn contrato_qa_impide_mutar_las_fronteras_de_aislamiento() {
         for cmd in ["create_project", "worktree_import", "import_sessions", "add_account", "remove_account", "start_login",
-            "backup_confirm_restore", "submit_report", "install_update", "live_preview_open_external", "live_preview_server_start"] {
+            "backup_confirm_restore", "submit_report", "install_update", "live_preview_open_external", "live_preview_server_start",
+            "live_preview_detach", "live_preview_capture", "live_preview_save_capture", "live_preview_emulate"] {
             assert!(!allowed(cmd), "{cmd}");
         }
         for cmd in ["bootstrap", "submit_message", "enqueue_message", "respond_approval", "qa_attestation"] { assert!(allowed(cmd)); }
@@ -674,6 +690,12 @@ mod tests {
             assert!(!before_activation(cmd));
         }
         for cmd in ["qa_attestation", "qa_ready", "qa_activate"] { assert!(before_activation(cmd)); }
+        // Live Preview integrado solo hacia el servidor loopback del lanzador.
+        assert!(loopback_preview("http://127.0.0.1:41234/") && loopback_preview("http://127.0.0.1:5173/app?x=1"));
+        for url in ["https://127.0.0.1:41234/", "http://localhost:41234/", "http://127.0.0.1/", "http://a@127.0.0.1:1/",
+            "http://127.0.0.2:41234/", "http://duovra-qa.invalid:80/", "file:///C:/x.html", ""] {
+            assert!(!loopback_preview(url), "{url}");
+        }
         assert!(origin_allowed(&"http://tauri.localhost/index.html".parse().unwrap()));
         for url in ["http://tauri.localhost.invalid", "https://tauri.localhost", "http://tauri.localhost:9333", "http://a@tauri.localhost"] {
             assert!(!origin_allowed(&url.parse().unwrap()));

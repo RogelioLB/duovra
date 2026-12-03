@@ -17,6 +17,7 @@ import { connectBridge } from './bridge.mjs';
 import { assertProviderRun } from './provider-oracle.mjs';
 import { finalStatus } from './cleanup-contract.mjs';
 import { advanceWatchdog } from '../managed-watchdog.mjs';
+import { v1016Steps } from './v1016.mjs';
 
 const here=dirname(fileURLToPath(import.meta.url)), root=resolve(here,'../../..');
 // Build QA: perfil debug sobre la caché incremental del worktree (mismas dependencias que la suite
@@ -35,9 +36,9 @@ validateTicket(preflight,{root,parentPid:process.ppid});
 const criticalFloor=mode==='build'?384:512;
 assert(preflight.profile==='standard'&&preflight.operation===mode&&freemem()>=criticalFloor*1024**2,'QA: preflight incompatible o memoria crítica');
 const git=args=>execFileSync('git',args,{cwd:root,encoding:'utf8',windowsHide:true}).trim();
-// 1.0.15: rama de Security & Simplicity sobre la base acreditada (main 4d2b3f9). La procedencia del
+// 1.0.16: rama de Clarity & Refinement sobre la base acreditada (main 4d2b3f9). La procedencia del
 // binario la acredita el resumen de fuentes (sourceDigest) del build propio, no un commit fijo.
-assert(git(['branch','--show-current'])==='feat/duovra-1.0.15','QA: worktree no autorizado');
+assert(git(['branch','--show-current'])==='feat/duovra-1.0.16','QA: worktree no autorizado');
 execFileSync('git',['merge-base','--is-ancestor','4d2b3f9','HEAD'],{cwd:root,windowsHide:true});
 assert(realpathSync(git(['rev-parse','--show-toplevel']))===realpathSync(root));
 const hashFile=async path=>{
@@ -877,6 +878,10 @@ try {
       // Se retira el adjunto para no arrastrarlo a otros pasos.
       await page.evaluate(()=>document.querySelector('.attach-chip button, .attach-chip [aria-label^="Quitar"]')?.click());
     });
+    // ---------------- 1.0.16 · Clarity & Refinement: DPI, ventana, Live Preview y visores nativos ----------------
+    await v1016Steps({step,page,invoke,until,result,out,evidence,here,closeOverlays,openSettings,settingsNav,closeSettings,
+      newChat14,newDuoChat,typeComposer,sendComposer,clickText});
+    persist();
     result.status='native-smoke-passed';
   }
 } catch(error) {

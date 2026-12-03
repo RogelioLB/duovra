@@ -40,6 +40,10 @@ jobs:
         with:
           workspaces: src-tauri
           key: qa-native
+      # 1.0.16: pantalla real del runner y escalas de Windows que admite (la matriz de DPI nativo las usa).
+      - name: Pantalla del runner y escalas admitidas
+        shell: pwsh
+        run: powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts/qa/native-isolated/display-scale.ps1 -Action Get
       - run: npm ci
       # `generate_context!` exige la interfaz compilada (frontendDist) también para calentar Cargo.
       - run: npm run build

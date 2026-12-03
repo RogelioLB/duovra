@@ -54,16 +54,17 @@ async function catalogGate() {
 // DUO-OK (aprueba), DUO-CYCLE (la 1.ª revisión pide corregir), DUO-ALWAYS (siempre pide corregir),
 // DUO-HOLD (la construcción espera `DUO-HOLD-BUILD.release`), DUO-BLOCK (decisión bloqueante) y
 // DUO-BADPLAN (plan sin bloque). La fase se deduce del último marcador de Duovra en el mensaje.
+// 1.0.16 · DUO-LONG: objetivo extenso con una restricción final (resumen recortado junto a la decisión).
 const duoCount = (name) => { const f = join(root, 'duo-' + name + '.count'); const n = (existsSync(f) ? Number(readFileSync(f, 'utf8')) : 0) + 1; writeFileSync(f, String(n)); return n; };
 const duoPhase = (text) => [['format', 'Corrección de formato'], ['plan', 'Fase de planificación'], ['build', 'Fase de construcción'],
   ['review', 'Fase de revisión'], ['fix', 'Ciclo de corrección']].map(([k, m]) => [k, text.lastIndexOf(m)]).sort((a, b) => b[1] - a[1]).find(([, i]) => i >= 0)?.[0] ?? null;
 const duoFence = (name, value) => '```' + name + '\n' + JSON.stringify(value) + '\n```';
 const duoPlan = (tag) => ({
-  contract: 'duovra.duo.plan/1', objective: 'Crear hola.txt con un saludo', scope: { in: ['hola.txt'], out: ['Cualquier otro archivo'] },
+  contract: 'duovra.duo.plan/1', objective: tag === 'DUO-LONG' ? 'Crear hola.txt con un saludo. ' + 'Mantener los datos del usuario y las acciones existentes. '.repeat(8) + 'Restricción final: no publicar ni eliminar archivos.' : 'Crear hola.txt con un saludo', scope: { in: ['hola.txt'], out: ['Cualquier otro archivo'] },
   functionalRequirements: [{ id: 'FR1', text: 'hola.txt contiene un saludo con signo de exclamación' }], technicalRequirements: [],
   constraints: ['Sin dependencias nuevas'], architectureDecisions: [], relevantFiles: [{ path: 'hola.txt', reason: 'archivo nuevo' }],
   phases: [{ id: 'P1', title: 'Archivo', tasks: [{ id: 'T1', title: 'Crear hola.txt', files: ['hola.txt'] }] }],
-  acceptanceCriteria: [{ id: 'AC1', text: 'Existe hola.txt con «hola!»' }], tests: [{ id: 'X1', description: 'Comprobar el contenido', command: 'npm test' }],
+  acceptanceCriteria: [{ id: 'AC1', text: 'Existe hola.txt con «hola!»' }, ...(tag === 'DUO-LONG' ? Array.from({ length: 14 }, (_, i) => ({ id: 'AC' + (i + 2), text: 'Criterio de aceptación ' + (i + 2) + ': conservar el comportamiento aprobado.' })) : [])], tests: [{ id: 'X1', description: 'Comprobar el contenido', command: 'npm test' }],
   risks: [], edgeCases: [], forbiddenOperations: ['git push'], completionConditions: ['AC1 cumplido'],
   pendingDecisions: tag === 'DUO-BLOCK' ? [{ question: '¿Saludo en español o en inglés?', blocking: true }] : [],
 });

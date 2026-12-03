@@ -1,0 +1,353 @@
+// QA nativa 1.0.16 (Clarity & Refinement) en la aplicación compilada: Tauri + WebView2 reales en Windows.
+// Lo que Chromium no podía acreditar: escalado REAL del monitor (WM_DPICHANGED, no emulación de
+// viewport), tamaño físico de la ventana, la WebView2 hija de Live Preview (dónde pinta de verdad,
+// aislamiento IPC y ocultación bajo diálogos), visores ampliados, foco con teclado y diálogos centrados.
+// Solo fixtures locales (ningún proveedor real) y la ventana del PID propio.
+import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
+import { createServer } from 'node:http';
+import { join, basename } from 'node:path';
+import { setTimeout as delay } from 'node:timers/promises';
+
+const MAGENTA = 'FF00AA';
+const PAGE = `<!doctype html><html lang="es"><head><meta charset="utf-8"><title>Fixture QA 1.0.16</title>
+<style>html,body{margin:0;height:100%;background:#ff00aa;color:#fff;font:16px system-ui}main{padding:24px}</style></head>
+<body><main><h1 id="fixture">Live Preview nativo · fixture</h1><p>Página local servida por el lanzador QA.</p></main>
+<script>fetch('/beacon?tauri='+(typeof window.__TAURI_INTERNALS__)+'&webview='+(!!(window.chrome&&window.chrome.webview))+'&dpr='+devicePixelRatio).catch(()=>{});</script>
+</body></html>`;
+
+/** Servidor loopback propio del lanzador: la única dirección que admite el contrato QA para Live Preview. */
+export async function previewServer() {
+  const beacons = [];
+  const server = createServer((req, res) => {
+    const url = new URL(req.url, 'http://127.0.0.1');
+    if (url.pathname === '/beacon') { beacons.push(Object.fromEntries(url.searchParams)); res.writeHead(204).end(); return; }
+    if (url.pathname === '/favicon.ico') { res.writeHead(404).end(); return; }
+    res.writeHead(200, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' }).end(PAGE);
+  });
+  await new Promise((res, rej) => { server.once('error', rej); server.listen(0, '127.0.0.1', res); });
+  return { url: `http://127.0.0.1:${server.address().port}/`, beacons, close: () => new Promise((r) => server.close(r)) };
+}
+
+export async function v1016Steps(ctx) {
+  const { step, page, invoke, until, result, out, evidence, here, closeOverlays, openSettings, settingsNav, closeSettings,
+    newChat14, newDuoChat, typeComposer, sendComposer, clickText } = ctx;
+  const pid = result.pid;
+  const v = result.v1016 = { notTested: [] };
+  const prefix = join(out, basename(evidence, '.json') + '-1016-');
+  const shot = (name) => page.screenshot({ path: prefix + name + '.png' });
+  const ps = (script, args, ms = 60000) => JSON.parse(execFileSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', join(here, script), ...args],
+    { encoding: 'utf8', timeout: ms, windowsHide: true }).trim().split(/\r?\n/).at(-1));
+  const win = (action, extra = []) => ps('window.ps1', ['-TargetPid', String(pid), '-Action', action, ...extra]);
+  const display = (action, extra = []) => ps('display-scale.ps1', ['-Action', action, ...extra], 90000);
+  const capture = (name) => win('Capture', ['-Out', prefix + name + '.png']);
+  const locate = (name) => win('Locate', ['-Color', MAGENTA, '-Out', prefix + name + '.png']).found;
+  const size = async (w, h) => {
+    const info = win('Size', ['-Width', String(w), '-Height', String(h)]);
+    // La ventana puede no admitir el tamaño (área de trabajo); se acepta el CSS que resulte y se registra.
+    await until(async () => { const m = await page.evaluate(() => [innerWidth, innerHeight]); return Math.abs(m[0] - w) <= 2 && Math.abs(m[1] - h) <= 2; }, `ventana ${w}×${h}`, 8000)
+      .catch(() => null);
+    await delay(350);
+    return info;
+  };
+  // Geometría de la interfaz real: reflujo, barra de título, Dock y compositor.
+  const shell = () => page.evaluate(() => {
+    const r = (el) => { if (!el) return null; const b = el.getBoundingClientRect(); return { x: b.x, y: b.y, w: b.width, h: b.height, right: b.right, bottom: b.bottom }; };
+    const project = document.querySelector('.capsule-project');
+    const agent = document.querySelector('.agent-btn'), model = document.querySelector('.model-btn');
+    const a = r(agent), m = r(model);
+    const titleControls = [...document.querySelectorAll('.titlebar button, header button')].filter((b) => b.getClientRects().length).map(r);
+    return {
+      dpr: devicePixelRatio, width: innerWidth, height: innerHeight,
+      overflowX: document.documentElement.scrollWidth - document.documentElement.clientWidth,
+      bodyOverflowX: document.body.scrollWidth - document.body.clientWidth,
+      dock: r(document.querySelector('nav.dock')),
+      project: project ? { visible: project.clientWidth, full: project.scrollWidth, text: project.textContent } : null,
+      capsule: r(document.querySelector('.title-capsule')),
+      composer: r(document.querySelector('.composer')),
+      send: r(document.querySelector('.send-btn')),
+      agentModelGap: a && m ? Math.round((m.x - a.right) * 100) / 100 : null,
+      titleControlsInside: titleControls.every((b) => b.x >= -0.5 && b.right <= innerWidth + 0.5 && b.y >= -0.5),
+      titleControls: titleControls.length,
+    };
+  });
+  const checkShell = (s, label) => {
+    assert(s.overflowX <= 0 && s.bodyOverflowX <= 0, label + ': desbordamiento horizontal ' + JSON.stringify(s));
+    assert(s.dock && Math.abs(s.dock.w - 56) <= 0.5, label + ': Dock ' + JSON.stringify(s.dock));
+    assert(s.titleControlsInside && s.titleControls > 0, label + ': controles de la barra de título fuera de la ventana');
+    if (s.project) assert(s.project.full <= s.project.visible + 1, label + ': proyecto recortado ' + JSON.stringify(s.project));
+    if (s.composer) assert(s.composer.bottom <= s.height + 0.5 && s.composer.x >= -0.5 && s.composer.right <= s.width + 0.5, label + ': compositor fuera de la ventana');
+    if (s.send) assert(s.send.bottom <= s.height + 0.5 && s.send.right <= s.width + 0.5, label + ': botón Enviar fuera de la ventana');
+    if (s.agentModelGap !== null) assert(s.agentModelGap >= 0, label + ': Agente y Modelo se solapan ' + s.agentModelGap);
+  };
+  // Diálogo abierto centrado y dentro de la ventana.
+  const dialogBox = (selector) => page.evaluate((sel) => {
+    const d = document.querySelector(sel); if (!d) return null; const b = d.getBoundingClientRect();
+    return { x: b.x, y: b.y, w: b.width, h: b.height, dx: Math.abs(b.x + b.width / 2 - innerWidth / 2), dy: Math.abs(b.y + b.height / 2 - innerHeight / 2),
+      inside: b.x >= -0.5 && b.y >= -0.5 && b.right <= innerWidth + 0.5 && b.bottom <= innerHeight + 0.5, vw: innerWidth, vh: innerHeight };
+  }, selector);
+
+  // ---------------- DPI nativo + tamaños de ventana + reflujo ----------------
+  await step('1.0.16 · DPI nativo de Windows, ventanas pequeñas y reflujo', async () => {
+    await closeOverlays();
+    await newChat14('claude');
+    const before = display('Get');
+    const max = display('Max');
+    v.display = { before, max };
+    const matrix = [];
+    try {
+      for (const scale of [100, 125, 150, 200]) {
+        if (!max.available.includes(scale)) { v.notTested.push({ scale, reason: `el monitor del runner (${max.width}×${max.height}) solo admite ${max.available.join('/')} %` }); continue; }
+        const set = display('Set', ['-Scale', String(scale)]);
+        assert(set.applied, 'Windows no aplicó la escala ' + scale + ': ' + JSON.stringify(set));
+        const dpi = Math.round(96 * scale / 100);
+        const wInfo = await until(async () => { const i = win('Info'); return i.windowDpi === dpi ? i : null; }, 'DPI de la ventana ' + scale + ' %', 15000);
+        const dpr = await until(async () => { const d = await page.evaluate(() => devicePixelRatio); return Math.abs(d - scale / 100) < 0.01 ? d : null; }, 'devicePixelRatio ' + scale + ' %', 15000);
+        const workLogical = { width: wInfo.work.width / (scale / 100), height: wInfo.work.height / (scale / 100) };
+        for (const [w, h] of [[1366, 768], [1024, 640], [760, 520]]) {
+          if (w > workLogical.width || h > workLogical.height) { v.notTested.push({ scale, size: `${w}×${h}`, reason: `no cabe en el área de trabajo lógica ${Math.floor(workLogical.width)}×${Math.floor(workLogical.height)}` }); continue; }
+          const sized = await size(w, h);
+          const s = await shell();
+          checkShell(s, `${scale} % ${w}×${h}`);
+          await openSettings();
+          await delay(450);
+          const settings = await dialogBox('.settings-dialog[open]');
+          assert(settings && settings.inside && settings.dx <= 1 && settings.dy <= 1, `Ajustes ${scale} % ${w}×${h}: ` + JSON.stringify(settings));
+          if (w === 760) await shot(`ajustes-${scale}-${w}x${h}`);
+          await closeSettings();
+          if (w === 760 || w === 1366) capture(`shell-${scale}-${w}x${h}`);
+          matrix.push({ scale, size: `${w}×${h}`, dpr, windowDpi: sized.windowDpi, physical: `${sized.clientWidth}×${sized.clientHeight}`, css: `${s.width}×${s.height}`,
+            project: s.project, agentModelGap: s.agentModelGap, settingsCenter: [settings.dx, settings.dy] });
+        }
+      }
+    } finally {
+      try { display('Set', ['-Scale', '100']); } catch (e) { v.restoreError = String(e); }
+      await until(async () => (await page.evaluate(() => devicePixelRatio)) === 1, 'restauración al 100 %', 15000).catch(() => null);
+      await size(1360, 768);
+    }
+    v.dpi = matrix;
+    assert(matrix.some((m) => m.scale !== 100), 'ninguna escala distinta de 100 % disponible: DPI nativo no acreditado');
+  });
+
+  // ---------------- Live Preview nativo ----------------
+  await step('1.0.16 · Live Preview nativo: colocación física, ampliación, foco, aislamiento y diálogos', async () => {
+    const srv = await previewServer();
+    const lp = v.livePreview = {};
+    try {
+      await closeOverlays();
+      await size(1366, 768);
+      await page.evaluate(() => document.querySelector('#workbench-toggle')?.click());
+      await until(() => page.evaluate(() => !!document.querySelector('#workbench[open]')), 'Workbench abierto', 8000);
+      await until(() => clickText('#workbench [role="tab"]', /^Live Preview$/), 'pestaña Live Preview', 8000);
+      await until(() => page.evaluate(() => !!document.querySelector('.lp-address input')), 'dirección de Live Preview', 10000);
+      await page.evaluate((url) => {
+        const input = document.querySelector('.lp-address input'); input.focus();
+        Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(input, url);
+        input.dispatchEvent(new Event('input', { bubbles: true }));
+        input.closest('form').requestSubmit();
+      }, srv.url);
+      const state = await until(async () => { const s = await invoke('live_preview_state', { space: 'qa-project' }); return s?.alive && s.nav?.url?.startsWith(srv.url) && !s.nav.loading ? s : null; }, 'página cargada en la WebView2 hija', 20000);
+      lp.state = { alive: state.alive, url: state.nav.url };
+      const beacon = await until(async () => srv.beacons.at(-1) ?? null, 'baliza de la página', 10000);
+      // Aislamiento: la página no ve los puentes IPC de Duovra.
+      assert.equal(beacon.tauri, 'undefined', 'la página ve __TAURI_INTERNALS__');
+      assert.equal(beacon.webview, 'false', 'la página ve chrome.webview');
+      lp.isolation = beacon;
+      await delay(900);
+      // Dónde pinta realmente la WebView2 hija frente al hueco del DOM (px físicos).
+      const placed = async (label) => {
+        const frame = await page.evaluate(() => { const b = document.querySelector('.lp-frame').getBoundingClientRect(); return { x: b.x * devicePixelRatio, y: b.y * devicePixelRatio, w: b.width * devicePixelRatio, h: b.height * devicePixelRatio, dpr: devicePixelRatio }; });
+        const found = await until(async () => locate(label) ?? null, 'WebView2 hija visible · ' + label, 8000);
+        const err = Math.max(Math.abs(found.x - frame.x), Math.abs(found.y - frame.y), Math.abs(found.width - frame.w), Math.abs(found.height - frame.h));
+        assert(err <= 3, `${label}: la WebView2 hija no coincide con su hueco (error ${err.toFixed(1)} px) ` + JSON.stringify({ frame, found }));
+        return { frame, found, error: Math.round(err * 10) / 10 };
+      };
+      lp.inline = await placed('lp-integrado');
+      // Un diálogo de Duovra encima oculta la vista nativa (siempre pinta sobre el HTML).
+      await page.keyboard.press('Control+Comma');
+      await until(() => page.evaluate(() => !!document.querySelector('.settings-dialog[open]')), 'ajustes sobre Live Preview', 8000);
+      await delay(700);
+      lp.hiddenUnderDialog = locate('lp-bajo-ajustes');
+      assert.equal(lp.hiddenUnderDialog, null, 'la WebView2 hija sigue visible encima de Ajustes');
+      await page.keyboard.press('Escape');
+      await until(() => page.evaluate(() => !document.querySelector('.settings-dialog[open]')), 'cierre de ajustes', 5000);
+      await delay(700);
+      lp.afterDialog = await placed('lp-tras-ajustes');
+      // Ampliación: foco al control, Tab/Mayús+Tab dentro, fondo inerte, estado conservado y recolocación nativa.
+      const identity = await page.evaluate(() => { window.__qa16 = { root: document.querySelector('.lp-root'), input: document.querySelector('.lp-address input') }; return true; });
+      assert(identity);
+      lp.cycles = [];
+      for (let cycle = 0; cycle < 2; cycle++) {
+        await page.evaluate(() => document.querySelector('[data-lp-expand]').click());
+        await until(() => page.evaluate(() => !!document.querySelector('.lp-expanded') && document.activeElement?.hasAttribute('data-lp-expand')), 'vista ampliada con foco', 6000);
+        for (const key of [...Array(14).fill('Tab'), ...Array(14).fill('Shift+Tab')]) {
+          await page.keyboard.press(key);
+          assert(await page.evaluate(() => document.querySelector('.lp-expanded').contains(document.activeElement)), 'el foco salió de la vista ampliada con ' + key);
+        }
+        const st = await page.evaluate(() => ({ stable: window.__qa16.root === document.querySelector('.lp-root') && window.__qa16.input === document.querySelector('.lp-address input'),
+          isolated: [...document.body.children].filter((el) => el instanceof HTMLElement && !el.classList.contains('lp-expanded') && !el.contains(document.querySelector('.lp-expanded'))).every((el) => el.inert) }));
+        assert(st.stable && st.isolated, 'estado/aislamiento de la vista ampliada ' + JSON.stringify(st));
+        await delay(700);
+        const expanded = await placed('lp-ampliado-' + cycle);
+        const live = await invoke('live_preview_state', { space: 'qa-project' });
+        assert(live.alive && live.nav.url.startsWith(srv.url), 'la página se recargó o perdió al ampliar');
+        await page.keyboard.press('Escape');
+        await until(() => page.evaluate(() => !document.querySelector('.lp-expanded') && document.activeElement?.hasAttribute('data-lp-expand')), 'reducción con foco restaurado', 6000);
+        await delay(700);
+        const back = await placed('lp-reducido-' + cycle);
+        lp.cycles.push({ expanded: expanded.error, reduced: back.error, stable: st.stable, isolated: st.isolated });
+      }
+      // Inspección: activar y salir sin perder la página.
+      await page.evaluate(() => document.querySelector('.lp-tool-group .lp-tool').click());
+      await until(async () => (await invoke('live_preview_state', { space: 'qa-project' })).inspecting === true, 'inspección activada', 6000);
+      await page.evaluate(() => document.querySelector('.lp-tool-group .lp-tool').click());
+      await until(async () => (await invoke('live_preview_state', { space: 'qa-project' })).inspecting === false, 'inspección desactivada', 6000);
+      lp.inspection = true;
+      // A 150 % (si el runner lo admite) la colocación sigue siendo exacta con la vista abierta.
+      const scales = v.display?.max?.available ?? [];
+      const dyn = scales.includes(150) ? 150 : scales.includes(125) ? 125 : null;
+      if (dyn) {
+        display('Set', ['-Scale', String(dyn)]);
+        await until(async () => Math.abs((await page.evaluate(() => devicePixelRatio)) - dyn / 100) < 0.01, 'DPI con Live Preview abierto', 15000);
+        await size(1024, 640);
+        await delay(1200);
+        lp.atScale = { scale: dyn, ...(await placed('lp-' + dyn)) };
+        display('Set', ['-Scale', '100']);
+        await until(async () => (await page.evaluate(() => devicePixelRatio)) === 1, 'vuelta al 100 %', 15000);
+        await size(1366, 768);
+      } else v.notTested.push({ area: 'Live Preview con cambio de escala', reason: 'sin escala distinta de 100 % en el runner' });
+      // Cerrar Workbench oculta la vista nativa.
+      await page.evaluate(() => document.querySelector('#workbench-toggle')?.click());
+      await until(() => page.evaluate(() => !document.querySelector('#workbench[open]')), 'Workbench cerrado', 6000);
+      await delay(700);
+      lp.hiddenWithWorkbenchClosed = locate('lp-workbench-cerrado');
+      assert.equal(lp.hiddenWithWorkbenchClosed, null, 'la WebView2 hija queda visible con Workbench cerrado');
+      await invoke('live_preview_close', { space: 'qa-project' });
+    } finally {
+      await srv.close();
+    }
+  });
+
+  // ---------------- Visores ampliados ----------------
+  await step('1.0.16 · visores: ampliar/volver sin perder estado, centrado y foco', async () => {
+    await closeOverlays();
+    await size(1366, 768);
+    await newChat14('claude');
+    await typeComposer('[QA:VISUAL-CLAUDE] Muestra el panel');
+    await sendComposer();
+    await until(() => page.evaluate(() => [...document.querySelectorAll('button.code-copy')].some((b) => /Vista previa/.test(b.textContent))), 'visuales en la respuesta', 20000);
+    await page.evaluate(() => [...document.querySelectorAll('button.code-copy')].find((b) => /Vista previa/.test(b.textContent)).click());
+    await until(() => page.evaluate(() => !!document.querySelector('#workbench[open] .visual-embedded')), 'visor en Workbench', 10000);
+    const sizes = [];
+    for (const [w, h] of [[760, 520], [1366, 768]]) {
+      await size(w, h);
+      await page.evaluate(() => { window.__qa16v = { dialog: document.querySelector('.visual-embedded'), first: document.querySelector('.visual-embedded .visual-viewer') }; });
+      await page.evaluate(() => [...document.querySelectorAll('.visual-embedded button[aria-label="Ampliar vista"]')][0].click());
+      await until(() => page.evaluate(() => !!document.querySelector('.visual-expanded') && document.activeElement?.hasAttribute('data-collapse-visual')), 'visor ampliado con foco', 6000);
+      const box = await dialogBox('.visual-expanded');
+      const stable = await page.evaluate(() => window.__qa16v.dialog === document.querySelector('.visual-expanded') && window.__qa16v.first === document.querySelector('.visual-expanded .visual-viewer'));
+      assert(box.inside && box.dx <= 1 && box.dy <= 1 && stable, `visor ampliado ${w}×${h}: ` + JSON.stringify({ box, stable }));
+      for (const key of ['Tab', 'Tab', 'Tab', 'Shift+Tab', 'Shift+Tab', 'Shift+Tab']) {
+        await page.keyboard.press(key);
+        assert(await page.evaluate(() => document.querySelector('.visual-expanded').contains(document.activeElement)), 'foco fuera del visor ampliado');
+      }
+      await shot(`visor-ampliado-${w}x${h}`);
+      await page.keyboard.press('Escape');
+      await until(() => page.evaluate(() => !!document.querySelector('.visual-embedded') && document.activeElement?.getAttribute('aria-label') === 'Ampliar vista'), 'vuelta con foco al control', 6000);
+      assert(await page.evaluate(() => window.__qa16v.dialog === document.querySelector('.visual-embedded')), 'el visor se recreó al volver');
+      sizes.push({ size: `${w}×${h}`, center: [box.dx, box.dy], stable });
+    }
+    // Widget: la misma acción en el visor interactivo.
+    await closeOverlays();
+    await newChat14('claude');
+    await typeComposer('[QA:WIDGET-CLAUDE] Muestra el panel interactivo');
+    await sendComposer();
+    await until(() => page.evaluate(() => !!document.querySelector('.widget-frame button[aria-label="Abrir vista interactiva en Workbench"]')), 'widget en la respuesta', 20000);
+    await page.evaluate(() => document.querySelector('.widget-frame button[aria-label="Abrir vista interactiva en Workbench"]').click());
+    await until(() => page.evaluate(() => !!document.querySelector('#workbench[open] .widget-viewer button[aria-label="Ampliar vista"]')), 'widget en Workbench', 10000);
+    await page.evaluate(() => { window.__qa16w = document.querySelector('.widget-viewer'); document.querySelector('.widget-viewer button[aria-label="Ampliar vista"]').click(); });
+    await until(() => page.evaluate(() => document.activeElement?.hasAttribute('data-collapse-visual')), 'widget ampliado con foco', 6000);
+    const widget = await page.evaluate(() => { const d = document.querySelector('.widget-viewer').closest('dialog'); const b = (d ?? document.querySelector('.widget-viewer')).getBoundingClientRect();
+      return { same: window.__qa16w === document.querySelector('.widget-viewer'), dx: Math.abs(b.x + b.width / 2 - innerWidth / 2), dy: Math.abs(b.y + b.height / 2 - innerHeight / 2) }; });
+    assert(widget.same && widget.dx <= 1 && widget.dy <= 1, 'widget ampliado: ' + JSON.stringify(widget));
+    await page.keyboard.press('Escape');
+    await until(() => page.evaluate(() => document.activeElement?.getAttribute('aria-label') === 'Ampliar vista'), 'widget reducido con foco', 6000);
+    v.viewers = { visual: sizes, widget };
+    await closeOverlays();
+  });
+
+  // ---------------- Duo: objetivo extenso junto a la decisión ----------------
+  await step('1.0.16 · Duo: objetivo completo junto a la aprobación, teclado y Escape', async () => {
+    await closeOverlays();
+    await size(1024, 640);
+    await invoke('set_setting', { key: 'duo.approval', value: 'manual' });
+    await newDuoChat();
+    const marker = 'QA-DUO-LONG-' + crypto.randomUUID();
+    await typeComposer('[QA:DUO-LONG] Crea hola.txt con un saludo · ' + marker);
+    await sendComposer();
+    const cid = await until(async () => (await invoke('search_conversations', { query: marker })).find((r) => r.conversationId)?.conversationId, 'conversación Duo', 15000);
+    await until(async () => { const r = (await invoke('duo_list', { conversationId: cid })).at(-1); return r?.run.state === 'awaitingApproval' ? r : null; }, 'plan a la espera de aprobación', 40000);
+    await page.evaluate(() => document.querySelector('.duo-actions')?.scrollIntoView({ block: 'end' }));
+    const read = await until(() => page.evaluate(() => { const b = [...document.querySelectorAll('button')].find((x) => x.textContent.trim() === 'Leer objetivo completo'); if (!b) { document.querySelector('.duo-actions')?.scrollIntoView({ block: 'end' }); return null; } return true; }), 'acción «Leer objetivo completo»', 10000);
+    assert(read);
+    await page.evaluate(() => [...document.querySelectorAll('button')].find((x) => x.textContent.trim() === 'Leer objetivo completo').focus());
+    await page.keyboard.press('Enter');
+    await until(() => page.evaluate(() => document.activeElement?.classList.contains('duo-full-objective')), 'objetivo completo con foco', 6000);
+    const full = await page.evaluate(() => { const el = document.querySelector('.duo-full-objective'); el.scrollTop = el.scrollHeight; return { text: el.textContent.trim().slice(-60), end: el.scrollTop + el.clientHeight >= el.scrollHeight - 1 }; });
+    assert(full.end && full.text.endsWith('Restricción final: no publicar ni eliminar archivos.'), 'restricción final: ' + JSON.stringify(full));
+    await shot('duo-objetivo');
+    await page.keyboard.press('Escape');
+    await until(() => page.evaluate(() => document.activeElement?.textContent?.trim() === 'Leer objetivo completo'), 'foco devuelto tras Escape', 6000);
+    const run = (await invoke('duo_list', { conversationId: cid })).at(-1);
+    await invoke('duo_action', { runId: run.run.id, action: 'cancel' }).catch(() => null);
+    v.duo = { objectiveEnd: full.text, focusRestored: true };
+    await size(1360, 768);
+  });
+
+  // ---------------- Cuentas y cuota en Ajustes ----------------
+  await step('1.0.16 · cuentas: activar con teclado, foco al resumen y cuota complementaria', async () => {
+    const previous = (await invoke('bootstrap')).settings['accounts.active.codex'] ?? null;
+    await openSettings();
+    await until(() => settingsNav(/^Cuentas y uso$/), 'Cuentas y uso', 6000);
+    const button = await until(() => page.evaluate(() => { const b = [...document.querySelectorAll('.settings-dialog button[aria-label^="Activar cuenta"]')].find((x) => x.getClientRects().length && !x.disabled); if (!b) return null; b.focus(); return b.getAttribute('aria-label'); }), 'cuenta alternativa', 8000);
+    await page.keyboard.press('Enter');
+    const focus = await until(() => page.evaluate(() => { const a = document.activeElement; return a && a !== document.body && !a.getAttribute('aria-label')?.startsWith('Activar cuenta') && a.closest('.settings-dialog') ? (a.getAttribute('aria-label') ?? a.textContent.trim()).slice(0, 80) : null; }), 'foco al resumen de la nueva cuenta', 8000);
+    const after = await invoke('bootstrap');
+    const changed = ['claude', 'codex'].map((a) => after.settings['accounts.active.' + a]);
+    // Porcentajes: restante y usado complementarios donde aparecen juntos.
+    const pairs = await page.evaluate(() => [...document.querySelectorAll('.settings-dialog *')].filter((e) => e.children.length === 0).map((e) => e.textContent.trim()).filter((t) => /\d+(,\d)?\s?%/.test(t)).slice(0, 20));
+    await page.screenshot({ path: prefix + 'cuentas.png' });
+    await closeSettings();
+    await invoke('set_setting', { key: 'accounts.active.codex', value: previous });
+    v.accounts = { activated: button, focus, active: changed, percentages: pairs };
+  });
+
+  // ---------------- Reporte a 760×520 nativo ----------------
+  await step('1.0.16 · reporte a 760×520: cabecera y pie visibles, validación identificada', async () => {
+    await closeOverlays();
+    await size(760, 520);
+    await page.evaluate(() => [...document.querySelectorAll('.dock .dock-btn')].find((b) => /^Ayuda$/.test(b.getAttribute('aria-label') ?? ''))?.click());
+    await until(() => clickText('[role="menuitem"]', /^Reportar un error$/), 'menú Reportar un error', 6000);
+    await until(() => page.evaluate(() => !!document.querySelector('.report-dialog[open], dialog.report-dialog')), 'diálogo de reporte', 8000);
+    await delay(400);
+    const geo = await page.evaluate(() => {
+      const d = document.querySelector('.report-dialog'); const b = d.getBoundingClientRect(); const f = d.querySelector('.report-footer')?.getBoundingClientRect();
+      const send = [...d.querySelectorAll('.report-footer button')].map((x) => x.getBoundingClientRect()).at(-1);
+      return { dialog: { y: b.y, bottom: b.bottom, h: b.height }, footer: f ? { y: f.y, bottom: f.bottom } : null, send: send ? { y: send.y, bottom: send.bottom } : null, vh: innerHeight,
+        scroll: (() => { const s = d.querySelector('.report-scroll'); return s ? { client: s.clientHeight, scroll: s.scrollHeight } : null; })() };
+    });
+    assert(geo.footer && geo.send && geo.dialog.y >= -0.5 && geo.dialog.bottom <= geo.vh + 0.5 && geo.send.bottom <= geo.dialog.bottom + 0.5 && geo.footer.bottom <= geo.vh + 0.5, 'pie del reporte: ' + JSON.stringify(geo));
+    // Título que se sanea por encima del máximo: el campo queda identificado.
+    await page.evaluate(() => { const i = document.querySelector('.report-dialog input[type="text"], .report-dialog input:not([type])'); i.focus();
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(i, 'x'.repeat(113) + ' a@b.co'); i.dispatchEvent(new Event('input', { bubbles: true })); });
+    const invalid = await until(() => page.evaluate(() => document.querySelector('.report-dialog [aria-invalid="true"]') ? document.querySelector('.report-dialog [aria-invalid="true"]').getAttribute('aria-describedby') ?? 'sí' : null), 'campo inválido identificado', 6000);
+    await shot('reporte-760x520');
+    capture('reporte-760x520-nativo');
+    await page.keyboard.press('Escape');
+    await until(async () => { if (!await page.evaluate(() => !!document.querySelector('.report-dialog'))) return true; await clickText('.report-dialog button, dialog button', /^(Descartar|Cerrar|Descartar borrador)$/); await page.keyboard.press('Escape'); return false; }, 'cierre del reporte', 8000).catch(() => null);
+    v.report = { geometry: geo, invalid: !!invalid };
+    await size(1360, 768);
+  });
+
+  v.notTested.push({ area: 'Worktrees (crear/retirar)', reason: 'el contrato aislado deniega Git y las operaciones de worktree; se cubren con la suite Rust y la QA de Chromium' });
+}
