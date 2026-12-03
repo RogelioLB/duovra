@@ -251,11 +251,16 @@ export async function v1016Steps(ctx) {
         const back = await placed('lp-reducido-' + cycle);
         lp.cycles.push({ expanded: expanded.error, reduced: back.error, stable: st.stable, isolated: st.isolated, tooltipsDuringTab: st.outside.length, tooltipsAfter: st.tooltipsAfter });
       }
-      // Inspección: activar y salir sin perder la página.
-      await page.evaluate(() => document.querySelector('.lp-tool-group .lp-tool').click());
-      await until(async () => (await invoke('live_preview_state', { space: 'qa-project' })).inspecting === true, 'inspección activada', 6000);
-      await page.evaluate(() => document.querySelector('.lp-tool-group .lp-tool').click());
-      await until(async () => (await invoke('live_preview_state', { space: 'qa-project' })).inspecting === false, 'inspección desactivada', 6000);
+      // Inspección: activar y salir (botón y Escape) sin perder la página. Se espera a que la interfaz
+      // refleje cada estado antes de volver a pulsar, como haría una persona.
+      const inspectBtn = () => page.evaluate(() => document.querySelector('.lp-tool-group .lp-tool').click());
+      const inspectUi = (on) => until(() => page.evaluate((v) => /Seleccionando/.test(document.querySelector('.lp-tool-group .lp-tool')?.textContent ?? '') === v, on), 'botón de inspección ' + on, 6000);
+      const inspectState = (on, what) => until(async () => (await invoke('live_preview_state', { space: 'qa-project' })).inspecting === on, what, 6000);
+      await inspectBtn(); await inspectState(true, 'inspección activada'); await inspectUi(true);
+      await inspectBtn(); await inspectState(false, 'inspección desactivada con el botón'); await inspectUi(false);
+      await inspectBtn(); await inspectState(true, 'inspección activada de nuevo'); await inspectUi(true);
+      await page.keyboard.press('Escape'); await inspectState(false, 'inspección desactivada con Escape'); await inspectUi(false);
+      assert(await page.evaluate(() => !!document.querySelector('#workbench[open] .lp-frame')), 'Escape en la inspección cerró Workbench');
       lp.inspection = true;
       // A 150 % (si el runner lo admite) la colocación sigue siendo exacta con la vista abierta.
       const followed = v.dpiFollow.filter((f) => f.followed).map((f) => f.scale);
