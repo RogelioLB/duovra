@@ -1,32 +1,33 @@
 /**
- * Duo Mode en el compositor (1.0.13; panel unificado en 1.0.15). Un único botón: apagado muestra «Duo»
- * y lo activa; encendido muestra la cadena de modelos y abre un panel sin submenús con toda la
- * configuración (modalidad, agentes, modelos, esfuerzo, aprobación, permisos de Codex y límites).
- * Ajustes → Duo Mode usa el mismo panel para los valores predeterminados.
+ * Duo Mode en el compositor (1.0.13; rediseño 1.0.18). Un único botón: apagado muestra «Duo» y lo
+ * activa; encendido muestra el modo y los logotipos de quien hace cada fase, y abre el panel común
+ * (modos, equipo por fase y configuración avanzada plegada). Ajustes → Duo Mode usa el mismo panel.
  */
 import { useId, useRef, useState } from 'react';
 import { ChevronDown, TriangleAlert } from 'lucide-react';
 import { Popover } from '../ui/Popover';
 import { Switch } from '../ui/Controls';
 import { DuoGlyph } from './DuoGlyph';
-import { DuoConfigPanel } from './DuoConfigPanel';
+import { DuoConfigPanel, modalityRoles, phaseName, ProviderMark } from './DuoConfigPanel';
 import { tr, useTr } from '../../i18n';
 import { useStore } from '../../state/store';
 import { api } from '../../lib/ipc';
 import { duoRoles, useDuo } from '../../state/duo';
 import { useAgentCatalog } from '../../hooks/useAgentCatalog';
 import {
-  duoModality, modalityLabel, shortModel,
+  duoModality, isDuoExperimentalEnabled, modalityLabel, roleAgent, shortModel,
   type DuoModality, type DuoRole, type RoleResolution,
 } from '../../lib/duo';
 import type { Conversation } from '../../lib/types';
 
 export function useDuoEnabled(conv: Conversation): boolean {
-  return conv.workModes?.duo === 'on';
+  const experimental = useStore((s) => isDuoExperimentalEnabled(s.settings));
+  return experimental && conv.workModes?.duo === 'on';
 }
 
 export function setDuoEnabled(conv: Conversation, enabled: boolean) {
   const store = useStore.getState();
+  if (enabled && !isDuoExperimentalEnabled(store.settings)) return;
   useStore.setState({ conversations: store.conversations.map((c) => c.id === conv.id ? { ...c, workModes: { ...c.workModes, duo: enabled ? 'on' : 'off' } } : c) });
   void api.setConversationDuo(conv.id, enabled).catch((err) => store.toast(String(err), 'error'));
 }
@@ -40,6 +41,12 @@ export function duoChain(roles: Record<DuoRole, RoleResolution>, modality: DuoMo
 }
 
 export function DuoComposerControl({ conv, onFocus }: { conv: Conversation; onFocus: () => void }) {
+  const experimental = useStore((s) => isDuoExperimentalEnabled(s.settings));
+  if (!experimental) return null;
+  return <DuoComposerControlInner conv={conv} onFocus={onFocus} />;
+}
+
+function DuoComposerControlInner({ conv, onFocus }: { conv: Conversation; onFocus: () => void }) {
   useTr();
   const enabled = useDuoEnabled(conv);
   const settings = useStore((s) => s.settings);
@@ -53,8 +60,12 @@ export function DuoComposerControl({ conv, onFocus }: { conv: Conversation; onFo
   const modality = chosen ?? duoModality(settings);
   const button = useRef<HTMLButtonElement>(null);
   const menuId = useId();
-  const unavailable = (Object.values(roles) as RoleResolution[]).some((r) => r.status === 'unavailable');
+  // Solo cuentan las fases del modo elegido: Rápido no usa revisión.
+  const unavailable = modalityRoles(modality).some((role) => (roles[role] as RoleResolution).status === 'unavailable');
   const chain = duoChain(roles, modality);
+  // Cerrado: modo y logotipos por fase. Los modelos se leen al desplegar (y en la ayuda emergente).
+  const phases = modalityRoles(modality).map((role) => ({ role, agent: roleAgent(role, settings) }));
+  const team = phases.map(({ role, agent }) => `${phaseName(role)}: ${agent === 'claude' ? 'Claude Code' : 'Codex'}`).join(', ');
 
   return (
     <>
@@ -69,15 +80,17 @@ export function DuoComposerControl({ conv, onFocus }: { conv: Conversation; onFo
         aria-expanded={enabled ? open : undefined}
         aria-controls={enabled && open ? menuId : undefined}
         aria-pressed={enabled ? undefined : false}
-        aria-label={enabled ? tr('Duo Mode activo: {chain}. Modalidad {modality}', { chain, modality: modalityLabel(modality) }) : tr('Activar Duo Mode')}
-        data-tip={enabled ? `${modalityLabel(modality)} · ${chain}` : tr('Duo Mode: Claude planifica, Codex construye y Duovra los coordina')}
+        aria-label={enabled ? tr('Duo Mode: {modality}. {team}. Configurar', { modality: modalityLabel(modality), team }) : tr('Activar Duo Mode')}
+        data-tip={enabled ? `${modalityLabel(modality)} · ${chain}` : tr('Duo Mode: dos agentes planifican, construyen y revisan; Duovra los coordina')}
       >
         <DuoGlyph size={15} active={enabled} />
         <span className="duo-btn-label">Duo</span>
-        {enabled && <span className="duo-btn-chain">{chain}</span>}
+        {enabled && <span className="duo-btn-mode">{modalityLabel(modality)}</span>}
+        {enabled && <span className="duo-btn-team" aria-hidden>{phases.map(({ role, agent }) => <ProviderMark key={role} agent={agent} size={12} />)}</span>}
+        {enabled && unavailable && <TriangleAlert size={12} aria-hidden className="duo-btn-warn" />}
         {enabled && <ChevronDown size={11} aria-hidden className="picker-chevron" />}
       </button>
-      <Popover composerMotion open={enabled && open} onClose={() => setOpen(false)} anchor={button.current} placement="top-start" width={392}
+      <Popover composerMotion open={enabled && open} onClose={() => setOpen(false)} anchor={button.current} placement="top-start" width={440}
         menuId={menuId} role="dialog" ariaLabel={tr('Duo Mode')} className="composer-popup duo-menu">
         <header className="duo-config-head">
           <DuoGlyph size={16} active />
