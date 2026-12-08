@@ -237,6 +237,7 @@ pub fn run() {
             commands::codex_rate_limits,
             commands::claude_quota_refresh,
             commands::google_quota_refresh,
+            commands::quota_refresh_all,
             commands::tool_artifact_read,
             commands::start_login,
             commands::usage_summary,

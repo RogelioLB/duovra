@@ -1,6 +1,29 @@
 import { create } from 'zustand';
 import { codexWindows, completeCodexReading, mergeCodexWindows, olderCodexCycle, type QuotaWindowView } from '../lib/quota';
 import { api, errorText } from '../lib/ipc';
+import type { AgentId } from '../lib/types';
+
+export const QUOTA_TIMEOUT_MS = 5000;
+const AUTO_REFRESH_COOLDOWN_MS = 10_000;
+const lastAutoRefreshAt = new Map<AgentId, number>();
+
+export function resetQuotaThrottleForTests(): void {
+  lastAutoRefreshAt.clear();
+}
+
+export async function withTimeout<T>(promise: Promise<T>, ms = QUOTA_TIMEOUT_MS, label = 'Quota timeout'): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    return await Promise.race([
+      promise,
+      new Promise<T>((_, reject) => {
+        timer = setTimeout(() => reject(new Error(label)), ms);
+      }),
+    ]);
+  } finally {
+    if (timer !== undefined) clearTimeout(timer);
+  }
+}
 
 /**
  * Última lectura de la cuota de Codex compartida por el Dock y Ajustes (1.0.15). Las fuentes son las
@@ -36,6 +59,8 @@ interface QuotaStore {
   publishCodex: (accountId: string | null, value: Record<string, unknown> | { error: string }) => void;
   applyCodexEvent: (accountId: string | null, data: unknown) => void;
   resetCodex: (accountId: string | null) => void;
+  refreshAll: (manual?: boolean, timeoutMs?: number) => Promise<void>;
+  refreshForAgent: (agent: AgentId, opts?: { manual?: boolean; force?: boolean }) => Promise<void>;
 }
 
 let claudePending: Promise<{ status: string }> | null = null;
@@ -85,7 +110,7 @@ export const useQuota = create<QuotaStore>((set, get) => ({
     const started = Date.now();
     googlePending = (async () => {
       try {
-        const data = await api.googleQuotaRefresh();
+        const data = await withTimeout(api.googleQuotaRefresh(), QUOTA_TIMEOUT_MS, 'Google quota timeout');
         if (manual) await new Promise((resolve) => setTimeout(resolve, Math.max(0, MIN_SPIN_MS - (Date.now() - started))));
         set({ google: { data, error: null, loading: false } });
         if (data && typeof data === 'object') {
@@ -121,7 +146,8 @@ export const useQuota = create<QuotaStore>((set, get) => ({
     set({ claude: { accountId, loading: true, status: previous, epoch } });
     try {
       const started = Date.now();
-      const pending = api.claudeQuotaRefresh(manual); claudePending = pending;
+      const pending = withTimeout(api.claudeQuotaRefresh(manual), QUOTA_TIMEOUT_MS, 'Claude quota timeout');
+      claudePending = pending;
       const result = await pending;
       // El giro es visible al menos MIN_SPIN_MS aunque el backend responda al instante (busy, backoff…).
       if (manual) await new Promise((resolve) => setTimeout(resolve, Math.max(0, MIN_SPIN_MS - (Date.now() - started))));
@@ -139,7 +165,7 @@ export const useQuota = create<QuotaStore>((set, get) => ({
     // Publica la promesa antes de notificar a las vistas para que puedan compartir la consulta.
     const promise = Promise.resolve().then(async () => {
       try {
-        const data = await api.codexRateLimits(accountId);
+        const data = await withTimeout(api.codexRateLimits(accountId), QUOTA_TIMEOUT_MS, 'Codex quota timeout');
         if (get().codex.generation === generation) {
           set({ codex: { ...codexReading(get().codex, data, true, observed), loading: false } });
         }
@@ -168,5 +194,55 @@ export const useQuota = create<QuotaStore>((set, get) => ({
   },
   resetCodex(accountId) {
     set((s) => ({ codex: accountView(accountId, s.codex.generation + 1) }));
+  },
+  async refreshAll(manual = false, timeoutMs = QUOTA_TIMEOUT_MS) {
+    const { useStore } = await import('./store');
+    const settings = useStore.getState().settings;
+    const codexAccount = (settings['accounts.active.codex'] as string | null | undefined) || null;
+    try {
+      const swr = await withTimeout(api.quotaRefreshAll(manual, codexAccount), timeoutMs, 'Quota SWR timeout');
+      const cached = swr?.cached;
+      if (cached && typeof cached === 'object') {
+        if (cached.claude && typeof cached.claude === 'object') {
+          useStore.setState((st) => ({
+            settings: st.settings['quota.claude'] ? st.settings : { ...st.settings, 'quota.claude': cached.claude },
+          }));
+        }
+        if (cached.google && typeof cached.google === 'object') {
+          if (!get().google.data) get().publishGoogle(cached.google);
+          useStore.setState((st) => ({
+            settings: st.settings['quota.google'] ? st.settings : { ...st.settings, 'quota.google': cached.google },
+          }));
+        }
+        if (cached.codex && typeof cached.codex === 'object' && get().codex.windows.length === 0) {
+          get().applyCodexEvent(codexAccount, cached.codex);
+        }
+      }
+      if (swr?.refreshing === true) return;
+    } catch {
+      // Fallback directo en paralelo si `quota_refresh_all` no está disponible.
+    }
+    await Promise.allSettled([
+      withTimeout(get().refreshClaude(manual), timeoutMs, 'Claude quota timeout'),
+      withTimeout(get().refreshCodex(codexAccount), timeoutMs, 'Codex quota timeout'),
+      withTimeout(get().refreshGoogle(manual), timeoutMs, 'Google quota timeout'),
+    ]);
+  },
+  async refreshForAgent(agent, opts = {}) {
+    const manual = !!opts.manual;
+    const force = !!opts.force || manual;
+    const now = Date.now();
+    const last = lastAutoRefreshAt.get(agent) ?? 0;
+    if (!force && now - last < AUTO_REFRESH_COOLDOWN_MS) return;
+    lastAutoRefreshAt.set(agent, now);
+    if (agent === 'claude') {
+      await get().refreshClaude(manual);
+    } else if (agent === 'google') {
+      await get().refreshGoogle(manual);
+    } else {
+      const { useStore } = await import('./store');
+      const codexAccount = (useStore.getState().settings['accounts.active.codex'] as string | null | undefined) || null;
+      await get().refreshCodex(codexAccount);
+    }
   },
 }));

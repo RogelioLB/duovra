@@ -33,7 +33,9 @@ import type {
   RunView,
   Settings,
   TimelineItem,
+  Usage,
 } from '../lib/types';
+import { mergeTimelineItem, sanitizeMessage, sanitizeTimelineItem } from '../lib/sanitizeItems';
 import { mergeClaudeSnapshots } from '../lib/quota';
 import { getLocale, tr } from '../i18n';
 import { displayTitle } from '../lib/format';
@@ -67,6 +69,35 @@ const LEGACY_SECTION: Record<string, SettingsSection> = {
   agents: 'providers', accounts: 'providers', models: 'providers', usage: 'providers', duo: 'providers',
   conversations: 'workflow', context: 'workflow',
 };
+
+export function mergeRunUsage(
+  prev: Usage | null | undefined,
+  next: Usage | null | undefined,
+): Usage | null {
+  if (!next || typeof next !== 'object') return prev ?? null;
+  if (!prev || typeof prev !== 'object') return next;
+  const prevRec = prev as Usage & { maxOutputTokens?: number | null; sessionId?: string | null };
+  const nextRec = next as Usage & { maxOutputTokens?: number | null; sessionId?: string | null; compacted?: boolean };
+  const merged: Usage & { maxOutputTokens?: number | null; sessionId?: string | null; compacted?: boolean } = {
+    ...prevRec,
+    ...nextRec,
+  };
+  const prevCtx = typeof prevRec.contextTokens === 'number' && prevRec.contextTokens > 0 ? prevRec.contextTokens : null;
+  const nextCtx = typeof nextRec.contextTokens === 'number' && nextRec.contextTokens > 0 ? nextRec.contextTokens : null;
+  if (nextRec.compacted !== true && prevCtx !== null && (nextCtx === null || nextCtx < prevCtx)) {
+    merged.contextTokens = prevCtx;
+  }
+  if (!(typeof nextRec.contextWindow === 'number' && nextRec.contextWindow > 0) && typeof prevRec.contextWindow === 'number' && prevRec.contextWindow > 0) {
+    merged.contextWindow = prevRec.contextWindow;
+  }
+  if (!(typeof nextRec.maxOutputTokens === 'number' && nextRec.maxOutputTokens > 0) && typeof prevRec.maxOutputTokens === 'number' && prevRec.maxOutputTokens > 0) {
+    merged.maxOutputTokens = prevRec.maxOutputTokens;
+  }
+  if (!nextRec.sessionId && prevRec.sessionId) {
+    merged.sessionId = prevRec.sessionId;
+  }
+  return merged;
+}
 
 export function asSection(v: unknown): SettingsSection {
   if (typeof v !== 'string') return 'general';
@@ -409,17 +440,18 @@ export function ensureCatalog(agent: AgentId) {
 }
 
 function mergeMessages(previous: Message[], incoming: Message[]): Message[] {
-  const unique = new Map(previous.map((message) => [message.id, message]));
-  for (const message of incoming) unique.set(message.id, message);
+  const unique = new Map(previous.map((message) => [message.id, sanitizeMessage(message)]));
+  for (const message of incoming) unique.set(message.id, sanitizeMessage(message));
   return [...unique.values()].sort((a, b) => a.seq - b.seq);
 }
 
 function upsertItem(items: TimelineItem[], item: TimelineItem): TimelineItem[] {
-  const i = items.findIndex((x) => x.id === item.id);
-  if (i === -1) return [...items, item];
-  if ((item.changeSequence ?? 0) < (items[i].changeSequence ?? 0)) return items;
+  const clean = sanitizeTimelineItem(item);
+  const i = items.findIndex((x) => x.id === clean.id);
+  if (i === -1) return [...items, clean];
+  if ((clean.changeSequence ?? 0) < (items[i].changeSequence ?? 0)) return items;
   const next = items.slice();
-  next[i] = { ...items[i], ...item };
+  next[i] = mergeTimelineItem(items[i], clean);
   return next;
 }
 
@@ -650,7 +682,7 @@ export const useStore = create<State>((set, get) => ({
     const id = ++toastSeq;
     // Un aviso idéntico sustituye al visible en lugar de apilarse (p. ej. varios envíos a la cola).
     set((s) => ({ toasts: [...s.toasts.filter((t) => t.text !== text || t.tone !== tone), { id, text, tone }] }));
-    window.setTimeout(() => set((s) => ({ toasts: s.toasts.filter((t) => t.id !== id) })), tone === 'error' ? 6500 : 3200);
+    globalThis.setTimeout(() => set((s) => ({ toasts: s.toasts.filter((t) => t.id !== id) })), tone === 'error' ? 6500 : 3200);
   },
 
   async setSetting(key, value, requirePersistence = false) {
@@ -743,10 +775,11 @@ export const useStore = create<State>((set, get) => ({
     try {
       const { messages } = await api.listMessages(id);
       if (historyReads.get(id) !== read || !get().conversations.some((c) => c.id === id)) return;
+      const cleanMessages = messages.map(sanitizeMessage);
       set((s) => ({
         messages: {
           ...s.messages,
-          [id]: s.messages[id] === snapshot ? messages : mergeMessages(messages, s.messages[id] ?? []),
+          [id]: s.messages[id] === snapshot ? cleanMessages : mergeMessages(cleanMessages, s.messages[id] ?? []),
         },
       }));
     } catch (e) {
@@ -1012,6 +1045,9 @@ export const useStore = create<State>((set, get) => ({
     void writeInOrder(preferenceWrites, conversationId, () => api.setConversationPrefs(
       conversationId, next.agent, saveModel ? next.model : '', saveModel ? next.effort : null,
     )).catch((err) => get().toast(errorText(err), 'error'));
+    if ((patch.agent && patch.agent !== cur?.agent) || (patch.model && patch.model !== cur?.model)) {
+      void useQuota.getState().refreshForAgent(next.agent, { force: false });
+    }
   },
 
   setPermissions(conversationId, agent, permissions) {
@@ -1519,8 +1555,9 @@ export const useStore = create<State>((set, get) => ({
       case 'persistencePending': {
         const run = state.runs[ev.conversationId];
         if (run?.runId !== ev.runId) return;
+        const cleanItems = Array.isArray(ev.items) ? ev.items.map(sanitizeTimelineItem) : [];
         set({ runs: { ...state.runs, [ev.conversationId]: {
-          ...run, items: ev.items, persistencePending: true, steerable: false, stopping: false, approvals: [],
+          ...run, items: cleanItems, persistencePending: true, steerable: false, stopping: false, approvals: [],
         } } });
         return;
       }
@@ -1530,7 +1567,7 @@ export const useStore = create<State>((set, get) => ({
         const { agent, model, id } = ev.assistantMessage;
         if (!agent || !model) return;
         set({
-          messages: { ...state.messages, [cid]: mergeMessages(state.messages[cid] ?? [], [ev.userMessage, ev.assistantMessage]) },
+          messages: { ...state.messages, [cid]: mergeMessages(state.messages[cid] ?? [], [sanitizeMessage(ev.userMessage), sanitizeMessage(ev.assistantMessage)]) },
           activityFinish: state.activityFinish?.conversationId === cid ? undefined : state.activityFinish,
           runs: { ...state.runs, [cid]: {
             runId: ev.runId, conversationId: cid, messageId: id, agent, model,
@@ -1558,15 +1595,16 @@ export const useStore = create<State>((set, get) => ({
         if (ev.type === 'item') items = upsertItem(items, ev.item);
         else {
           const i = items.findIndex((x) => x.id === ev.itemId);
+          const chunk = typeof ev.delta === 'string' ? ev.delta : '';
           if (ev.type === 'delta') {
-            if (i === -1) items = [...items, { id: ev.itemId, kind: ev.kind, status: 'running', text: ev.delta }];
+            if (i === -1) items = [...items, sanitizeTimelineItem({ id: ev.itemId, kind: ev.kind, status: 'running', text: chunk })];
             else {
               items = items.slice();
-              items[i] = { ...items[i], text: (items[i].text ?? '') + ev.delta };
+              items[i] = { ...items[i], text: (typeof items[i].text === 'string' ? items[i].text : '') + chunk };
             }
           } else if (i !== -1) {
             items = items.slice();
-            items[i] = { ...items[i], output: capLiveOutput((items[i].output ?? '') + ev.delta) };
+            items[i] = { ...items[i], output: capLiveOutput((typeof items[i].output === 'string' ? items[i].output : '') + chunk) };
           }
         }
         set({ runs: { ...state.runs, [ev.conversationId]: { ...run, items } } });
@@ -1574,7 +1612,9 @@ export const useStore = create<State>((set, get) => ({
       }
       case 'usage': {
         const run = state.runs[ev.conversationId];
-        if (run && run.runId === ev.runId) set({ runs: { ...state.runs, [ev.conversationId]: { ...run, usage: ev.usage } } });
+        if (run && run.runId === ev.runId) {
+          set({ runs: { ...state.runs, [ev.conversationId]: { ...run, usage: mergeRunUsage(run.usage, ev.usage) } } });
+        }
         return;
       }
       case 'model': {
@@ -1657,7 +1697,10 @@ export const useStore = create<State>((set, get) => ({
         const runs = { ...state.runs };
         delete runs[ev.conversationId];
         const list = state.messages[ev.conversationId] ?? [];
-        const msg = ev.message;
+        const msg = ev.message ? sanitizeMessage(ev.message) : null;
+        const errMsg = msg?.error ?? '';
+        const isQuotaErr = /quota|rate.?limit|usage.?limit|429|limit exceeded|l[ií]mite de uso/i.test(errMsg);
+        void useQuota.getState().refreshForAgent(run.agent, { force: true, manual: isQuotaErr });
         set({
           runs,
           activityFinish: state.activeConversationId !== ev.conversationId ? state.activityFinish
@@ -1681,7 +1724,7 @@ export const useStore = create<State>((set, get) => ({
 
 /** La conversación está a la vista del usuario: no hace falta ningún aviso. */
 function isViewing(state: State, conversationId: string): boolean {
-  return isConversationInView(state, conversationId, () => document.hasFocus());
+  return isConversationInView(state, conversationId, () => (typeof document !== 'undefined' ? document.hasFocus() : false));
 }
 
 /**
@@ -1710,7 +1753,7 @@ function notifyFinished(state: State, conversationId: string, status: string, ru
     const failed = kind === 'failed';
     state.toast(failed ? tr('«{title}» terminó con un error.', { title: displayTitle(conv.title) }) : tr('«{title}» ha terminado.', { title: displayTitle(conv.title) }), failed ? 'error' : 'info');
   }
-  if (state.settings['notify.taskAttention'] !== false && !document.hasFocus()) {
+  if (state.settings['notify.taskAttention'] !== false && typeof document !== 'undefined' && !document.hasFocus()) {
     void import('@tauri-apps/api/window')
       .then(({ getCurrentWindow, UserAttentionType }) => getCurrentWindow().requestUserAttention(UserAttentionType.Informational))
       .catch(() => undefined);

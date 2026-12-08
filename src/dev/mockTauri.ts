@@ -524,6 +524,8 @@ export function install(native = false) {
           if (QUOTA === 'error') throw new Error('Codex App Server no respondió (simulado)');
           if (QUOTA === 'empty') return { rateLimits: { primary: null, secondary: null } };
           return { rateLimits: { primary: { usedPercent: QUOTA === 'low' ? 97 : QUOTA === 'warn' ? 72 : 34, windowDurationMins: 300, resetsAt: Math.floor(now / 1000) + (QUOTA === 'stale' ? -600 : 7200) }, secondary: { usedPercent: QUOTA === 'low' ? 88 : 12, windowDurationMins: 10080, resetsAt: null }, planType: 'plus' } };
+        case 'quota_refresh_all':
+          return { cached: {}, refreshing: false };
         case 'usage_summary':
           return { days: 30, rows: [{ agent: 'claude', model: 'claude-haiku-5-5', runs: 4, inputTokens: 21000, cachedInputTokens: 8000, outputTokens: 900, costUsd: 0.02 }] };
         case 'insights_usage':

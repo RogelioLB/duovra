@@ -22,6 +22,7 @@
 
 use anyhow::{anyhow, Context, Result};
 use serde_json::{json, Value};
+use std::collections::HashMap;
 use std::path::Path;
 use std::process::Stdio;
 use std::sync::atomic::Ordering;
@@ -175,12 +176,23 @@ fn obj_field<'a>(v: &'a Value, keys: &[&str]) -> &'a Value {
 }
 
 /// Entrada de la herramienta como objeto (algunas versiones la serializan como JSON en texto).
-fn tool_input(info: &Value) -> Value {
-    let raw = obj_field(info, &["tool_input", "input", "args", "arguments", "arguments_json"]);
+fn tool_input_from(info: &Value, su: &Value) -> Value {
+    let raw = obj_field(info, &["tool_input", "input", "args", "arguments", "arguments_json", "parameters", "params"]);
+    let raw = if raw.is_null() {
+        obj_field(su, &["tool_input", "input", "args", "arguments", "arguments_json", "parameters", "params"])
+    } else {
+        raw
+    };
     match raw {
         Value::String(s) => serde_json::from_str(s).unwrap_or_else(|_| json!({ "value": s })),
+        Value::Null => json!({}),
         other => other.clone(),
     }
+}
+
+fn tool_info_from(su: &Value) -> Value {
+    let base = obj_field(su, &["tool_info", "tool_call", "function_call", "functionCall"]);
+    if base.is_object() { base.clone() } else { su.clone() }
 }
 
 fn output_text(info: &Value) -> Option<String> {
@@ -191,55 +203,136 @@ fn output_text(info: &Value) -> Option<String> {
     }
 }
 
-fn path_of(input: &Value) -> Value {
-    for key in ["file_path", "path", "absolute_path", "target_file", "TargetFile", "AbsolutePath", "uri"] {
-        if let Some(s) = input[key].as_str().filter(|s| !s.is_empty()) { return json!(s); }
+fn path_of(input: &Value) -> Option<String> {
+    for key in [
+        "file_path", "TargetFile", "target_file", "AbsolutePath", "absolute_path",
+        "path", "Path", "FilePath", "DirectoryPath", "directory_path",
+        "SearchPath", "search_path", "SearchDirectory", "search_directory",
+        "dir_path", "target_path", "TargetPath", "file", "filename", "uri",
+    ] {
+        if let Some(s) = input[key].as_str().filter(|s| !s.is_empty()) {
+            return Some(s.to_owned());
+        }
     }
-    Value::Null
+    None
+}
+
+fn cmd_of(input: &Value) -> Option<&str> {
+    str_field(input, &["command_line", "CommandLine", "command", "cmd", "Command", "script", "shell_command"])
+}
+
+fn query_of(input: &Value) -> Option<&str> {
+    str_field(input, &["query", "Query", "pattern", "Pattern", "search_term", "regex", "search_query", "q"])
+}
+
+fn merge_input(prev: Option<&Value>, current: &Value) -> Value {
+    let mut merged = prev.and_then(Value::as_object).cloned().unwrap_or_default();
+    if let Some(cur) = current.as_object() {
+        for (k, v) in cur {
+            if !v.is_null() {
+                merged.insert(k.clone(), v.clone());
+            }
+        }
+    }
+    Value::Object(merged)
 }
 
 /// Traduce una herramienta de `agy` al mismo contrato visual que Claude y Codex. Los nombres
-/// canónicos (`Read`, `Grep`, `Glob`) hacen que la interfaz muestre el mismo bloque y resumen.
+/// canónicos (`Read`, `Grep`, `Glob`, `LS`) hacen que la interfaz muestre el mismo bloque y resumen.
 pub fn normalize_tool(id: &str, name: &str, input: &Value) -> Value {
     let lower = name.to_ascii_lowercase();
     let base = |kind: &str, tool: &str, input: Value| json!({ "id": id, "kind": kind, "status": "running", "tool": tool, "providerTool": name, "input": input });
+    let path = path_of(input);
     match lower.as_str() {
-        "run_command" | "command" | "shell" | "run_shell_command" => {
+        "run_command" | "command" | "shell" | "run_shell_command" | "bash" | "execute_command" | "terminal" => {
             let mut v = base("command", name, input.clone());
-            v["command"] = json!(str_field(input, &["command_line", "CommandLine", "command", "cmd"]).unwrap_or(name));
-            v["cwd"] = input["cwd"].clone();
+            v["command"] = json!(cmd_of(input).unwrap_or(""));
+            if let Some(desc) = str_field(input, &["description", "Description", "title", "label"]) {
+                v["description"] = json!(desc);
+            }
+            if !input["cwd"].is_null() { v["cwd"] = input["cwd"].clone(); }
             v
         }
-        "view_file" | "read_file" | "view_code_item" | "read_many_files" =>
-            base("tool", "Read", json!({ "file_path": path_of(input) })),
-        "grep_search" | "grep" | "search_file_content" | "codebase_search" =>
-            base("tool", "Grep", json!({ "pattern": str_field(input, &["query", "pattern", "Query"]), "path": path_of(input) })),
-        "find_by_name" | "glob" | "list_dir" | "list_directory" =>
-            base("tool", "Glob", json!({ "pattern": str_field(input, &["pattern", "Pattern", "glob"]).or(path_of(input).as_str()).map(str::to_owned) })),
+        "view_file" | "read_file" | "view_code_item" | "read_many_files" | "view_file_outline" => {
+            let mut obj = serde_json::Map::new();
+            if let Some(p) = path { obj.insert("file_path".into(), json!(p)); }
+            base("tool", "Read", Value::Object(obj))
+        }
+        "grep_search" | "grep" | "search_file_content" | "codebase_search" | "ripgrep" => {
+            let mut obj = serde_json::Map::new();
+            if let Some(q) = query_of(input) { obj.insert("pattern".into(), json!(q)); }
+            if let Some(p) = path { obj.insert("path".into(), json!(p)); }
+            base("tool", "Grep", Value::Object(obj))
+        }
+        "find_by_name" | "glob" => {
+            let mut obj = serde_json::Map::new();
+            if let Some(q) = str_field(input, &["pattern", "Pattern", "glob", "name"]) {
+                obj.insert("pattern".into(), json!(q));
+            }
+            if let Some(p) = path { obj.insert("path".into(), json!(p)); }
+            base("tool", "Glob", Value::Object(obj))
+        }
+        "list_dir" | "list_directory" => {
+            let mut obj = serde_json::Map::new();
+            if let Some(p) = path { obj.insert("path".into(), json!(p)); }
+            base("tool", "LS", Value::Object(obj))
+        }
         "write_to_file" | "write_file" | "create_file" => {
-            let mut v = base("file_change", name, input.clone());
-            v["changes"] = json!([{ "path": path_of(input), "kind": "write", "newText": obj_field(input, &["content", "code_content", "CodeContent", "file_content"]) }]);
-            v
+            if let Some(p) = path {
+                let mut v = base("file_change", name, input.clone());
+                let new_text = obj_field(input, &["content", "code_content", "CodeContent", "file_content"]).clone();
+                let mut entry = serde_json::Map::new();
+                entry.insert("path".into(), json!(p));
+                entry.insert("kind".into(), json!("write"));
+                if !new_text.is_null() { entry.insert("newText".into(), new_text); }
+                v["changes"] = Value::Array(vec![Value::Object(entry)]);
+                v
+            } else {
+                base("tool", "Write", input.clone())
+            }
         }
-        "replace_file_content" | "edit_file" | "replace" | "multi_replace_file_content" => {
-            let mut v = base("file_change", name, input.clone());
-            let chunks = input["replacement_chunks"].as_array().or_else(|| input["ReplacementChunks"].as_array());
-            v["changes"] = match chunks {
-                Some(list) => Value::Array(list.iter().map(|c| json!({
-                    "path": path_of(input), "kind": "update",
-                    "oldText": obj_field(c, &["target_content", "TargetContent", "old_string"]),
-                    "newText": obj_field(c, &["replacement_content", "ReplacementContent", "new_string"]),
-                })).collect()),
-                None => json!([{ "path": path_of(input), "kind": "update",
-                    "oldText": obj_field(input, &["old_string", "target_content", "TargetContent"]),
-                    "newText": obj_field(input, &["new_string", "replacement_content", "ReplacementContent"]) }]),
-            };
-            v
+        "replace_file_content" | "edit_file" | "replace" | "multi_replace_file_content" | "multi_edit" => {
+            if let Some(p) = path {
+                let mut v = base("file_change", name, input.clone());
+                let chunks = input["replacement_chunks"].as_array().or_else(|| input["ReplacementChunks"].as_array());
+                v["changes"] = match chunks {
+                    Some(list) => Value::Array(list.iter().map(|c| {
+                        let mut entry = serde_json::Map::new();
+                        entry.insert("path".into(), json!(p));
+                        entry.insert("kind".into(), json!("update"));
+                        let old_t = obj_field(c, &["target_content", "TargetContent", "old_string"]);
+                        let new_t = obj_field(c, &["replacement_content", "ReplacementContent", "new_string"]);
+                        if !old_t.is_null() { entry.insert("oldText".into(), old_t.clone()); }
+                        if !new_t.is_null() { entry.insert("newText".into(), new_t.clone()); }
+                        Value::Object(entry)
+                    }).collect()),
+                    None => {
+                        let mut entry = serde_json::Map::new();
+                        entry.insert("path".into(), json!(p));
+                        entry.insert("kind".into(), json!("update"));
+                        let old_t = obj_field(input, &["old_string", "target_content", "TargetContent", "oldText"]);
+                        let new_t = obj_field(input, &["new_string", "replacement_content", "ReplacementContent", "newText"]);
+                        if !old_t.is_null() { entry.insert("oldText".into(), old_t.clone()); }
+                        if !new_t.is_null() { entry.insert("newText".into(), new_t.clone()); }
+                        Value::Array(vec![Value::Object(entry)])
+                    }
+                };
+                v
+            } else {
+                base("tool", "Edit", input.clone())
+            }
         }
-        "search_web" | "web_search" | "read_url" | "read_url_content" | "web_fetch" => {
+        "search_web" | "web_search" => {
             let mut v = base("web_search", name, input.clone());
-            v["query"] = json!(str_field(input, &["query", "url", "Url", "Query"]));
+            if let Some(q) = query_of(input) { v["query"] = json!(q); }
             v
+        }
+        "read_url" | "read_url_content" | "web_fetch" => {
+            let mut obj = serde_json::Map::new();
+            if let Some(u) = str_field(input, &["url", "Url", "uri", "query", "Query"]) {
+                obj.insert("url".into(), json!(u));
+            }
+            base("tool", "WebFetch", Value::Object(obj))
         }
         _ => base("tool", name, input.clone()),
     }
@@ -306,10 +399,34 @@ pub struct StreamParser {
     executor: Option<String>,
     model: Option<String>,
     context_window: Option<i64>,
+    max_context_tokens: Option<i64>,
+    tool_names: HashMap<String, String>,
+    tool_inputs: HashMap<String, Value>,
     pub got_result: bool,
 }
 
 impl StreamParser {
+    fn track_usage(&mut self, mut u: Value) -> Value {
+        let metrics = build_usage_metrics(&u, None, self.model.as_deref(), self.context_window, None, Value::Null, true);
+        if let Some(w) = super::insights::number(&metrics["contextWindow"]).filter(|n| *n > 0) {
+            self.context_window = Some(w);
+        }
+        if let Some(ctx) = super::insights::number(&metrics["contextTokens"]).filter(|n| *n > 0) {
+            let best = self.max_context_tokens.map_or(ctx, |prev| prev.max(ctx));
+            self.max_context_tokens = Some(best);
+            if ctx < best {
+                u["context_tokens"] = json!(best);
+            }
+        } else if let Some(best) = self.max_context_tokens {
+            u["context_tokens"] = json!(best);
+        }
+        if let Some(w) = self.context_window {
+            if first_num(&u, &["context_window", "model_context_window", "max_context_tokens", "contextWindow"]).is_none() {
+                u["context_window"] = json!(w);
+            }
+        }
+        u
+    }
     /// Procesa una línea NDJSON. Devuelve los efectos como elementos para poder probarlo sin Tauri.
     pub fn parse(&mut self, msg: &Value) -> Vec<Effect> {
         let mut out = Vec::new();
@@ -327,21 +444,21 @@ impl StreamParser {
                     permission_mode: str_field(init, &["permission_mode"]).map(str::to_owned),
                 });
                 if let Some(u) = extract_usage_payload(&[msg, init], self.context_window) {
-                    out.push(Effect::Usage(u));
+                    out.push(Effect::Usage(self.track_usage(u)));
                 }
             }
             Some("step_update") => {
                 let su = &msg["step_update"];
                 self.step(su, &mut out);
                 if let Some(u) = extract_usage_payload(&[su, &su["tool_info"], &su["checkpoint"], msg], self.context_window) {
-                    out.push(Effect::Usage(u));
+                    out.push(Effect::Usage(self.track_usage(u)));
                 }
             }
             Some("usage" | "token_usage") => {
                 if let Some(u) = extract_usage_payload(&[msg], self.context_window).or_else(|| {
                     first_num(msg, &["input_tokens", "prompt_token_count", "output_tokens", "total_tokens", "context_tokens"]).map(|_| msg.clone())
                 }) {
-                    out.push(Effect::Usage(u));
+                    out.push(Effect::Usage(self.track_usage(u)));
                 }
             }
             Some("result") => {
@@ -377,15 +494,26 @@ impl StreamParser {
                     out.push(Effect::Close { id: format!("{id}-r"), status: step_status(state) });
                 }
             }
-            "tool" => {
-                let info = &su["tool_info"];
-                let name = str_field(info, &["tool_name", "name"]).or(str_field(su, &["tool_name"])).unwrap_or("tool");
-                let mut item = normalize_tool(&id, name, &tool_input(info));
+            "tool" | "tool_call" | "tool_use" | "function_call" => {
+                let info = tool_info_from(su);
+                let raw_name = str_field(&info, &["tool_name", "name", "function_name", "tool"])
+                    .or_else(|| str_field(su, &["tool_name", "name", "function_name"]));
+                let name = match raw_name {
+                    Some(n) => {
+                        self.tool_names.insert(id.clone(), n.to_owned());
+                        n.to_owned()
+                    }
+                    None => self.tool_names.get(&id).cloned().unwrap_or_else(|| "tool".into()),
+                };
+                let parsed_input = tool_input_from(&info, su);
+                let merged_input = merge_input(self.tool_inputs.get(&id), &parsed_input);
+                self.tool_inputs.insert(id.clone(), merged_input.clone());
+                let mut item = normalize_tool(&id, &name, &merged_input);
                 let status = step_status(state);
-                item["status"] = json!(if status == "failed" && denied(info) { "declined" } else { status });
+                item["status"] = json!(if status == "failed" && denied(&info) { "declined" } else { status });
                 if status != "running" {
                     let field = if item["kind"] == "command" { "output" } else { "result" };
-                    let text = output_text(info).or_else(|| info["error"].is_null().then_some(String::new()))
+                    let text = output_text(&info).or_else(|| info["error"].is_null().then_some(String::new()))
                         .unwrap_or_else(|| str_field(&info["error"], &["message", "error_message"]).unwrap_or("Error de la herramienta").to_owned());
                     item[field] = json!(text);
                     if item["kind"] == "command" {
@@ -422,22 +550,38 @@ fn build_usage_metrics(
     partial: bool,
 ) -> Value {
     let input = first_num(u, &["input_tokens", "prompt_token_count", "inputTokens"]);
-    let read = first_num(u, &["cache_read_tokens", "cached_content_token_count", "cachedInputTokens"]);
+    let read = first_num(u, &["cache_read_tokens", "cache_read_input_tokens", "cached_content_token_count", "cachedInputTokens"]);
+    let write = first_num(u, &["cache_creation_tokens", "cache_creation_input_tokens", "cacheWriteInputTokens"]);
     let output = first_num(u, &["output_tokens", "candidates_token_count", "outputTokens"]);
     let thinking = first_num(u, &["thinking_tokens", "thoughts_token_count", "reasoningTokens"]);
-    let total = first_num(u, &["total_tokens", "total_token_count", "totalTokens"])
-        .or_else(|| input.zip(output).and_then(|(i, o)| i.checked_add(o)));
+    let raw_total = first_num(u, &["total_tokens", "total_token_count", "totalTokens"]);
+    let cache_read = read.unwrap_or(0);
+    let cache_write = write.unwrap_or(0);
+    let additive_input = input.and_then(|i| i.checked_add(cache_read)).and_then(|i| i.checked_add(cache_write));
+    let cache_is_additive = (cache_read > 0 || cache_write > 0)
+        && input.is_some_and(|i| {
+            i < cache_read
+                || raw_total.zip(output).zip(additive_input).is_some_and(|((tot, out_n), add_in)| {
+                    tot > i.saturating_add(out_n) && add_in.saturating_add(out_n) <= tot
+                })
+        });
+    let full_input = if cache_is_additive { additive_input } else { input };
+    let total = raw_total.or_else(|| full_input.zip(output).and_then(|(i, o)| i.checked_add(o)));
     let context_tokens = first_num(u, &["context_tokens", "last_input_tokens", "contextTokens"])
         .filter(|n| *n > 0)
-        .or_else(|| input.filter(|n| *n > 0));
+        .or_else(|| full_input.filter(|n| *n > 0));
     let context_window = first_num(u, &["context_window", "model_context_window", "max_context_tokens", "contextWindow"])
         .filter(|n| *n > 0)
         .or(fallback_window)
         .or_else(|| model.and_then(model_context_window));
-    let fresh = input.and_then(|i| i.checked_sub(read.unwrap_or(0)).filter(|x| *x >= 0));
+    let fresh = if cache_is_additive {
+        input
+    } else {
+        input.and_then(|i| i.checked_sub(cache_read).filter(|x| *x >= 0))
+    };
     json!({
         "accountingVersion": 1, "source": "google", "sessionId": session,
-        "inputTokens": input, "cachedInputTokens": read, "cacheWriteInputTokens": 0,
+        "inputTokens": full_input, "cachedInputTokens": read, "cacheWriteInputTokens": cache_write,
         "freshInputTokens": fresh,
         "outputTokens": output, "reasoningTokens": thinking, "totalTokens": total,
         "contextTokens": context_tokens, "contextWindow": context_window,
@@ -597,13 +741,19 @@ fn apply(studio: &Arc<Studio>, run: &Arc<Run>, effect: Effect) {
             studio.update_insights(run, json!({ "lastRequestModel": model, "providerPermissionMode": permission_mode }));
             studio.run_ready(run, false);
         }
-        Effect::Delta { id, kind, text } => studio.text_delta(run, &id, kind, &text),
+        Effect::Delta { id, kind, text } => {
+            studio.context_confirmed(run);
+            studio.text_delta(run, &id, kind, &text);
+        }
         Effect::Close { id, status } => {
             if run.state.lock().get(&id).is_some() {
                 studio.item(run, json!({ "id": id, "status": status }));
             }
         }
-        Effect::Item(item) => studio.item(run, item),
+        Effect::Item(item) => {
+            studio.context_confirmed(run);
+            studio.item(run, item);
+        }
         Effect::Executor(executor) => {
             studio.update_insights(run, json!({ "orchestrator": { "executor": executor } }));
             studio.item(run, json!({ "id": "orchestrator-executor", "kind": "notice", "status": "completed",
@@ -623,9 +773,14 @@ fn apply(studio: &Arc<Studio>, run: &Arc<Run>, effect: Effect) {
             }
         }
         Effect::Result(result) => {
+            if let Some(sid) = result["conversation_id"].as_str().filter(|s| !s.is_empty()) {
+                if run.state.lock().session_id.as_deref() != Some(sid) {
+                    studio.set_session(run, sid);
+                }
+            }
             let (session, model) = {
                 let st = run.state.lock();
-                (result["conversation_id"].as_str().map(str::to_owned).or_else(|| st.session_id.clone()),
+                (result["conversation_id"].as_str().filter(|s| !s.is_empty()).map(str::to_owned).or_else(|| st.session_id.clone()),
                  st.resolved_model.clone().unwrap_or_else(|| run.model.clone()))
             };
             let usage = usage_metrics_for(&result, session.as_deref(), Some(&model), None);
@@ -635,7 +790,9 @@ fn apply(studio: &Arc<Studio>, run: &Arc<Run>, effect: Effect) {
                 studio.update_insights(run, json!({ "lastInputTokens": ctx }));
             }
             let ok = result["status"] == "SUCCESS";
-            if ok && super::insights::number(&result["num_turns"]).is_some_and(|n| n > 0) {
+            let has_response_text = result["response"].as_str().is_some_and(|t| !t.trim().is_empty());
+            let has_items = !run.state.lock().items.is_empty();
+            if ok && (super::insights::number(&result["num_turns"]).is_some_and(|n| n > 0) || has_response_text || has_items) {
                 studio.context_confirmed(run);
             }
             // El texto final solo se añade si el stream no emitió deltas (p. ej. un resultado sin pasos).
@@ -678,7 +835,7 @@ pub fn normalize_usage(raw: &Value, now_ms: i64) -> Option<Value> {
 
 pub async fn quota(studio: &Arc<Studio>) -> Result<Value> {
     let exe = studio.executable("google")?;
-    let text = run_short(&exe, &["usage", "--json"], 20).await?;
+    let text = run_short(&exe, &["usage", "--json"], super::QUOTA_TIMEOUT.as_secs()).await?;
     let raw: Value = text.lines().rev().find_map(|l| serde_json::from_str(l).ok())
         .ok_or_else(|| anyhow!("Antigravity CLI no devolvió una lectura de cuota válida."))?;
     if raw["status"] != "SUCCESS" {
@@ -842,5 +999,71 @@ mod tests {
         assert_eq!(final_m["freshInputTokens"], 40000);
         assert_eq!(final_m["partial"], false);
         assert_eq!(model_context_window("claude-sonnet-5-5-high"), Some(200_000));
+    }
+
+    #[test]
+    fn normaliza_herramientas_y_argumentos_google_sin_campos_nulos() {
+        let mut p = StreamParser::default();
+        // 1) ACTIVE con tool_input y DONE posterior sin tool_input: debe conservar comando/ruta y no emitir path null
+        let active = p.parse(&line(r#"{"event":"step_update","step_update":{"step_index":10,"state":"ACTIVE","step_type":"tool_call","function_call":{"name":"edit_file","args":{"TargetFile":"src/App.tsx","old_string":"a","new_string":"b"}}}}"#));
+        let Effect::Item(item_active) = &active[0] else { panic!() };
+        assert_eq!(item_active["kind"], "file_change");
+        assert_eq!(item_active["changes"][0]["path"], "src/App.tsx");
+
+        let done = p.parse(&line(r#"{"event":"step_update","step_update":{"step_index":10,"state":"DONE","step_type":"tool","tool_info":{"tool_output":"ok"}}}"#));
+        let Effect::Item(item_done) = &done[0] else { panic!() };
+        assert_eq!(item_done["kind"], "file_change");
+        assert_eq!(item_done["changes"][0]["path"], "src/App.tsx");
+        assert_eq!(item_done["status"], "completed");
+
+        // 2) Variantes de claves para bash/run_command, list_dir, find_by_name, grep_search, search_web
+        let bash = normalize_tool("g-1", "bash", &json!({"cmd":"npm run typecheck","description":"Typecheck"}));
+        assert_eq!(bash["kind"], "command");
+        assert_eq!(bash["command"], "npm run typecheck");
+        assert_eq!(bash["description"], "Typecheck");
+
+        let ls = normalize_tool("g-2", "list_dir", &json!({"DirectoryPath":"src/components"}));
+        assert_eq!(ls["tool"], "LS");
+        assert_eq!(ls["input"]["path"], "src/components");
+
+        let grep = normalize_tool("g-3", "grep_search", &json!({"Query":"replaceAll","SearchPath":"src/"}));
+        assert_eq!(grep["tool"], "Grep");
+        assert_eq!(grep["input"]["pattern"], "replaceAll");
+        assert_eq!(grep["input"]["path"], "src/");
+
+        let glob = normalize_tool("g-4", "find_by_name", &json!({"Pattern":"*.tsx","SearchDirectory":"src"}));
+        assert_eq!(glob["tool"], "Glob");
+        assert_eq!(glob["input"]["pattern"], "*.tsx");
+        assert_eq!(glob["input"]["path"], "src");
+
+        let web = normalize_tool("g-5", "search_web", &json!({"Query":"tauri webview2"}));
+        assert_eq!(web["kind"], "web_search");
+        assert_eq!(web["query"], "tauri webview2");
+
+        // 3) edit_file sin ruta todavía no debe emitir path: null
+        let no_path = normalize_tool("g-6", "edit_file", &json!({}));
+        assert_eq!(no_path["kind"], "tool");
+        assert_eq!(no_path["tool"], "Edit");
+        assert!(no_path.get("changes").is_none());
+    }
+
+    #[test]
+    fn medidor_de_contexto_google_es_monotono_y_suma_cache_aditivo() {
+        let mut p = StreamParser::default();
+        let _ = p.parse(&line(r#"{"event":"init","conversation_id":"g2","init":{"model":"gemini-4-neon-high"}}"#));
+        // Caso aditivo: input_tokens solo reporta delta y cache_read suma el resto del contexto
+        let fx1 = p.parse(&line(r#"{"event":"step_update","step_update":{"step_index":1,"state":"ACTIVE","step_type":"agent_response","usage":{"input_tokens":1500,"cache_read_tokens":40000,"cache_creation_tokens":500,"output_tokens":200,"total_tokens":42200}}}"#));
+        let Effect::Usage(u1) = fx1.iter().find(|e| matches!(e, Effect::Usage(_))).unwrap() else { panic!() };
+        let m1 = live_usage_metrics(u1, Some("g2"), Some("gemini-4-neon-high"), None).unwrap();
+        assert_eq!(m1["contextTokens"], 42000);
+        assert_eq!(m1["freshInputTokens"], 1500);
+        assert_eq!(m1["cacheWriteInputTokens"], 500);
+
+        // Un evento intermedio con 0 o menos tokens no debe bajar el medidor acumulado del turno
+        let fx2 = p.parse(&line(r#"{"event":"step_update","step_update":{"step_index":2,"state":"ACTIVE","step_type":"agent_response","usage":{"input_tokens":0,"output_tokens":250}}}"#));
+        let Effect::Usage(u2) = fx2.iter().find(|e| matches!(e, Effect::Usage(_))).unwrap() else { panic!() };
+        let m2 = live_usage_metrics(u2, Some("g2"), Some("gemini-4-neon-high"), None).unwrap();
+        assert_eq!(m2["contextTokens"], 42000);
+        assert_eq!(m2["contextWindow"], 1_000_000);
     }
 }

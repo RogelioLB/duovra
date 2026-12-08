@@ -282,6 +282,26 @@ impl RunState {
                     if v.is_null() && dst.get(k).is_some_and(|x| !x.is_null()) {
                         continue;
                     }
+                    if k == "input" && v.is_object() {
+                        if let (Some(dst_in), Some(src_in)) = (dst.get_mut("input").and_then(Value::as_object_mut), v.as_object()) {
+                            for (ik, iv) in src_in {
+                                if !iv.is_null() || !dst_in.contains_key(ik) {
+                                    dst_in.insert(ik.clone(), iv.clone());
+                                }
+                            }
+                            continue;
+                        }
+                    }
+                    if k == "changes" && v.as_array().is_some_and(|arr| arr.is_empty() || arr.iter().all(|c| c.get("path").and_then(Value::as_str).unwrap_or("").is_empty()))
+                        && dst.get("changes").and_then(Value::as_array).is_some_and(|arr| arr.iter().any(|c| !c.get("path").and_then(Value::as_str).unwrap_or("").is_empty()))
+                    {
+                        continue;
+                    }
+                    if k == "command" && v.as_str().is_some_and(|s| s.is_empty() || s == "run_command")
+                        && dst.get("command").and_then(Value::as_str).is_some_and(|s| !s.is_empty() && s != "run_command")
+                    {
+                        continue;
+                    }
                     dst.insert(k.clone(), v.clone());
                 }
             }
@@ -490,7 +510,85 @@ fn grant_key(scope: &Value, session: &str, tool: &str, input: &Value) -> String 
     json!([scope, session, tool, input]).to_string()
 }
 
+/// Timeout estricto por proveedor para consultas de cuota en paralelo.
+pub const QUOTA_TIMEOUT: Duration = Duration::from_secs(5);
+
+/// Ejecuta en paralelo hasta tres consultas de cuota acotadas por `timeout`, de modo que
+/// un proveedor lento o colgado nunca bloquee a los demás.
+pub async fn refresh_providers_parallel<F1, F2, F3, T>(
+    timeout: Duration,
+    claude: F1,
+    codex: F2,
+    google: F3,
+) -> (Result<T>, Result<T>, Result<T>)
+where
+    F1: std::future::Future<Output = Result<T>>,
+    F2: std::future::Future<Output = Result<T>>,
+    F3: std::future::Future<Output = Result<T>>,
+{
+    async fn bounded<F, T>(timeout: Duration, fut: F) -> Result<T>
+    where
+        F: std::future::Future<Output = Result<T>>,
+    {
+        match tokio::time::timeout(timeout, fut).await {
+            Ok(res) => res,
+            Err(_) => Err(anyhow!("Tiempo de espera agotado al consultar la cuota")),
+        }
+    }
+    tokio::join!(bounded(timeout, claude), bounded(timeout, codex), bounded(timeout, google))
+}
+
 impl Studio {
+    /// Stale-while-revalidate: devuelve de inmediato las últimas cuotas cacheadas en SQLite y
+    /// refresca todos los proveedores en paralelo en segundo plano con timeout de `QUOTA_TIMEOUT`.
+    pub fn quota_refresh_all(
+        self: &Arc<Self>,
+        manual: bool,
+        codex_account_id: Option<String>,
+        codex_config_dir: Option<String>,
+    ) -> Value {
+        let cached_claude = self.db.get_setting("quota.claude").unwrap_or(Value::Null);
+        let cached_google = self.db.get_setting("quota.google").unwrap_or(Value::Null);
+        let codex_key = codex_config_dir.as_deref().unwrap_or("default");
+        let cached_codex = self
+            .db
+            .get_setting("quota.codex")
+            .and_then(|map| map.get(codex_key).and_then(|entry| entry.get("data")).cloned())
+            .unwrap_or(Value::Null);
+
+        let studio = Arc::clone(self);
+        tauri::async_runtime::spawn(async move {
+            let s_claude = Arc::clone(&studio);
+            let s_codex = Arc::clone(&studio);
+            let s_google = Arc::clone(&studio);
+            let codex_cfg = codex_config_dir.clone();
+            let (_c, codex_res, _g) = refresh_providers_parallel(
+                QUOTA_TIMEOUT,
+                async move { claude_quota::refresh(s_claude, manual).await },
+                async move { codex::rate_limits(&s_codex, codex_cfg).await },
+                async move { google::quota(&s_google).await },
+            )
+            .await;
+            if let Ok(data) = codex_res {
+                studio.emit(json!({
+                    "type": "rateLimits",
+                    "agent": "codex",
+                    "accountId": codex_account_id,
+                    "data": data,
+                }));
+            }
+        });
+
+        json!({
+            "cached": {
+                "claude": cached_claude,
+                "codex": cached_codex,
+                "google": cached_google,
+            },
+            "refreshing": true,
+        })
+    }
+
     pub fn new(app: AppHandle, db: Arc<Db>) -> Arc<Self> {
         Arc::new(Studio {
             app,
@@ -701,7 +799,7 @@ impl Studio {
         }
         let (account_id, config_dir) = (target.account_id, target.config_dir);
         let stored = self.db.get_provider_session(&conv.id, &req.agent)?;
-        let session = stored.clone().filter(|s| s.account_id == account_id);
+        let session = isolated_provider_session(stored.clone(), &req.agent, account_id.as_deref());
         // Bifurcación o importación pendiente (fase 3): la conversación aún no tiene sesión propia de este
         // agente y su origen permite bifurcar la sesión nativa de la que procede, con la misma cuenta.
         let fork = if stored.is_none() { pending_fork(&conv.origin["native"][&req.agent], account_id.as_deref()) } else { None };
@@ -968,15 +1066,19 @@ impl Studio {
     }
 
     pub fn set_usage(&self, run: &Run, usage: Value) {
-        {
+        let compacted = run.delivery.lock().compacted;
+        let merged = {
             let mut state = run.state.lock();
-            if run.is_finished() || state.usage == usage { return; }
-            state.usage = usage.clone();
-            if let Err(err) = self.db.checkpoint_metrics(&run.message_id, &usage) {
+            if run.is_finished() { return; }
+            let merged = merge_live_usage(&state.usage, usage, compacted);
+            if state.usage == merged { return; }
+            state.usage = merged.clone();
+            if let Err(err) = self.db.checkpoint_metrics(&run.message_id, &merged) {
                 eprintln!("No se pudo guardar el uso de la ejecución: {err}");
             }
-        }
-        self.emit(json!({ "type": "usage", "runId": run.id, "conversationId": run.conversation_id, "usage": usage }));
+            merged
+        };
+        self.emit(json!({ "type": "usage", "runId": run.id, "conversationId": run.conversation_id, "usage": merged }));
         self.insights_changed(run);
     }
 
@@ -1524,6 +1626,45 @@ pub struct NativeFork {
     pub last_seq: i64,
 }
 
+/// Evita que eventos intermedios con `0`, `null` o deltas parciales reduzcan el medidor de ventana
+/// de contexto o borren `contextWindow`/`sessionId` dentro del mismo turno no compactado.
+pub(crate) fn merge_live_usage(prev: &Value, mut next: Value, compacted: bool) -> Value {
+    if !next.is_object() || !prev.is_object() {
+        return next;
+    }
+    if !compacted {
+        let prev_ctx = insights::number(&prev["contextTokens"]).filter(|n| *n > 0);
+        let next_ctx = insights::number(&next["contextTokens"]).filter(|n| *n > 0);
+        if let Some(p) = prev_ctx {
+            if next_ctx.is_none_or(|n| n < p) {
+                next["contextTokens"] = json!(p);
+            }
+        }
+    }
+    if insights::number(&next["contextWindow"]).filter(|n| *n > 0).is_none() {
+        if let Some(w) = insights::number(&prev["contextWindow"]).filter(|n| *n > 0) {
+            next["contextWindow"] = json!(w);
+        }
+    }
+    if insights::number(&next["maxOutputTokens"]).filter(|n| *n > 0).is_none() && !prev["maxOutputTokens"].is_null() {
+        next["maxOutputTokens"] = prev["maxOutputTokens"].clone();
+    }
+    if next["sessionId"].as_str().is_none_or(|s| s.is_empty()) && prev["sessionId"].as_str().is_some_and(|s| !s.is_empty()) {
+        next["sessionId"] = prev["sessionId"].clone();
+    }
+    next
+}
+
+/// Garantiza que la sesión nativa recuperada pertenece exclusivamente al proveedor solicitado
+/// y a su cuenta activa, evitando enviar un `session_id` nativo a otro CLI distinto.
+pub fn isolated_provider_session(
+    stored: Option<crate::db::ProviderSession>,
+    agent: &str,
+    account_id: Option<&str>,
+) -> Option<crate::db::ProviderSession> {
+    stored.filter(|s| s.agent == agent && s.account_id.as_deref() == account_id && !s.session_id.trim().is_empty())
+}
+
 /// Lee `origin.native.<agente>`: solo una bifurcación pendiente con la misma cuenta.
 pub fn pending_fork(plan: &Value, account_id: Option<&str>) -> Option<NativeFork> {
     if plan["state"] != "pending" || plan["accountId"].as_str() != account_id {
@@ -1789,5 +1930,70 @@ mod tests {
         assert!(matches!(analytics_model("google", "partner-custom-1"), AnalyticsModel::GoogleOther));
         assert!(is_quota_error_text("HTTP 429: usageLimitExceeded"));
         assert!(!is_quota_error_text("Connection reset by peer"));
+    }
+
+    #[test]
+    fn aislamiento_estricto_de_sesion_nativa_por_proveedor() {
+        let claude_sess = crate::db::ProviderSession {
+            conversation_id: "conv-1".into(),
+            agent: "claude".into(),
+            session_id: "sess-claude-1".into(),
+            last_seq: 4,
+            account_id: Some("acct-1".into()),
+            uncertain_seq: None,
+            native_context: json!({}),
+        };
+        assert!(isolated_provider_session(Some(claude_sess.clone()), "codex", Some("acct-1")).is_none());
+        assert!(isolated_provider_session(Some(claude_sess.clone()), "google", Some("acct-1")).is_none());
+        assert!(isolated_provider_session(Some(claude_sess.clone()), "claude", Some("acct-2")).is_none());
+
+        let blank_sess = crate::db::ProviderSession { session_id: "   ".into(), ..claude_sess.clone() };
+        assert!(isolated_provider_session(Some(blank_sess), "claude", Some("acct-1")).is_none());
+
+        let matched = isolated_provider_session(Some(claude_sess), "claude", Some("acct-1"));
+        assert_eq!(matched.map(|s| s.session_id), Some("sess-claude-1".into()));
+    }
+
+    #[test]
+    fn merge_live_usage_evita_sobrescrituras_a_la_baja_en_streaming() {
+        let prev = json!({
+            "contextTokens": 48_000,
+            "contextWindow": 200_000,
+            "maxOutputTokens": 16_000,
+            "sessionId": "s-1"
+        });
+        // Evento parcial con 0 y sin contextWindow/sessionId: conserva valores anteriores
+        let drop_zero = merge_live_usage(&prev, json!({ "contextTokens": 0, "outputTokens": 120 }), false);
+        assert_eq!(drop_zero["contextTokens"], 48_000);
+        assert_eq!(drop_zero["contextWindow"], 200_000);
+        assert_eq!(drop_zero["sessionId"], "s-1");
+
+        // Evento con valor inferior: no retrocede salvo compactación
+        let lower = merge_live_usage(&prev, json!({ "contextTokens": 1_200 }), false);
+        assert_eq!(lower["contextTokens"], 48_000);
+
+        // Con compactación explícita sí puede descender
+        let compacted = merge_live_usage(&prev, json!({ "contextTokens": 12_000 }), true);
+        assert_eq!(compacted["contextTokens"], 12_000);
+    }
+
+    #[tokio::test]
+    async fn cuotas_en_paralelo_no_bloquean_proveedores_rapidos() {
+        let t0 = Instant::now();
+        let (c, x, g) = refresh_providers_parallel(
+            Duration::from_millis(120),
+            async { Ok(json!({ "ok": "claude" })) },
+            async {
+                tokio::time::sleep(Duration::from_millis(500)).await;
+                Ok(json!({ "ok": "codex" }))
+            },
+            async { Ok(json!({ "ok": "google" })) },
+        )
+        .await;
+        let elapsed = t0.elapsed();
+        assert!(elapsed < Duration::from_millis(320), "tardó demasiado: {elapsed:?}");
+        assert_eq!(c.unwrap()["ok"], "claude");
+        assert!(x.is_err(), "el proveedor lento debe expirar por timeout");
+        assert_eq!(g.unwrap()["ok"], "google");
     }
 }

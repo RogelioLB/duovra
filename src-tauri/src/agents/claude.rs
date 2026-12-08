@@ -696,7 +696,7 @@ impl StreamParser {
         let req_added = self.usage.request(msg_id, usage_obj);
         let out_updated = self.usage.record_output(msg_id, usage_obj);
         if let Some(tokens) = ClaudeUsage::context_tokens(usage_obj).filter(|n| *n > 0) {
-            self.context_tokens = Some(tokens);
+            self.context_tokens = Some(self.context_tokens.map_or(tokens, |prev| prev.max(tokens)));
         }
         if let Some(m) = model.filter(|s| !s.is_empty()) {
             self.last_request_model = Some(m.to_owned());
@@ -708,6 +708,7 @@ impl StreamParser {
         }
         if req_added || out_updated || self.context_tokens.is_some() {
             let mut usage = self.usage.metrics(None);
+            usage["sessionId"] = json!(session);
             usage["contextTokens"] = json!(self.context_tokens);
             usage["contextWindow"] = json!(self.context_window);
             studio.set_usage(run, usage);
@@ -1048,7 +1049,10 @@ impl StreamParser {
             usage["costKind"] = json!("estimate");
             usage["sessionId"] = msg["session_id"].clone();
             usage["sessionCostUsd"] = msg["total_cost_usd"].clone();
-            usage["contextTokens"] = json!(self.context_tokens);
+            let final_context_tokens = self
+                .context_tokens
+                .or_else(|| ClaudeUsage::context_tokens(&msg["usage"]).filter(|n| *n > 0));
+            usage["contextTokens"] = json!(final_context_tokens);
             usage["contextWindow"] = json!(insights::number(&matching_model["contextWindow"]).filter(|n| *n > 0).or(self.context_window));
             usage["maxOutputTokens"] = json!(insights::number(&matching_model["maxOutputTokens"]).filter(|n| *n > 0));
             usage["durationMs"] = msg["duration_ms"].clone();

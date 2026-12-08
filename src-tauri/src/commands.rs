@@ -1020,3 +1020,15 @@ pub async fn google_quota_refresh(studio: S<'_>) -> Res<Value> {
 pub async fn claude_quota_refresh(studio: S<'_>, manual: Option<bool>) -> Res<Value> {
     crate::agents::claude_quota::refresh(studio.inner().clone(), manual.unwrap_or(false)).await.map_err(e)
 }
+
+/// Refresco paralelo con stale-while-revalidate para todos los proveedores (timeout acotado).
+#[tauri::command]
+pub async fn quota_refresh_all(
+    studio: S<'_>,
+    manual: Option<bool>,
+    account_selection: Option<crate::agents::queue::AccountSelection>,
+) -> Res<Value> {
+    let studio = studio.inner().clone();
+    let target = selected_target(&studio, "codex", account_selection, None)?;
+    Ok(studio.quota_refresh_all(manual.unwrap_or(false), target.account_id, target.config_dir))
+}

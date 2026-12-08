@@ -1276,11 +1276,23 @@ pub async fn account_status(studio: &Arc<Studio>, config_dir: Option<String>) ->
 }
 
 pub async fn rate_limits(studio: &Arc<Studio>, config_dir: Option<String>) -> Result<Value> {
-    let server = studio.codex_server_for(config_dir).await?;
-    let data = server.request("account/rateLimits/read", json!({})).await?;
-    if let Some(id) = data["accountId"].as_str().filter(|id| !id.is_empty()) {
-        *server.quota_identity.lock() = Some(quota_identity(id));
-    }
+    let data = tokio::time::timeout(super::QUOTA_TIMEOUT, async {
+        let server = studio.codex_server_for(config_dir.clone()).await?;
+        let data = server.request_timeout("account/rateLimits/read", json!({}), super::QUOTA_TIMEOUT).await?;
+        if let Some(id) = data["accountId"].as_str().filter(|id| !id.is_empty()) {
+            *server.quota_identity.lock() = Some(quota_identity(id));
+        }
+        Ok::<Value, anyhow::Error>(data)
+    })
+    .await
+    .map_err(|_| anyhow!("Tiempo de consulta de cuota de Codex agotado."))??;
+    let key = config_dir.as_deref().unwrap_or("default");
+    let _ = studio.db.merge_setting_entry(
+        "quota.codex",
+        key,
+        &json!({ "receivedAt": crate::util::now_ms(), "data": data }),
+        "receivedAt",
+    );
     Ok(data)
 }
 

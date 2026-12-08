@@ -165,7 +165,7 @@ pub async fn refresh(studio: Arc<Studio>, manual: bool) -> Result<Value> {
     };
     let cancel = async { loop { tokio::time::sleep(Duration::from_millis(100)).await; if studio.claude_quota.generation.load(Ordering::SeqCst) != generation { break; } } };
     let read = tokio::select! {
-        result = tokio::time::timeout(Duration::from_secs(15), query) => result.map_err(|_| anyhow!("Tiempo de cuota agotado")).and_then(|v| v),
+        result = tokio::time::timeout(super::QUOTA_TIMEOUT, query) => result.map_err(|_| anyhow!("Tiempo de cuota agotado")).and_then(|v| v),
         _ = cancel => Err(anyhow!("Consulta de cuota cancelada")),
     };
     // Timeout o cancelación: el árbol de procesos se termina explícitamente, sin hijos huérfanos.

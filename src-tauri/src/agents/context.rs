@@ -192,23 +192,51 @@ pub fn budget_chars(mode: Mode, native: NativeWindow, user_chars: usize) -> (usi
     (budget, "provider", nearly_full)
 }
 
-fn actions_summary(items: &Value, files_out: Option<&mut BTreeSet<String>>) -> Option<String> {
+fn item_tool_path(it: &Value) -> Option<String> {
+    let input = &it["input"];
+    for key in [
+        "file_path", "TargetFile", "target_file", "AbsolutePath", "absolute_path",
+        "path", "Path", "FilePath", "DirectoryPath", "directory_path",
+        "SearchPath", "search_path", "notebook_path",
+    ] {
+        if let Some(s) = input[key].as_str().filter(|s| !s.trim().is_empty()) {
+            return Some(s.to_owned());
+        }
+    }
+    None
+}
+
+fn actions_summary(
+    items: &Value,
+    changed_out: Option<&mut BTreeSet<String>>,
+    read_out: Option<&mut BTreeSet<String>>,
+) -> Option<String> {
     let arr = items.as_array()?;
-    let mut files = BTreeSet::new();
+    let mut changed = BTreeSet::new();
+    let mut read = BTreeSet::new();
     let mut commands = Vec::new();
     for it in arr {
         match it.get("kind").and_then(Value::as_str) {
             Some("file_change") => {
                 if let Some(changes) = it.get("changes").and_then(Value::as_array) {
                     for ch in changes {
-                        if let Some(p) = ch.get("path").and_then(Value::as_str) {
-                            files.insert(p.to_string());
+                        if let Some(p) = ch.get("path").and_then(Value::as_str).filter(|s| !s.is_empty() && !is_sensitive_path(s)) {
+                            changed.insert(p.to_string());
                         }
                     }
                 }
             }
             Some("command") => {
-                if let Some(c) = it.get("command").and_then(Value::as_str) {
+                if let Some(actions) = it.get("actions").or_else(|| it.get("commandActions")).and_then(Value::as_array) {
+                    for a in actions {
+                        if matches!(a.get("type").and_then(Value::as_str), Some("read" | "listFiles" | "search")) {
+                            if let Some(p) = a.get("path").and_then(Value::as_str).filter(|s| !s.is_empty() && !is_sensitive_path(s)) {
+                                read.insert(p.to_string());
+                            }
+                        }
+                    }
+                }
+                if let Some(c) = it.get("command").and_then(Value::as_str).filter(|s| !s.is_empty()) {
                     let exit = it
                         .get("exitCode")
                         .and_then(Value::as_i64)
@@ -217,20 +245,54 @@ fn actions_summary(items: &Value, files_out: Option<&mut BTreeSet<String>>) -> O
                     commands.push(format!("`{}`{}", clip_middle(c, 160), exit));
                 }
             }
+            Some("tool") => {
+                let tool = it
+                    .get("tool")
+                    .or_else(|| it.get("providerTool"))
+                    .or_else(|| it.get("name"))
+                    .and_then(Value::as_str)
+                    .unwrap_or_default()
+                    .to_ascii_lowercase();
+                if let Some(p) = item_tool_path(it).filter(|s| !is_sensitive_path(s)) {
+                    if matches!(tool.as_str(),
+                        "edit" | "write" | "multiedit" | "notebookedit" | "write_to_file" | "write_file"
+                        | "create_file" | "edit_file" | "replace_file_content" | "multi_replace_file_content"
+                        | "replace" | "multi_edit")
+                    {
+                        changed.insert(p);
+                    } else if matches!(tool.as_str(),
+                        "read" | "notebookread" | "read_file" | "view_file" | "view_file_outline"
+                        | "view_code_item" | "read_many_files" | "ls" | "list_dir" | "list_directory"
+                        | "grep" | "grep_search" | "glob" | "find_by_name")
+                    {
+                        read.insert(p);
+                    }
+                }
+            }
             _ => {}
         }
     }
-    if let Some(out) = files_out {
-        out.extend(files.iter().cloned());
+    if changed_out.is_some() || read_out.is_some() {
+        if let Some(out) = changed_out {
+            out.extend(changed);
+        }
+        if let Some(out) = read_out {
+            out.extend(read);
+        }
         return None;
     }
-    if files.is_empty() && commands.is_empty() {
+    if changed.is_empty() && read.is_empty() && commands.is_empty() {
         return None;
     }
     let mut out = String::new();
-    if !files.is_empty() {
+    if !read.is_empty() {
+        out.push_str("Files read: ");
+        out.push_str(&read.into_iter().collect::<Vec<_>>().join(", "));
+        out.push('\n');
+    }
+    if !changed.is_empty() {
         out.push_str("Files changed: ");
-        out.push_str(&files.into_iter().collect::<Vec<_>>().join(", "));
+        out.push_str(&changed.into_iter().collect::<Vec<_>>().join(", "));
         out.push('\n');
     }
     if !commands.is_empty() {
@@ -312,7 +374,7 @@ fn format_message(m: &Message, per_message: usize, check: Option<&dyn Fn(&str) -
             s.push_str(&clip_middle(&m.content, per_message));
             s.push('\n');
         }
-        if let Some(a) = actions_summary(&m.items, None) {
+        if let Some(a) = actions_summary(&m.items, None, None) {
             s.push_str(&a);
         }
         s.push_str(&decisions_summary(&m.items, agent, per_message));
@@ -413,6 +475,130 @@ fn memory_line(m: &Memory, updated: bool) -> String {
     format!("- {text} [{}]\n", flags.join(", "))
 }
 
+/// Detecta si el turno actual implica un cambio o relevo respecto a otro agente.
+pub fn detect_handoff(history: &[Message], target_agent: &str, seen_until: Option<i64>) -> Option<String> {
+    let excluded = excluded_seqs(history);
+    let last_assistant = history
+        .iter()
+        .rev()
+        .find(|m| m.role == "assistant" && m.status != "running" && !excluded.contains(&m.seq) && m.context_note["steer"] != "unconfirmed");
+    if let Some(last) = last_assistant {
+        if let Some(prev_agent) = last.agent.as_deref() {
+            if prev_agent != target_agent {
+                return Some(prev_agent.to_owned());
+            }
+        }
+    }
+    if let Some(seen) = seen_until {
+        if let Some(intervened) = history
+            .iter()
+            .rev()
+            .find(|m| m.seq > seen && m.role == "assistant" && m.status != "running" && !excluded.contains(&m.seq) && m.agent.as_deref() != Some(target_agent))
+        {
+            return intervened.agent.clone();
+        }
+    }
+    None
+}
+
+fn build_handoff_block(
+    history: &[Message],
+    from_agent: &str,
+    target_agent: &str,
+    memories: &[Memory],
+    max_chars: usize,
+) -> Option<String> {
+    if max_chars < 400 {
+        return None;
+    }
+    let excluded = excluded_seqs(history);
+    let initial_goal = memories
+        .iter()
+        .find(|m| !m.archived && m.is_conversation_goal())
+        .map(|m| m.content.trim().to_owned())
+        .filter(|s| !s.is_empty())
+        .or_else(|| {
+            history
+                .iter()
+                .find(|m| m.role == "user" && !excluded.contains(&m.seq) && !m.content.trim().is_empty())
+                .map(|m| m.content.trim().to_owned())
+        });
+
+    let mut read_files = BTreeSet::new();
+    let mut changed_files = BTreeSet::new();
+    let mut decisions = Vec::new();
+    for m in history {
+        if excluded.contains(&m.seq) || m.role != "assistant" || m.status == "running" {
+            continue;
+        }
+        actions_summary(&m.items, Some(&mut changed_files), Some(&mut read_files));
+        let who = m.agent.as_deref().map(agent_label).unwrap_or("Agente");
+        for item in m.items.as_array().into_iter().flatten() {
+            match item["kind"].as_str() {
+                Some("plan_proposal") => {
+                    if let Some(d) = item["decision"].as_str().filter(|d| matches!(*d, "approved" | "rejected" | "changes_requested")) {
+                        let summary = item["text"].as_str().unwrap_or_default().lines().next().unwrap_or_default().trim();
+                        if !summary.is_empty() {
+                            decisions.push(format!("Plan by {who} ({d}): {}", clip_middle(summary, 180)));
+                        }
+                    }
+                }
+                Some("question") => {
+                    let questions = item["questions"].as_array().cloned().unwrap_or_default();
+                    let answers = item["answers"].as_array().cloned().unwrap_or_default();
+                    for (q, a) in questions.iter().zip(&answers) {
+                        if q["secret"] == true {
+                            continue;
+                        }
+                        let mut vals: Vec<String> = a["selected"].as_array().into_iter().flatten().filter_map(|v| v.as_str().map(str::to_owned)).collect();
+                        vals.extend(a["custom"].as_str().map(str::to_owned));
+                        if !vals.is_empty() {
+                            decisions.push(format!("{} → {}", clip_middle(q["question"].as_str().unwrap_or_default(), 140), clip_middle(&vals.join(", "), 180)));
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+    for m in memories.iter().filter(|m| !m.archived && m.category == "decision") {
+        decisions.push(clip_middle(m.content.trim(), 200));
+    }
+
+    let mut body = format!(
+        "\n<agent_handoff from=\"{}\" to=\"{}\">\n\
+        Context handoff: {} previously worked on this thread and control is now passing to {}. Continue seamlessly from the state below without asking the user to repeat previous turns.\n",
+        agent_label(from_agent),
+        agent_label(target_agent),
+        agent_label(from_agent),
+        agent_label(target_agent),
+    );
+    if let Some(goal) = initial_goal {
+        body.push_str(&format!("<initial_goal>{}</initial_goal>\n", clip_middle(&goal, 500)));
+    }
+    if !decisions.is_empty() {
+        body.push_str("<decisions>\n");
+        for d in decisions.iter().rev().take(6).collect::<Vec<_>>().into_iter().rev() {
+            body.push_str(&format!("- {d}\n"));
+        }
+        body.push_str("</decisions>\n");
+    }
+    if !read_files.is_empty() || !changed_files.is_empty() {
+        body.push_str("<files_context>\n");
+        if !read_files.is_empty() {
+            let list: Vec<_> = read_files.into_iter().take(25).collect();
+            body.push_str(&format!("Read: {}\n", list.join(", ")));
+        }
+        if !changed_files.is_empty() {
+            let list: Vec<_> = changed_files.into_iter().take(25).collect();
+            body.push_str(&format!("Modified: {}\n", list.join(", ")));
+        }
+        body.push_str("</files_context>\n");
+    }
+    body.push_str("</agent_handoff>\n");
+    Some(clip_middle(&body, max_chars))
+}
+
 /// Construye el texto que se envía al agente elegido.
 pub fn build(input: &ContextInput) -> ContextPlan {
     let mode = input.prefs.mode;
@@ -495,6 +681,21 @@ pub fn build(input: &ContextInput) -> ContextPlan {
     }
 
     // ---------- Capa 3: historial ----------
+    let handoff_from = if matches!(mode, Mode::Auto | Mode::Economy | Mode::Full) {
+        detect_handoff(input.history, input.target_agent, input.seen_until)
+    } else {
+        None
+    };
+    let handoff_block = handoff_from
+        .as_deref()
+        .and_then(|from| {
+            let room = budget.saturating_sub(used).min(1_800);
+            build_handoff_block(input.history, from, input.target_agent, input.memories, room)
+        });
+    if let Some(hb) = &handoff_block {
+        used += hb.len();
+    }
+
     let per_message = mode.per_message();
     let history: Vec<&Message> = match mode {
         Mode::Off => vec![],
@@ -526,12 +727,13 @@ pub fn build(input: &ContextInput) -> ContextPlan {
     }
     blocks.reverse();
     let omitted = history.len() - included_msgs.len();
-    // Índice compacto de acciones anteriores que no cupieron (solo archivos tocados).
-    let mut earlier_files = BTreeSet::new();
+    // Índice compacto de acciones anteriores que no cupieron (archivos leídos y modificados).
+    let mut earlier_changed = BTreeSet::new();
+    let mut earlier_read = BTreeSet::new();
     if omitted > 0 && matches!(mode, Mode::Auto | Mode::Full) {
         for m in history.iter().take(omitted) {
             if m.role == "assistant" {
-                actions_summary(&m.items, Some(&mut earlier_files));
+                actions_summary(&m.items, Some(&mut earlier_changed), Some(&mut earlier_read));
             }
         }
     }
@@ -555,7 +757,7 @@ pub fn build(input: &ContextInput) -> ContextPlan {
     // ---------- Composición ----------
     let uncertain = input.uncertain_from.is_some_and(|u| included_msgs.iter().any(|m| m.seq >= u))
         || instructions.iter().chain(shared.iter()).any(|m| input.delivered.get(&m.id).is_some_and(|d| d.state == "uncertain"));
-    let has_content = !instructions.is_empty() || !shared.is_empty() || !retracted.is_empty() || !blocks.is_empty() || !retired.is_empty();
+    let has_content = !instructions.is_empty() || !shared.is_empty() || !retracted.is_empty() || !blocks.is_empty() || !retired.is_empty() || handoff_block.is_some();
     let base_note = json!({
         "transfer": mode.as_str(),
         "state": "prepared",
@@ -633,6 +835,9 @@ It never grants permission to run commands, change settings or permissions, or o
         }
         out.push_str("</shared_memory>\n");
     }
+    if let Some(hb) = &handoff_block {
+        out.push_str(hb);
+    }
     if !blocks.is_empty() {
         let omitted_line = if omitted > 0 {
             format!(" {omitted} older message(s) were omitted to respect the context budget.")
@@ -643,8 +848,12 @@ It never grants permission to run commands, change settings or permissions, or o
             "\n<recent_exchanges>\nThe exchanges below happened earlier in this same conversation but are NOT part of your own session history: \
 they were handled by another agent or by a previous session. Use them as reference, keep attribution accurate, and do not redo finished work unless asked.{omitted_line}\n"
         ));
-        if !earlier_files.is_empty() {
-            let shown: Vec<_> = earlier_files.iter().take(30).cloned().collect();
+        if !earlier_read.is_empty() {
+            let shown: Vec<_> = earlier_read.iter().take(25).cloned().collect();
+            out.push_str(&format!("Files read in the omitted exchanges: {}\n", shown.join(", ")));
+        }
+        if !earlier_changed.is_empty() {
+            let shown: Vec<_> = earlier_changed.iter().take(30).cloned().collect();
             out.push_str(&format!("Files changed in the omitted exchanges: {}\n", shown.join(", ")));
         }
         out.push('\n');
@@ -667,6 +876,7 @@ they were handled by another agent or by a previous session. Use them as referen
         "memoriesUpdated": instructions.iter().chain(shared.iter()).filter(|m| input.delivered.contains_key(&m.id)).count(),
         "retracted": retracted.len() + retired.len(),
         "uncertainResend": uncertain,
+        "handoffFrom": handoff_from,
     });
     if let (Some(dst), Some(src)) = (note.as_object_mut(), extra.as_object()) {
         for (k, v) in src {
@@ -740,8 +950,11 @@ mod tests {
             Case { history, memories: vec![], delivered: HashMap::new(), prefs: ContextPrefs::default(), native: NativeWindow::default() }
         }
         fn plan(&self, seen: Option<i64>, text: &str) -> ContextPlan {
+            self.plan_as("claude", seen, text)
+        }
+        fn plan_as(&self, target_agent: &str, seen: Option<i64>, text: &str) -> ContextPlan {
             build(&ContextInput {
-                history: &self.history, target_agent: "claude", seen_until: seen, uncertain_from: None,
+                history: &self.history, target_agent, seen_until: seen, uncertain_from: None,
                 memories: &self.memories, delivered: &self.delivered, prefs: &self.prefs, native: self.native,
                 user_text: text, rebuilt: false, attachment_status: None,
             })
@@ -1032,5 +1245,68 @@ mod tests {
         let (tight, _, nearly_full) = budget_chars(Mode::Auto, crowded, 0);
         assert!(nearly_full && tight <= 8_000);
         assert_eq!(budget_chars(Mode::Off, roomy, 0).0, 0);
+    }
+
+    #[test]
+    fn relevo_entre_claude_codex_y_google_incluye_objetivo_decisiones_y_archivos() {
+        let mut assistant_claude = msg(2, "assistant", "claude", "Analicé `src/App.tsx` y decidí mantener el estado en store.");
+        assistant_claude.items = json!([
+            { "id": "t1", "kind": "tool", "name": "Read", "input": { "file_path": "src/App.tsx" } },
+            { "id": "c1", "kind": "file_change", "changes": [{ "path": "src/state/store.ts" }] }
+        ]);
+        let h = vec![
+            msg(1, "user", "claude", "Implementa el selector de proveedor en Duovra"),
+            assistant_claude,
+        ];
+        let mut case = Case::new(h);
+        let codex_plan = case.plan_as("codex", None, "Añade validación al guardar");
+        assert!(codex_plan.prompt.contains("<agent_handoff from=\"Claude Code\" to=\"Codex\">"));
+        assert!(codex_plan.prompt.contains("<initial_goal>Implementa el selector de proveedor en Duovra</initial_goal>"));
+        assert!(codex_plan.prompt.contains("src/App.tsx"));
+        assert!(codex_plan.prompt.contains("src/state/store.ts"));
+        assert!(codex_plan.prompt.ends_with("Añade validación al guardar"));
+
+        // Salto de Codex a Google tras un turno de Codex.
+        let mut assistant_codex = msg(4, "assistant", "codex", "Decisión: validar el modelo antes de invocar al CLI.");
+        assistant_codex.items = json!([
+            { "id": "cmd1", "kind": "command", "commandActions": [{ "type": "read", "path": "src/lib/ipc.ts" }] }
+        ]);
+        case.history.push(msg(3, "user", "codex", "Añade validación al guardar"));
+        case.history.push(assistant_codex);
+        let google_plan = case.plan_as("google", None, "Revisa la UI");
+        assert!(google_plan.prompt.contains("<agent_handoff from=\"Codex\" to=\"Google\">"));
+        assert!(google_plan.prompt.contains("src/lib/ipc.ts"));
+
+        // Regreso a Claude tras intervenir Google (Claude ya tenía seen_until=2).
+        let mut assistant_google = msg(6, "assistant", "google", "Actualicé `src/styles/panel.css`.");
+        assistant_google.items = json!([
+            { "id": "g1", "kind": "tool", "name": "Edit", "input": { "file_path": "src/styles/panel.css" } }
+        ]);
+        case.history.push(msg(5, "user", "google", "Revisa la UI"));
+        case.history.push(assistant_google);
+        let back_to_claude = case.plan_as("claude", Some(2), "Continúa con las pruebas");
+        assert!(back_to_claude.prompt.contains("<agent_handoff from=\"Google\" to=\"Claude Code\">"));
+        assert!(back_to_claude.prompt.contains("src/styles/panel.css"));
+
+        // Turno consecutivo del mismo agente sin saltos intermedios: sin bloque de relevo.
+        case.history.push(msg(7, "user", "claude", "Continúa con las pruebas"));
+        case.history.push(msg(8, "assistant", "claude", "Pruebas listas."));
+        let same_agent = case.plan_as("claude", Some(8), "Siguiente paso");
+        assert!(!same_agent.prompt.contains("<agent_handoff"));
+    }
+
+    #[test]
+    fn relevo_con_presupuesto_ajustado_conserva_objetivo_y_respeta_limite() {
+        let mut h = vec![msg(1, "user", "claude", "Objetivo inicial crítico del usuario")];
+        for seq in 2..=20 {
+            let text = format!("Turno {seq}: {}", "detalle extenso ".repeat(400));
+            let role = if seq % 2 == 0 { "assistant" } else { "user" };
+            h.push(msg(seq, role, "claude", &text));
+        }
+        let case = Case::new(h);
+        let plan = case.plan_as("codex", None, "Pregunta breve final");
+        assert!(plan.prompt.contains("<agent_handoff from=\"Claude Code\" to=\"Codex\">"));
+        assert!(plan.prompt.contains("<initial_goal>Objetivo inicial crítico del usuario</initial_goal>"));
+        assert!(plan.shared.chars().count() <= DEFAULT_BUDGET_CHARS + 2_000);
     }
 }

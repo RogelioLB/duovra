@@ -105,6 +105,11 @@ export const api = {
   googleQuotaRefresh: () => invoke<Record<string, unknown>>('google_quota_refresh'),
   claudeQuotaRefresh: (manual = false) => invoke<{ status: string }>('claude_quota_refresh', { manual }),
   codexRateLimits: (accountId: string | null = null) => invoke<Record<string, unknown>>('codex_rate_limits', { accountSelection: { accountId } }),
+  quotaRefreshAll: (manual = false, accountId: string | null = null) =>
+    invoke<{ cached?: { claude?: unknown; codex?: unknown; google?: unknown }; refreshing?: boolean }>('quota_refresh_all', {
+      manual,
+      accountSelection: { accountId },
+    }),
   startLogin: (agent: AgentId, accountId: string | null) => invoke<Record<string, unknown>>('start_login', { agent, accountSelection: { accountId } }),
   usageSummary: (days = 30) => invoke<{ days: number; rows: UsageRow[] }>('usage_summary', { days }),
   runInsights: (messageId: string) => invoke<RunInsights | null>('run_insights', { messageId }),
