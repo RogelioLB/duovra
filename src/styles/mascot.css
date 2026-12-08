@@ -36,17 +36,6 @@
   pointer-events: auto;
   transition: transform .72s cubic-bezier(.34, 1.2, .42, 1);
 }
-.mascot-actor::before {
-  content: '';
-  position: absolute;
-  inset: -12%;
-  border-radius: 50%;
-  pointer-events: none;
-  background: radial-gradient(circle at 50% 56%, rgb(var(--agent-google-rgb) / .22), transparent 66%);
-  opacity: 0;
-  transition: opacity 280ms var(--p-ease-out);
-}
-.mascot-host[data-agent='google'][data-tone='agent'] .mascot-actor::before { opacity: 1; }
 .mascot-actor .m2 { cursor: default; }
 .mascot-floor {
   position: absolute;
@@ -97,11 +86,9 @@
 /* Hueco que la mascota ocupa en la conversación vacía (la mascota real flota encima). */
 .mascot-hero-anchor { display: block; margin-inline: auto; }
 
-:is([data-animations='off'], [data-intensity='reduced']) :is(.mascot-host, .mascot-actor, .mascot-actor::before, .mascot-floor, .mascot-bubble, .mascot-bubble strong) { transition: none; }
-:is([data-animations='off'], [data-intensity='reduced']) .mascot-actor::before { opacity: 0; }
+:is([data-animations='off'], [data-intensity='reduced']) :is(.mascot-host, .mascot-actor, .mascot-floor, .mascot-bubble, .mascot-bubble strong) { transition: none; }
 @media (prefers-reduced-motion: reduce) {
-  :is(.mascot-host, .mascot-actor, .mascot-actor::before, .mascot-floor, .mascot-bubble, .mascot-bubble strong) { transition: none; }
-  .mascot-actor::before { opacity: 0; }
+  :is(.mascot-host, .mascot-actor, .mascot-floor, .mascot-bubble, .mascot-bubble strong) { transition: none; }
 }
 :root[data-mascots='off'] .mascot-floor { display: none; }
 
