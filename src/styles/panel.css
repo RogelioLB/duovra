@@ -161,11 +161,12 @@
 
 /* ── Actividad ── */
 .activity-panel {
-  --agent: var(--agent-codex); --agent-rgb: 98 224 240;
+  --agent: var(--agent-codex); --agent-rgb: var(--agent-codex-rgb);
   --k-command: #b7a6f5; --k-read: #7fc4dc; --k-search: #d7b97a; --k-edit: #94d6ad; --k-web: #e59cc0; --k-tool: #8f948d;
   display: flex; flex-direction: column; gap: 14px; height: 100%; min-height: 0; overflow: hidden; padding: 10px 10px 0;
 }
-.activity-panel[data-agent='claude'] { --agent: var(--agent-claude); --agent-rgb: 244 176 143; }
+.activity-panel[data-agent='claude'] { --agent: var(--agent-claude); --agent-rgb: var(--agent-claude-rgb); }
+.activity-panel[data-agent='google'] { --agent: var(--agent-google); --agent-rgb: var(--agent-google-rgb); }
 .ap-empty { margin: 18px 4px; color: var(--text-secondary); font-size: var(--fs-sm); line-height: 1.55; }
 
 /* Encabezado: tarjeta del turno teñida por el agente, con una franja de datos abajo. */
@@ -246,6 +247,7 @@
 .ap-timeline::before { content: ''; position: absolute; inset-block: 16px; inset-inline-start: 19px; width: 1px; background: linear-gradient(rgb(var(--agent-rgb) / .45), rgb(var(--agent-rgb) / .14)); }
 .ap-timeline .step-ic { position: relative; background: linear-gradient(rgb(var(--agent-rgb) / .14), rgb(var(--agent-rgb) / .14)), #141518; box-shadow: 0 0 0 1px rgb(var(--agent-rgb) / .16); }
 .ap-note { color: var(--text-tertiary); font-size: var(--fs-xs); line-height: 1.5; }
+.ap-more { align-self: flex-start; margin-top: 6px; }
 .ap-list { display: flex; flex-direction: column; gap: 1px; margin-inline: -4px; }
 .ap-fold { border-top: 1px solid var(--hairline); padding-top: 9px; }
 .ap-fold summary { cursor: pointer; list-style: none; border-radius: var(--p-radius-xs); }

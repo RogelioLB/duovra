@@ -1,15 +1,15 @@
-import { RefreshCw } from 'lucide-react';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { useStore, accountSelectionPending } from '../../state/store';
 import { useClaudeQuota as useSharedClaudeQuota } from '../../hooks/useClaudeQuota';
 import { useQuota } from '../../state/quota';
-import { codexWindows, quotaBarLabel, summarize, quotaTone, quotaReadingLabel, windowLabel, formatQuotaPercent, type QuotaSummary, type QuotaWindowView } from '../../lib/quota';
+import { codexWindows, googleWindows, summarize, quotaTone, windowLabel, formatQuotaPercent, type QuotaSummary, type QuotaWindowView } from '../../lib/quota';
 import type { AgentId } from '../../lib/types';
-import { AGENT_NAME, fmtRelative } from '../../lib/format';
+import { PROVIDERS } from '../../lib/providers';
 import { besideDock } from '../activity/ActivityCenter';
+import { QuotaCard } from '../quota/QuotaCard';
 import { Popover } from '../ui/Popover';
-import { PROVIDER_LOGO_PATH } from '../ui/ProviderLogo';
-import { fmt, tr, useLocale, useTr } from '../../i18n';
+import { GeminiLogoDefs, GeminiLogoShape, PROVIDER_LOGO_PATH } from '../ui/ProviderLogo';
+import { tr, useLocale, useTr } from '../../i18n';
 
 /**
  * Orbes Halo del Dock (1.0.15): uno por proveedor, con su logotipo en el centro y dos anillos
@@ -21,10 +21,19 @@ export function QuotaOrbs() {
   useTr();
   const claude = useClaudeQuota();
   const codex = useCodexQuota();
+  const google = useGoogleQuota();
+  const detection = useStore((s) => s.detection);
+  const googleInstalled = detection?.find((d) => d.agent === 'google')?.installed;
+  const hasCachedGoogle = useStore((s) => {
+    const cached = s.settings['quota.google'];
+    return !!cached && typeof cached === 'object';
+  });
+  const showGoogle = detection === null || !!googleInstalled || hasCachedGoogle;
   return (
     <div className="dock-quota" role="group" aria-label={tr('Cuota restante')}>
       <HaloOrb agent="claude" summary={claude.summary} detail={claude} />
       <HaloOrb agent="codex" summary={codex.summary} detail={codex} />
+      {showGoogle && <HaloOrb agent="google" summary={google.summary} detail={google} />}
     </div>
   );
 }
@@ -40,7 +49,7 @@ interface Detail {
 function useClaudeQuota(): Detail {
   const q = useSharedClaudeQuota(true);
   return { summary: q.summary, note: q.note,
-    refresh: () => void q.refresh(), refreshing: q.loading };
+    refresh: () => void q.refresh(true), refreshing: q.loading };
 }
 
 function useCodexQuota(): Detail {
@@ -72,6 +81,37 @@ function useCodexQuota(): Detail {
   }, [codex, active, switching, refreshCodex, locale]);
 }
 
+/** Google: hidrata al instante desde caché local y refresca al iniciar si la CLI está instalada. */
+export function useGoogleQuota(): Detail {
+  const ready = useStore((s) => s.ready);
+  const installed = useStore((s) => !!s.detection?.find((d) => d.agent === 'google')?.installed);
+  const cached = useStore((s) => {
+    const raw = s.settings['quota.google'];
+    return raw && typeof raw === 'object' ? raw as Record<string, unknown> : null;
+  });
+  const google = useQuota((s) => s.google);
+  const refreshGoogle = useQuota((s) => s.refreshGoogle);
+  useEffect(() => {
+    if (!ready || !installed) return;
+    const current = useQuota.getState().google;
+    if (current.data || current.loading) return;
+    void refreshGoogle();
+  }, [ready, installed, refreshGoogle]);
+  const locale = useLocale();
+  return useMemo(() => {
+    const data = google.data ?? cached;
+    const windows = googleWindows(data);
+    return {
+      summary: summarize(windows, { loading: google.loading && !data, error: !!google.error, now: Date.now() }),
+      error: google.error,
+      note: data && !windows.length ? tr('Google no informa ventanas de uso para esta sesión.') : null,
+      refresh: () => void refreshGoogle(true),
+      refreshing: google.loading,
+    };
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [google, cached, refreshGoogle, locale]);
+}
+
 const fmtPct = formatQuotaPercent;
 
 function stateText(summary: QuotaSummary) {
@@ -86,7 +126,7 @@ function stateText(summary: QuotaSummary) {
 }
 
 function orbLabel(agent: AgentId, summary: QuotaSummary) {
-  const name = AGENT_NAME[agent];
+  const name = PROVIDERS[agent].short;
   if (summary.remaining == null) return tr('Cuota de {agent}: {state}', { agent: name, state: stateText(summary).toLowerCase() });
   const windows = summary.windows.map(w => {
     const blocked = windowBlocked(w, summary);
@@ -116,25 +156,41 @@ function HaloOrb({ agent, summary, detail }: { agent: AgentId; summary: QuotaSum
   const inner = weekly ?? general[1];
   const label = orbLabel(agent, summary);
   const showData = summary.windows.length > 0;
+  const outerExhausted = !!(showData && outer && windowBlocked(outer, summary));
+  const innerExhausted = !!(showData && inner && windowBlocked(inner, summary));
+  const outerDashed = !showData || !outer || outerExhausted;
+  const innerDashed = !showData || !inner || innerExhausted;
+  const geminiId = `halo-gemini-${agent}`;
   return (
     <>
       <button ref={ref} type="button" className="halo-orb" data-agent={agent} data-state={summary.state} data-blocked={summary.weeklyBlocked || undefined}
         data-tone={showData ? summary.tone ?? undefined : undefined} aria-label={label} data-tip={label} data-tip-side="right"
         aria-haspopup="dialog" aria-expanded={open} data-active={open || undefined} onClick={() => setOpen((o) => !o)}>
         <svg viewBox="0 0 56 56" className="halo-svg" aria-hidden focusable="false">
+          {agent === 'google' && (
+            <defs>
+              <GeminiLogoDefs id={geminiId} />
+            </defs>
+          )}
           <circle className="halo-bg" cx="28" cy="28" r="27" />
-          <circle className="halo-track" cx="28" cy="28" r={OUTER_R} strokeWidth="4" data-exhausted={outer?.remaining === 0 || undefined} />
-          <circle className="halo-track halo-track-inner" cx="28" cy="28" r={INNER_R} strokeWidth="1.6" data-exhausted={inner?.remaining === 0 || undefined} />
-          {showData && outer && <Ring r={OUTER_R} c={OUTER_C} width={4} w={outer} blocked={windowBlocked(outer, summary)} main />}
-          {showData && inner && <Ring r={INNER_R} c={INNER_C} width={1.6} w={inner} blocked={windowBlocked(inner, summary)} />}
+          <circle className="halo-track" cx="28" cy="28" r={OUTER_R} strokeWidth="4"
+            data-exhausted={outerExhausted || undefined}
+            data-dashed={outerDashed || undefined}
+            strokeDasharray={outerDashed ? '2 3.2' : undefined} />
+          <circle className="halo-track halo-track-inner" cx="28" cy="28" r={INNER_R} strokeWidth="1.6"
+            data-exhausted={innerExhausted || undefined}
+            data-dashed={innerDashed || undefined}
+            strokeDasharray={innerDashed ? '2 3.2' : undefined} />
+          {showData && outer && <Ring r={OUTER_R} c={OUTER_C} width={4} w={outer} blocked={outerExhausted} main />}
+          {showData && inner && <Ring r={INNER_R} c={INNER_C} width={1.6} w={inner} blocked={innerExhausted} />}
           <g className="halo-glyph" transform="translate(17.2 17.2) scale(.9)">
-            <path d={PROVIDER_LOGO_PATH[agent]} fill="currentColor" />
+            {agent === 'google' ? <GeminiLogoShape id={geminiId} /> : <path d={PROVIDER_LOGO_PATH[agent]} fill="currentColor" />}
           </g>
         </svg>
         {summary.state === 'stale' && <span className="halo-flag" aria-hidden />}
       </button>
-      <Popover open={open} onClose={() => setOpen(false)} anchor={ref.current} point={point} role="dialog" width={288}
-        ariaLabel={tr('Cuota de {agent}', { agent: AGENT_NAME[agent] })} className="halo-panel">
+      <Popover open={open} onClose={() => setOpen(false)} anchor={ref.current} point={point} placement="top-start" role="dialog" width={288}
+        ariaLabel={tr('Cuota de {agent}', { agent: PROVIDERS[agent].short })} className="halo-panel">
         {open && <QuotaPanel agent={agent} detail={detail} />}
       </Popover>
     </>
@@ -152,49 +208,5 @@ function Ring({ r, c, width, w, main, blocked }: { r: number; c: number; width: 
 
 function QuotaPanel({ agent, detail }: { agent: AgentId; detail: Detail }) {
   const summary = summarize(detail.summary.windows, { now: Date.now(), loading: detail.refreshing, error: detail.summary.state === 'error' || !!detail.error || Object.values(detail.summary.reasons ?? {}).includes('error') });
-  const now = Date.now();
-  const badge = summary.state === 'fresh' ? summary.remaining === 0 ? 'neutral' : 'ok' : summary.state === 'stale' ? 'warn' : summary.state === 'error' ? 'danger' : 'neutral';
-  return (
-    <div className="halo-panel-body" data-agent={agent}>
-      <div className="halo-panel-head">
-        <span className="halo-panel-title">{tr('Cuota de {agent}', { agent: AGENT_NAME[agent] })}</span>
-        <span className="halo-badge" data-tone={badge}>{stateText(summary)}</span>
-        {detail.refresh && (
-          <button type="button" className="btn-icon halo-refresh" data-popover-focus aria-label={tr('Actualizar cuota')} data-tip={tr('Actualizar cuota')}
-            aria-busy={detail.refreshing || undefined} aria-disabled={detail.refreshing || undefined} onClick={() => { if (!detail.refreshing) detail.refresh?.(); }}>
-            <RefreshCw size={14} aria-hidden className="quota-refresh-icon" />
-          </button>
-        )}
-      </div>
-      {summary.windows.map((w) => {
-        const blocked = windowBlocked(w, summary);
-        const remaining = blocked ? 0 : w.remaining;
-        const reading = quotaReadingLabel(summary, w.key);
-        const tone = blocked ? 'exhausted' : quotaTone(w.remaining);
-        const renewed = w.resetsAt != null && w.resetsAt * 1000 < now;
-        const resetText = w.resetsAt == null ? tr('{agent} no informa la renovación', { agent: AGENT_NAME[agent] })
-          : renewed ? tr('Se renovó {date}', { date: fmtRelative(w.resetsAt * 1000) })
-          : tr('Se renueva {date}', { date: `${fmtRelative(w.resetsAt * 1000)} · ${fmt.dateTime(w.resetsAt * 1000, { weekday: 'short', hour: '2-digit', minute: '2-digit' })}` });
-        const meta = [
-          w.receivedAt ? tr('Última lectura: {date}', { date: fmtRelative(w.receivedAt) }) : '',
-          resetText,
-          reading,
-          blocked ? tr('Límite alcanzado') : '',
-        ].filter(Boolean).join(' · ');
-        return (
-          <div key={w.key} className="halo-row">
-            <div className="halo-row-top">
-              <span>{w.label}</span>
-              <span className="tabular-nums halo-row-pct" data-tone={summary.reasons?.[w.key] && !blocked ? undefined : tone}>{tr('{pct} restante', { pct: fmtPct(remaining) })}</span>
-            </div>
-            <div className="halo-bar" tabIndex={0} role="meter" aria-valuenow={remaining} aria-valuetext={quotaBarLabel(w, reading, blocked)} aria-valuemin={0} aria-valuemax={100} aria-label={w.label} data-tip={quotaBarLabel(w, reading, blocked)} data-blocked={blocked || undefined}><span data-tone={summary.reasons?.[w.key] && !blocked ? undefined : tone} style={{ transform: `scaleX(${remaining / 100})` }} /></div>
-            <div className="halo-row-sub">{meta}</div>
-          </div>
-        );
-      })}
-      {detail.error && <p className="halo-note selectable" role="alert" data-tone="danger">{detail.error}</p>}
-      {detail.note && <p className="halo-note">{detail.note}</p>}
-      {!summary.windows.length && !detail.note && !detail.error && summary.state !== 'loading' && <p className="halo-note">{tr('Datos no disponibles')}</p>}
-    </div>
-  );
+  return <QuotaCard agent={agent} summary={summary} refreshing={detail.refreshing} onRefresh={detail.refresh} error={detail.error} note={detail.note} />;
 }

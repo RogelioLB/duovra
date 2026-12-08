@@ -1,5 +1,19 @@
 import { describe, expect, it } from 'vitest';
-import { liveContext, memoryRequestText, parseProposal, prefsOf, ringArc, type Memory } from './context';
+import {
+  AUTO_COMPACT_DEFAULT_TOKENS,
+  AUTO_COMPACT_ENABLED_KEY,
+  AUTO_COMPACT_MAX_TOKENS,
+  AUTO_COMPACT_MIN_TOKENS,
+  AUTO_COMPACT_THRESHOLD_KEY,
+  liveContext,
+  memoryRequestText,
+  normalizeAutoCompactThreshold,
+  parseProposal,
+  prefsOf,
+  readAutoCompactConfig,
+  ringArc,
+  type Memory,
+} from './context';
 
 const mem = (id: string, over: Partial<Memory> = {}): Memory => ({
   id, conversationId: 'c', scope: 'conversation', category: 'decision', content: `contenido ${id}`, priority: 0,
@@ -78,8 +92,10 @@ describe('preferencias de transferencia', () => {
 });
 
 describe('contexto en vivo (1.0.14)', () => {
-  it('usa la ventana del propio turno (Codex)', () => {
+  it('usa la ventana del propio turno en vivo (Codex, Claude y Google)', () => {
     expect(liveContext({ contextTokens: 47_500, contextWindow: 475_000 }, 'gpt-6-luna', null)).toEqual({ tokens: 47_500, window: 475_000, percent: 10 });
+    expect(liveContext({ contextTokens: 20_000, contextWindow: 200_000 }, 'claude-haiku-5-5', null)).toEqual({ tokens: 20_000, window: 200_000, percent: 10 });
+    expect(liveContext({ contextTokens: 150_000, contextWindow: 1_000_000 }, 'gemini-4-neon', null)).toEqual({ tokens: 150_000, window: 1_000_000, percent: 15 });
   });
   it('con Claude, toma la última ventana conocida solo si es del mismo modelo', () => {
     const known = { contextWindow: 1_000_000, model: 'claude-opus-5-5' };
@@ -91,5 +107,26 @@ describe('contexto en vivo (1.0.14)', () => {
     expect(liveContext(null, 'x', null)).toBeNull();
     expect(liveContext({ contextTokens: 10 }, 'x', { contextWindow: null, model: 'x' })).toBeNull();
     expect(liveContext({ contextTokens: 0, contextWindow: 10 }, 'x', null)).toBeNull();
+  });
+});
+
+describe('umbral de compactación automática (1.0.19)', () => {
+  it('normaliza valores y aplica límites seguros', () => {
+    expect(normalizeAutoCompactThreshold(undefined)).toBe(AUTO_COMPACT_DEFAULT_TOKENS);
+    expect(normalizeAutoCompactThreshold(Number.NaN)).toBe(AUTO_COMPACT_DEFAULT_TOKENS);
+    expect(normalizeAutoCompactThreshold('abc')).toBe(AUTO_COMPACT_DEFAULT_TOKENS);
+    expect(normalizeAutoCompactThreshold(-100)).toBe(AUTO_COMPACT_DEFAULT_TOKENS);
+    expect(normalizeAutoCompactThreshold(5_000)).toBe(AUTO_COMPACT_MIN_TOKENS);
+    expect(normalizeAutoCompactThreshold(2_500_000)).toBe(AUTO_COMPACT_MAX_TOKENS);
+    expect(normalizeAutoCompactThreshold('95000')).toBe(95_000);
+    expect(normalizeAutoCompactThreshold(149_999.6)).toBe(150_000);
+  });
+
+  it('lee configuración global desde settings con valores por defecto seguros', () => {
+    expect(readAutoCompactConfig(undefined)).toEqual({ enabled: false, thresholdTokens: AUTO_COMPACT_DEFAULT_TOKENS });
+    expect(readAutoCompactConfig({
+      [AUTO_COMPACT_ENABLED_KEY]: true,
+      [AUTO_COMPACT_THRESHOLD_KEY]: 200_000,
+    })).toEqual({ enabled: true, thresholdTokens: 200_000 });
   });
 });

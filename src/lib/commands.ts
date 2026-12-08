@@ -179,6 +179,8 @@ const NATIVE: Record<AgentId, Native[]> = {
     { providerName: 'thread/goal/set', name: '/goal', description: null, capability: 'goals', action: 'protocol', args: [{ name: 'objetivo', required: true }], when: { idle: true, running: true }, requiresConfirmation: true, consumesCredits: true, integrated: false },
     { providerName: 'turn/interrupt', name: '/stop', description: null, capability: 'interrupt', action: 'protocol', args: [], when: { idle: false, running: true }, requiresConfirmation: false, consumesCredits: false, integrated: true },
   ],
+  // Google (Antigravity) sin adaptador: sin operaciones nativas hasta el Bloque B.
+  google: [],
 };
 
 const usable = (c: Capability | undefined) => c?.status === 'supported' || c?.status === 'experimental';
@@ -265,6 +267,9 @@ export function commandAvailability(cmd: CommandSpec, ctx: Pick<CommandContext, 
     const agent = cmd.provider ?? ctx.agent ?? ctx.report?.agent;
     const cap = ctx.report && ctx.report.agent === agent ? ctx.report.capabilities.find((c) => c.id === cmd.capability) : undefined;
     if (!usable(cap)) return { available: false, reason: 'capability' };
+    // Un comando de Duovra solo se ofrece si Duovra integra esa capacidad con este proveedor
+    // (p. ej. Antigravity admite compactar, pero Duovra 1.0.19 no lo integra con Google).
+    if (cmd.origin === 'local' && cap?.integrated === 'no') return { available: false, reason: 'capability' };
   }
   if (ctx.running && !cmd.when.running) return { available: false, reason: 'running' };
   if (!ctx.running && !cmd.when.idle) return { available: false, reason: 'idle' };

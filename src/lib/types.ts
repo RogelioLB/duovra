@@ -1,7 +1,7 @@
 import type { Permissions } from './permissions';
 // Tipos compartidos con el backend (src-tauri). Los nombres siguen el JSON en camelCase.
 
-export type AgentId = 'claude' | 'codex';
+export type AgentId = 'claude' | 'codex' | 'google';
 
 export interface Project {
   id: string;
@@ -105,8 +105,16 @@ export interface TimelineItem {
   output?: string | null;
   exitCode?: number | null;
   durationMs?: number | null;
+  /** Razonamiento: `true` si el proveedor solo publica un resumen (Codex); `false`/ausente, texto completo. */
+  isSummary?: boolean | null;
+  /** Inicio de la herramienta (ms), para calcular su duración cuando el proveedor no la informa. */
+  startedAt?: number | null;
   changes?: FileChange[];
   tool?: string | null;
+  /** Nombre original de la herramienta cuando `tool` es el canónico (Google: `view_file` → `Read`). */
+  providerTool?: string | null;
+  /** Google Orchestrator: ejecutor que atendió la operación, si el stream lo expone. */
+  executor?: string | null;
   input?: unknown;
   result?: unknown;
   query?: unknown;
@@ -136,6 +144,8 @@ export interface Usage {
 
 export interface ContextNote {
   mode: 'none' | 'shared';
+  /** Mensaje importado de una sesión externa: no tiene registro de operaciones. */
+  imported?: boolean;
   messages?: number;
   omitted?: number;
   agents?: AgentId[];
@@ -291,7 +301,13 @@ export interface ModelInfo {
   /** Ventana de contexto, solo si el proveedor la informa en el catálogo. */
   contextWindow?: number | null;
   /** Rasgos declarados por el proveedor; ausentes cuando no los comunica. */
-  traits?: Partial<Record<'effort' | 'adaptiveThinking' | 'autoMode' | 'thinkingOff', boolean>> & { multiAgent?: string | null };
+  traits?: Partial<Record<'effort' | 'adaptiveThinking' | 'autoMode' | 'thinkingOff', boolean>> & {
+    multiAgent?: string | null;
+    /** Google Orchestrator: planificador (preset) y ejecutor predeterminado documentado. */
+    orchestrator?: { planner?: string | null; executor?: string | null };
+  };
+  /** Grupo del catálogo de Google: `gemini`, `orchestrator` o `partner` (modelos de terceros vía agy). */
+  group?: 'gemini' | 'orchestrator' | 'partner' | null;
 }
 
 export interface ModelCatalog {

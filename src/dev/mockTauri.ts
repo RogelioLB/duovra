@@ -80,6 +80,23 @@ const question = [
     content: 'Encontré una configuración incompleta. **¿Quieres que guarde una copia antes de restaurarla?**' },
 ];
 
+/** Catálogo de Google con la forma que produce `google::parse_models` desde `agy models` (1.5.25). */
+const googleCatalog = {
+  source: 'Antigravity CLI · agy models',
+  version: '1.5.25',
+  checkedAt: Date.now(),
+  stale: false,
+  models: [
+    { id: 'gemini-4-neon', label: 'Gemini 4 Neon', exact: 'gemini-4-neon', group: 'gemini', efforts: ['low', 'medium', 'high', 'xhigh'], defaultEffort: 'medium', isDefault: true },
+    { id: 'gemini-4-carbon', label: 'Gemini 4 Carbon', exact: 'gemini-4-carbon', group: 'gemini', efforts: ['low', 'medium', 'high'], defaultEffort: 'medium' },
+    { id: 'gemini-4-hydrogen', label: 'Gemini 4 Hydrogen', exact: 'gemini-4-hydrogen', group: 'gemini', efforts: ['low', 'medium', 'high', 'xhigh'], defaultEffort: 'medium' },
+    { id: 'gemini-pro-orchestrator-neon', label: 'Orchestrator (Neon)', exact: 'gemini-pro-orchestrator-neon', group: 'orchestrator', efforts: [], defaultEffort: null,
+      description: 'Planificador + ejecutor de Google en una sola tarea.', traits: { orchestrator: { planner: 'Neon', executor: 'Gemini 4 Hydrogen' } } },
+    { id: 'gemini-pro-orchestrator', label: 'Orchestrator (Carbon)', exact: 'gemini-pro-orchestrator', group: 'orchestrator', efforts: [], defaultEffort: null,
+      description: 'Planificador + ejecutor de Google en una sola tarea.', traits: { orchestrator: { planner: 'Carbon', executor: 'Gemini 4 Hydrogen' } } },
+  ],
+};
+
 const codexCatalog = {
   source: 'Codex App Server · model/list',
   models: [
@@ -186,7 +203,10 @@ function scriptedRun(conversationId: string, agent: string, model: string, effor
       ev({ type: 'output', itemId: 'x1', delta: `> vitest run composer${NL}` });
     },
     () => item({ id: 'x1', kind: 'command', status: fail ? 'failed' : 'completed', exitCode: fail ? 1 : 0, durationMs: 2400, output: fail ? ['> vitest run composer', '✕ 1 test falló', '  expected true to be false'].join(NL) : ['> vitest run composer', '✓ 3 tests'].join(NL) }),
-    () => { if (agent === 'codex') ev({ type: 'usage', usage: { contextTokens: 61_000, contextWindow: 258_400 } }); },
+    () => {
+      const contextWindow = agent === 'codex' ? 258_400 : agent === 'google' ? 1_000_000 : 200_000;
+      ev({ type: 'usage', usage: { contextTokens: 61_000, contextWindow, freshInputTokens: 61_000, outputTokens: 120, totalTokens: 61_120 } });
+    },
     ...(many ? [() => new Promise<void>((resolve) => {
       const ids = ['a', 'b', 'c'].map((k) => `${approvalId}-${k}`);
       let left = ids.length;
@@ -199,7 +219,10 @@ function scriptedRun(conversationId: string, agent: string, model: string, effor
         });
       });
     })] : []),
-    () => { if (agent === 'codex') ev({ type: 'usage', usage: { contextTokens: 97_000, contextWindow: 258_400 } }); },
+    () => {
+      const contextWindow = agent === 'codex' ? 258_400 : agent === 'google' ? 1_000_000 : 200_000;
+      ev({ type: 'usage', usage: { contextTokens: 97_000, contextWindow, freshInputTokens: 97_000, outputTokens: 240, totalTokens: 97_240 } });
+    },
     () => new Promise<void>((resolve) => {
       ev({ type: 'approval', approvalId, approval: { agent, kind: 'command', command: 'npm install --save-dev @testing-library/user-event', cwd: P, reason: 'Modifica package.json y package-lock.json.', options: agent === 'claude' ? ['accept', 'decline'] : ['accept', 'acceptForSession', 'decline'] } });
       const done = (decision: string) => {
@@ -433,15 +456,71 @@ export function install(native = false) {
           runs.get(String(a.runId))?.();
           return null;
         case 'agent_models':
-          return a.agent === 'claude' ? claudeRaw : codexCatalog;
+          return a.agent === 'claude' ? claudeRaw : a.agent === 'google' ? googleCatalog : codexCatalog;
         case 'detect_agents':
           return [
             { agent: 'claude', installed: true, path: 'C:\\Users\\Demo\\.local\\bin\\claude.exe', version: '2.1.316', working: true },
             { agent: 'codex', installed: true, path: 'C:\\Users\\Demo\\AppData\\Roaming\\npm\\codex.cmd', version: 'codex-cli 0.166.0', working: true },
+            { agent: 'google', installed: true, path: 'C:\\Users\\Demo\\AppData\\Local\\agy\\bin\\agy.exe', version: '1.5.25', working: true },
           ];
+        case 'google_quota_refresh': {
+          // Forma normalizada de la lectura real de `agy usage --json` (Fase 2B), con fechas relativas.
+          const now = Math.round(Date.now() / 1000);
+          return { receivedAt: Date.now(), groups: [
+            { name: 'Gemini Models', general: true, windows: [
+              { id: 'gemini-5h', windowDurationMins: 300, remainingPercent: 41.3, resetsAt: now + 3 * 3600 },
+              { id: 'gemini-weekly', windowDurationMins: 10080, remainingPercent: 72.9, resetsAt: now + 5 * 86400 },
+            ] },
+            { name: 'Claude and GPT models', general: false, windows: [
+              { id: '3p-5h', windowDurationMins: 300, remainingPercent: 100, resetsAt: null },
+              { id: '3p-weekly', windowDurationMins: 10080, remainingPercent: 78.9, resetsAt: now + 5 * 86400 },
+            ] },
+          ] };
+        }
         case 'set_setting':
           settings = { ...settings, [a.key as string]: a.value };
           return null;
+        case 'telemetry_status': {
+          const excluded = settings['telemetry.excluded'] === 'true' || settings['telemetry.excluded'] === '1';
+          return {
+            decision: 'pending',
+            available: false,
+            service: 'unconfigured',
+            mode: 'consent',
+            notice: 'not_applicable',
+            automatic: 'inactive',
+            automaticMetrics: [],
+            consentMetrics: ['opens', 'new_installations', 'active_installations', 'messages', 'session_seconds', 'startup_ms', 'unexpected_closes', 'models', 'features', 'language', 'errors', 'failed_operations', 'ram_mib', 'cpu_percent'],
+            noticeRevision: 1,
+            excluded,
+            excludedBySetting: excluded,
+            excludedByEnv: false,
+            pendingAggregates: 0,
+            pendingBatches: 0,
+            pendingDays: 0,
+          };
+        }
+        case 'telemetry_set_excluded': {
+          const next = Boolean(a.excluded);
+          settings = { ...settings, 'telemetry.excluded': next ? 'true' : 'false' };
+          return {
+            decision: 'pending',
+            available: false,
+            service: 'unconfigured',
+            mode: 'consent',
+            notice: 'not_applicable',
+            automatic: 'inactive',
+            automaticMetrics: [],
+            consentMetrics: ['opens', 'new_installations', 'active_installations', 'messages', 'session_seconds', 'startup_ms', 'unexpected_closes', 'models', 'features', 'language', 'errors', 'failed_operations', 'ram_mib', 'cpu_percent'],
+            noticeRevision: 1,
+            excluded: next,
+            excludedBySetting: next,
+            excludedByEnv: false,
+            pendingAggregates: 0,
+            pendingBatches: 0,
+            pendingDays: 0,
+          };
+        }
         case 'agent_account':
           return a.agent === 'codex' ? { account: { type: 'chatgpt', email: 'demo@example.com', planType: 'plus' } } : { status: { loggedIn: true, authMethod: 'claude.ai', email: 'demo@example.com' } };
         case 'codex_rate_limits':

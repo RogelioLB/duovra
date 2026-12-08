@@ -7,9 +7,10 @@ import { listen } from '../../lib/tauriTransport';
 import type { Message, MessageStatus, TimelineItem } from '../../lib/types';
 import { activeRoot, useStore } from '../../state/store';
 import { isCompleteList, workerOutcome, type WorkerOutcome } from '../../lib/activityCenter';
-import { layoutTurn, operationKind, pinned, summarizeActivity } from '../../lib/turnActivity';
+import { activityOperations, layoutTurn, operationKind, summarizeActivity, TIMELINE_LIMIT } from '../../lib/turnActivity';
 import { diffStats } from '../../lib/diff';
 import { Mascot } from '../mascot/Mascot';
+import { TurnAgent } from '../../lib/turnAgent';
 import { changeLines, openDiffTab, TimelineEntry } from '../chat/TimelineItems';
 import { collectChanges } from '../chat/Messages';
 import { ChangeRows } from './DiffParts';
@@ -80,7 +81,9 @@ function TurnActivityPanel({ conversationId }: { conversationId: string }) {
   }
   return (
     <div className="activity-panel" data-agent={turn.agent}>
-      <TurnSummary key={turn.id} turn={turn} messages={messages} />
+      <TurnAgent.Provider value={turn.agent ?? null}>
+        <TurnSummary key={turn.id} turn={turn} messages={messages} />
+      </TurnAgent.Provider>
     </div>
   );
 }
@@ -95,8 +98,9 @@ function TurnSummary({ turn, messages }: { turn: Message; messages: Message[] })
   const insights = useInsights(turn);
   // La respuesta final no es una nota de trabajo: el resumen cuenta solo la actividad.
   const summary = useMemo(() => summarizeActivity(layoutTurn(items, !!run).activity), [items, run]);
-  const operations = useMemo(() => items.filter((item) => operationKind(item) !== null), [items]);
-  const problems = operations.filter(pinned);
+  const { operations, problems, timeline } = useMemo(() => activityOperations(items), [items]);
+  const [expanded, setExpanded] = useState(false);
+  const imported = !!turn.contextNote?.imported;
   const status: MessageStatus = run ? 'running' : turn.status;
   const agent = turn.agent!;
   const fast = (turn.usage as { fast?: boolean } | null)?.fast || insights?.data?.details.requestedSpeed && insights.data.details.requestedSpeed !== 'default';
@@ -135,7 +139,7 @@ function TurnSummary({ turn, messages }: { turn: Message; messages: Message[] })
         <dl className="ap-facts">
           <div><dt>{tr('Inicio')}</dt><dd><time dateTime={new Date(turn.createdAt).toISOString()}>{fmt.dateTime(turn.createdAt, { timeStyle: 'short' })}</time></dd></div>
           <div><dt>{tr('Duración')}</dt><dd>{duration ? fmtDuration(duration) : '—'}</dd></div>
-          <div><dt>{tr('Operaciones')}</dt><dd>{summary.operations}</dd></div>
+          <div><dt>{tr('Operaciones')}</dt><dd>{operations.length}</dd></div>
           <div data-tone={incidents ? 'error' : undefined}><dt>{tr('Incidencias de operaciones')}</dt><dd>{incidents}</dd></div>
         </dl>
       </header>
@@ -207,13 +211,20 @@ function TurnSummary({ turn, messages }: { turn: Message; messages: Message[] })
       )}
 
 
-      {operations.length > 0 && (
+      {timeline.length > 0 && (
         <section className="ap-section">
-          <h3>{tr('Línea de tiempo')} <span className="ap-count">{operations.length}</span></h3>
-          <div className="ap-list ap-timeline">{operations.map((item) => <TimelineEntry key={item.id} item={item} live={status === 'running'} />)}</div>
+          <h3>{tr('Línea de tiempo')} <span className="ap-count">{timeline.length}</span></h3>
+          <div className="ap-list ap-timeline">{(expanded ? timeline : timeline.slice(0, TIMELINE_LIMIT)).map((item) => <TimelineEntry key={item.id} item={item} live={status === 'running'} />)}</div>
+          {timeline.length > TIMELINE_LIMIT && (
+            <button type="button" className="btn ap-more" aria-expanded={expanded} onClick={() => setExpanded((open) => !open)}>
+              {expanded ? tr('Ver menos') : tr('Ver las {n} restantes', { n: timeline.length - TIMELINE_LIMIT })}
+            </button>
+          )}
         </section>
       )}
-      {!operations.length && status !== 'running' && <p className="ap-note">{status === 'failed'
+      {!operations.length && status !== 'running' && <p className="ap-note">{imported
+        ? tr('Historial importado: la sesión original no conserva el registro de operaciones.')
+        : status === 'failed'
         ? tr('No se registraron operaciones antes del fallo.')
         : status === 'done' ? tr('Este turno no registró operaciones: el agente solo respondió.')
           : tr('No se registraron operaciones antes de la interrupción.')}</p>}
@@ -222,7 +233,7 @@ function TurnSummary({ turn, messages }: { turn: Message; messages: Message[] })
         <summary><ChevronRight size={13} aria-hidden /> {tr('Detalles')}</summary>
         {!insights ? <p role="status" className="insight-note">{tr('Cargando información del turno…')}</p>
           : insights.error ? <p role="status" className="insight-note">{insights.error}</p>
-          : <ContextDetails data={insights.data} turn={turn} messages={messages} />}
+          : <ContextDetails data={insights.data} turn={turn} messages={messages} liveUsage={run?.usage} />}
         <button type="button" className="btn ap-stats-link" onClick={() => {
           const store = useStore.getState();
           store.closePanel();
@@ -403,10 +414,10 @@ function TechnicalDetails({ label, children }: { label: string; children: ReactN
   </details>;
 }
 
-function ContextDetails({ data, turn, messages }: { data: RunInsights | null; turn: Message; messages: Message[] }) {
+function ContextDetails({ data, turn, messages, liveUsage }: { data: RunInsights | null; turn: Message; messages: Message[]; liveUsage?: Message['usage'] | null }) {
   const details = data?.details;
-  const u = data?.legacy ? turn.usage : data?.metrics;
-  const measured = data?.metrics;
+  const measured = liveUsage ? { ...data?.metrics, ...liveUsage } : data?.metrics;
+  const u = data?.legacy ? turn.usage : measured;
   const source = details?.userMessageId ? messages.find((m) => m.id === details.userMessageId)
     : messages.find((m) => m.seq === turn.seq - 1 && m.role === 'user');
   const note = source?.contextNote;

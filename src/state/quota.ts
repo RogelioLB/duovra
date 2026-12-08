@@ -20,10 +20,17 @@ interface CodexQuota {
   generation: number;
 }
 
+/** Cuota de Google (`agy usage --json`): lectura explícita, sin turnos. Se conserva durante el refresco. */
+interface GoogleQuota { data: Record<string, unknown> | null; error: string | null; loading: boolean }
+
 interface QuotaStore {
   codex: CodexQuota;
+  google: GoogleQuota;
+  refreshGoogle: (manual?: boolean) => Promise<void>;
+  publishGoogle: (data: unknown) => void;
   claude: { accountId: string | null; loading: boolean; status: string | null; epoch: number };
-  refreshClaude: () => Promise<void>;
+  /** `manual` (botón) ignora el backoff del backend y muestra el giro; la lectura automática no. */
+  refreshClaude: (manual?: boolean) => Promise<void>;
   refreshCodex: (accountId: string | null) => Promise<void>;
   /** Publica una lectura hecha por otra vista (Ajustes) para no repetir la consulta. */
   publishCodex: (accountId: string | null, value: Record<string, unknown> | { error: string }) => void;
@@ -32,6 +39,7 @@ interface QuotaStore {
 }
 
 let claudePending: Promise<{ status: string }> | null = null;
+const MIN_SPIN_MS = 600;
 
 const EMPTY: CodexQuota = {
   data: null, windows: [], error: null, loading: false, accountId: null,
@@ -65,10 +73,39 @@ function codexReading(current: CodexQuota, data: Record<string, unknown>, offici
   };
 }
 
+let googlePending: Promise<void> | null = null;
+
 export const useQuota = create<QuotaStore>((set, get) => ({
   codex: EMPTY,
+  google: { data: null, error: null, loading: false },
+  refreshGoogle(manual = false) {
+    if (googlePending) return googlePending;
+    // In-place: los datos anteriores siguen visibles mientras se consulta (tarjeta de tamaño estable).
+    set((s) => ({ google: { ...s.google, loading: true, error: null } }));
+    const started = Date.now();
+    googlePending = (async () => {
+      try {
+        const data = await api.googleQuotaRefresh();
+        if (manual) await new Promise((resolve) => setTimeout(resolve, Math.max(0, MIN_SPIN_MS - (Date.now() - started))));
+        set({ google: { data, error: null, loading: false } });
+        if (data && typeof data === 'object') {
+          void import('./store').then(({ useStore }) => {
+            useStore.setState((st) => ({ settings: { ...st.settings, 'quota.google': data } }));
+          });
+        }
+      } catch (e) {
+        set((s) => ({ google: { ...s.google, loading: false, error: errorText(e) } }));
+      } finally {
+        googlePending = null;
+      }
+    })();
+    return googlePending;
+  },
+  publishGoogle(data) {
+    if (data && typeof data === 'object') set((s) => ({ google: { ...s.google, data: data as Record<string, unknown>, error: null } }));
+  },
   claude: { accountId: null, loading: false, status: null, epoch: 0 },
-  async refreshClaude() {
+  async refreshClaude(manual = false) {
     const { useStore } = await import('./store');
     const accountId = (useStore.getState().settings['accounts.active.claude'] as string | null) || null;
     if (get().claude.loading) {
@@ -78,10 +115,16 @@ export const useQuota = create<QuotaStore>((set, get) => ({
       if (((useStore.getState().settings['accounts.active.claude'] as string | null) || null) !== accountId) return;
     }
     const epoch = get().claude.epoch + 1;
-    set({ claude: { accountId, loading: true, status: null, epoch } });
+    // La actualización es «in-place»: el estado anterior de la misma cuenta se conserva mientras se consulta,
+    // de modo que la tarjeta no cambia de contenido ni de tamaño. Otra cuenta no hereda el estado.
+    const previous = get().claude.accountId === accountId ? get().claude.status : null;
+    set({ claude: { accountId, loading: true, status: previous, epoch } });
     try {
-      const pending = api.claudeQuotaRefresh(); claudePending = pending;
+      const started = Date.now();
+      const pending = api.claudeQuotaRefresh(manual); claudePending = pending;
       const result = await pending;
+      // El giro es visible al menos MIN_SPIN_MS aunque el backend responda al instante (busy, backoff…).
+      if (manual) await new Promise((resolve) => setTimeout(resolve, Math.max(0, MIN_SPIN_MS - (Date.now() - started))));
       if (get().claude.epoch !== epoch || ((useStore.getState().settings['accounts.active.claude'] as string | null) || null) !== accountId) return;
       set({ claude: { accountId, loading: false, status: result.status, epoch } });
       // Los datos se publican exclusivamente mediante el evento ordenado del backend.

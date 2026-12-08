@@ -90,7 +90,14 @@ impl Studio {
         if target.config_dir.as_deref().is_some_and(|dir| !Path::new(dir).is_dir()) {
             bail!("La carpeta de la cuenta «{}» ya no está disponible.", target.label);
         }
-        if agent == "codex" {
+        let provider = crate::provider::Provider::runnable(agent)?;
+        if provider == crate::provider::Provider::Google {
+            // Antigravity CLI no publica una identidad legible sin credenciales: el catálogo de
+            // `agy models` solo responde con una sesión de Google válida.
+            let models = super::google::cli_info_for(self).await?;
+            return Ok(Catalog { server: None, identity: json!({ "kind": "google", "cli": "agy" }), models });
+        }
+        if provider == crate::provider::Provider::Codex {
             let server = self.codex_server_for(target.config_dir.clone()).await?;
             let account = server.request("account/read", json!({ "refreshToken": false })).await?;
             let account = &account["account"];
@@ -485,6 +492,9 @@ impl Studio {
 fn resolve_provider_target(db: &crate::db::Db, agent: &str, account_id: Option<&str>) -> Result<ProviderTarget> {
     if !super::AGENTS.contains(&agent) {
         bail!("Agente desconocido");
+    }
+    if agent == "google" && account_id.is_some() {
+        bail!("Google usa la sesión de Antigravity CLI del usuario: no admite perfiles de cuenta en Duovra.");
     }
     let account = match account_id {
         Some(id) => Some(db.list_accounts()?.into_iter().find(|a| a.id == id && a.agent == agent)

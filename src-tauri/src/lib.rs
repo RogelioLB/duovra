@@ -19,6 +19,7 @@ mod grants;
 mod importer;
 mod live_preview;
 mod notify;
+mod provider;
 mod process_tree;
 mod qa_isolation;
 mod telemetry;
@@ -78,7 +79,7 @@ pub fn run() {
         .manage(grants::Attachments::default())
         .setup(|app| {
             if let Some(session) = qa_isolation::current() {
-                app.manage(telemetry::Telemetry::new(None, &app.config().identifier, app.handle().clone()));
+                app.manage(telemetry::Telemetry::new(None, &app.config().identifier, app.handle().clone(), false));
                 let db = session.open()?;
                 // Una sola vez, antes de crear ventanas o turnos. Bootstrap es una instantánea
                 // que puede reconsultarse durante la sesión sin descartar el provisional abierto.
@@ -102,7 +103,6 @@ pub fn run() {
                 qa_isolation::start_bridge(_window_handle)?;
                 return Ok(());
             }
-            app.manage(telemetry::Telemetry::new(app.path().app_data_dir().ok(), &app.config().identifier, app.handle().clone()));
             let open = || -> anyhow::Result<db::Db> {
                 let mut dir = app.path().app_data_dir()?;
                 // La verificación del propio binario de distribución usa un perfil desechable.
@@ -125,7 +125,19 @@ pub fn run() {
             // El manejador de avisos existe antes de mostrar ninguno: Windows solo informa de los taps registrados.
             notify::register_tap_handler(app.handle());
             live_preview::prune_all(app.handle());
-            if let Ok(db) = open() {
+            let opened_db = open().ok();
+            let excluded_setting = opened_db
+                .as_ref()
+                .and_then(|db| db.get_setting("telemetry.excluded"))
+                .and_then(|v| v.as_bool())
+                .unwrap_or(false);
+            app.manage(telemetry::Telemetry::new(
+                app.path().app_data_dir().ok(),
+                &app.config().identifier,
+                app.handle().clone(),
+                excluded_setting,
+            ));
+            if let Some(db) = opened_db {
                 let _ = db.purge_empty_conversations();
                 app.manage(agents::Studio::new(app.handle().clone(), Arc::new(db)));
             }
@@ -162,6 +174,7 @@ pub fn run() {
             telemetry::telemetry_set_consent,
             telemetry::telemetry_acknowledge_notice,
             telemetry::telemetry_set_objection,
+            telemetry::telemetry_set_excluded,
             telemetry::telemetry_ready,
             telemetry::telemetry_record,
             commands::bootstrap,
@@ -229,6 +242,7 @@ pub fn run() {
             commands::agent_account,
             commands::codex_rate_limits,
             commands::claude_quota_refresh,
+            commands::google_quota_refresh,
             commands::tool_artifact_read,
             commands::start_login,
             commands::usage_summary,

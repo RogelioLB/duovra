@@ -29,7 +29,9 @@ import { accountSelectionPending, catalogModels, useStore, type SettingsSection 
 import { RequestEpoch } from '../../lib/requestEpoch';
 import { api, errorText } from '../../lib/ipc';
 import { useQuota } from '../../state/quota';
-import { codexPlan, summarize, quotaReadingLabel, windowLabel } from '../../lib/quota';
+import { PROVIDERS, PROVIDER_IDS, RUNNABLE_IDS } from '../../lib/providers';
+import { useGoogleQuota } from '../shell/HaloQuota';
+import { codexPlan, summarize, windowLabel } from '../../lib/quota';
 import type { AgentId, Intensity } from '../../lib/types';
 import { DEFAULT_BACKGROUND } from '../../lib/background';
 import { saveBackgroundPreferences } from '../../state/backgroundPreferences';
@@ -51,7 +53,7 @@ import { AgentCapabilities } from './AgentCapabilities';
 import { ContextSettings } from './ContextSettings';
 import { readingOptions, type MascotMotion, type ReadingSize } from '../../lib/appearance';
 import { BackgroundSettings } from './BackgroundSettings';
-import { QuotaBar } from './QuotaBar';
+import { QuotaCard } from '../quota/QuotaCard';
 import { restoreConfirmBody } from '../../lib/backups';
 import { useClaudeQuota } from '../../hooks/useClaudeQuota';
 import { useTelemetryStatus, telemetryStateLabel } from '../../lib/telemetry';
@@ -469,16 +471,18 @@ function Agents() {
   const [sandbox, setSandbox] = useSetting('codex.sandbox', 'workspace-write');
   const [perm, setPerm] = useSetting('claude.permissionMode', 'manual');
   const [summaries, setSummaries] = useSetting('claude.thinkingSummaries', true);
+  const [googlePerm, setGooglePerm] = useSetting('google.permissionMode', 'acceptEdits');
   const [agent, setAgent] = useSetting<AgentId>('defaults.agent', 'codex');
   return (
     <>
       <Header title={tr('Agentes y modelos')} text={tr('Duovra usa las CLIs oficiales instaladas en este equipo, con su propia configuración. No guarda ni reutiliza credenciales. Cada conversación recuerda su propio agente, modelo y razonamiento.')} />
       <Card title={tr('Conversaciones nuevas')}>
         <Field label={tr('Agente predeterminado')} hint={tr('Siempre puedes cambiarlo en el cuadro de escritura, mensaje a mensaje.')}>
-          <Segmented id="def-agent" value={agent} onChange={setAgent} options={[{ value: 'claude', label: 'Claude Code' }, { value: 'codex', label: 'Codex' }]} />
+          <Segmented id="def-agent" value={agent} onChange={setAgent} options={RUNNABLE_IDS.map((value) => ({ value, label: PROVIDERS[value].name }))} />
         </Field>
         <DefaultModel agent="claude" />
         <DefaultModel agent="codex" />
+        <DefaultModel agent="google" />
       </Card>
       <Card
         title={tr('Instalaciones detectadas')}
@@ -488,7 +492,7 @@ function Agents() {
           </button>
         }
       >
-        {(['claude', 'codex'] as AgentId[]).map((a) => {
+        {PROVIDER_IDS.map((a) => {
           const d = detection?.find((x) => x.agent === a);
           return (
             <AgentPath key={a} agent={a} detected={d?.path ?? null} version={d?.version ?? null} installed={d?.installed} />
@@ -528,9 +532,18 @@ function Agents() {
           <Switch label={tr('Resúmenes de razonamiento')} checked={summaries} onChange={setSummaries} />
         </Field>
       </Card>
+      <Card title={PROVIDERS.google.name}>
+        <Field label={tr('Perfil de permisos')} hint={tr('Antigravity CLI no pregunta en Duovra: lo que el perfil no permite se deniega y se muestra en la conversación.')}>
+          <Select label={tr('Perfil de permisos')} value={googlePerm} onChange={setGooglePerm} options={[
+            { value: 'readOnly', label: tr('Solo lectura') },
+            { value: 'acceptEdits', label: tr('Aceptar ediciones (sin comandos)') },
+            { value: 'auto', label: tr('Automático de Antigravity (peligroso)') },
+          ]} />
+        </Field>
+      </Card>
       <Fold title={tr('Avanzado · Catálogo de modelos')} hint={tr('Todos los modelos que informa cada agente para la cuenta activa.')}>
         <p className="mb-1 mt-1 text-[12.5px] faint">{tr('Que un modelo aparezca aquí no garantiza que tu plan pueda usarlo: si el proveedor lo rechaza, verás el error en la conversación.')}</p>
-        {(['claude', 'codex'] as AgentId[]).map((a) => (
+        {RUNNABLE_IDS.map((a) => (
           <ErrorBoundary key={a} area={tr('los modelos de {agent}', { agent: AGENT_NAME[a] })} compact>
             <AgentModels agent={a} />
           </ErrorBoundary>
@@ -635,6 +648,7 @@ function Accounts() {
       <Header title={tr('Cuentas')} text={tr('El inicio de sesión lo hace siempre la CLI oficial; Duovra no ve ni guarda tus credenciales.')} />
       <AccountCard agent="claude" />
       <AccountCard agent="codex" />
+      <GoogleAccountCard />
     </>
   );
 }
@@ -828,7 +842,33 @@ function AccountStatus({ agent, status }: { agent: AgentId; status: Record<strin
   );
 }
 
+/** Google usa la sesión de Antigravity CLI del usuario: sin perfiles; solo estado y cuota. */
+function GoogleAccountCard() {
+  return (
+    <Card title={<span className="flex items-center gap-2"><Mascot agent="google" state="idle" size={24} animated={false} />{AGENT_NAME.google}</span>}>
+      <div className="account-active" role="group" aria-label={tr('Cuenta activa de {agent}: {account}', { agent: AGENT_NAME.google, account: tr('Sesión de Antigravity CLI') })}>
+        <span className="account-active-label">{tr('Cuenta activa')}</span>
+        <div className="account-active-identity">
+          <strong>{tr('Sesión de Antigravity CLI')}</strong>
+          <span>{tr('Inicia sesión ejecutando «agy» en una terminal.')}</span>
+        </div>
+      </div>
+      <GoogleQuota />
+    </Card>
+  );
+}
+
 // ---------- Uso y cuotas ----------
+
+function GoogleQuota() {
+  const q = useGoogleQuota();
+  const summary = summarize(q.summary.windows, { now: Date.now(), loading: q.refreshing && !q.summary.windows.length, error: !!q.error });
+  return (
+    <div className="settings-provider-quota">
+      <QuotaCard agent="google" summary={summary} refreshing={q.refreshing} onRefresh={q.refresh} error={q.error} note={q.note} />
+    </div>
+  );
+}
 
 function CodexQuota() {
   const active = useStore(s => (s.settings['accounts.active.codex'] as string | null | undefined) || null);
@@ -846,59 +886,30 @@ function CodexQuota() {
   const summary = summarize(windows, { now: Date.now(), loading: switching || quota.loading, error: quota.accountId === active && !!quota.error });
   return (
     <div className="settings-provider-quota">
-      <div className="settings-quota-heading">
-        <h4>{tr('Cuota de Codex')}</h4>
-        <div className="settings-quota-actions">
-          <QuotaStateBadge state={summary.state} exhausted={summary.remaining === 0} refreshing={quota.loading} />
-          <button type="button" className="btn-icon quota-refresh-btn" aria-label={tr('Actualizar cuota')} data-tip={tr('Actualizar cuota')}
-            aria-busy={quota.loading || undefined} disabled={quota.loading || switching} onClick={() => void refresh(active)}>
-            <RefreshCw size={13} aria-hidden className="quota-refresh-icon" />
-          </button>
-        </div>
-      </div>
-      {summary.windows.map((w) => <QuotaBar key={w.key} w={w} stale={!!summary.reasons?.[w.key]} readingNote={quotaReadingLabel(summary, w.key)} blocked={!!summary.weeklyBlocked && w.scope !== 'specific'} />)}
-      {summary.state === 'loading' && <p className="text-[13px] muted">{tr('Consultando a Codex App Server…')}</p>}
-      {quota.error && quota.accountId === active && <p className="selectable text-[13px]" role="alert" style={{ color: 'var(--danger)' }}>{quota.error}</p>}
-      {!windows.length && data && <p className="text-[13px] muted">{tr('Codex no informa ventanas de uso para esta cuenta.')}</p>}
-      {plan.credits && <p className="mb-1 mt-1 text-[12px] faint">
-        {tr('créditos {value}', { value: plan.credits.hasCredits ? (plan.credits.balance ?? tr('sí')) : tr('no') })}
-      </p>}
+      <QuotaCard agent="codex" summary={summary} refreshing={quota.loading} refreshDisabled={switching} onRefresh={() => void refresh(active)}
+        error={quota.accountId === active ? quota.error : null}
+        note={!windows.length && data ? tr('Codex no informa ventanas de uso para esta cuenta.') : null}>
+        {plan.credits && <p className="halo-note">
+          {tr('créditos {value}', { value: plan.credits.hasCredits ? (plan.credits.balance ?? tr('sí')) : tr('no') })}
+        </p>}
+      </QuotaCard>
     </div>
   );
 }
 
-function QuotaStateBadge({ state, exhausted, refreshing = false }: { state: ReturnType<typeof summarize>['state']; exhausted: boolean; refreshing?: boolean }) {
-  return <Badge tone={state === 'stale' ? 'warn' : state === 'error' ? 'error' : state === 'fresh' && !exhausted ? 'ok' : 'neutral'}>
-    {refreshing || state === 'loading' ? tr('Consultando…') : state === 'stale' ? tr('Desactualizado') : state === 'error' ? tr('No se pudo consultar') : state === 'fresh' ? tr(exhausted ? 'Límite alcanzado' : 'Dato oficial') : tr('Sin datos todavía')}
-  </Badge>;
-}
-
-/** Última instantánea oficial de la cuenta activa; no hace consultas ni estimaciones. */
+/** Última instantánea oficial de la cuenta activa; se actualiza sola y a demanda, sin enviar mensajes. */
 function ClaudeQuota() {
   const { snapshot, stored, active: activeId, windows, summary, refresh, loading, note } = useClaudeQuota();
   const others = Object.entries(stored ?? {}).filter(([key]) => key !== (activeId ?? 'default'));
   return (
     <div className="settings-provider-quota">
-      <div className="settings-quota-heading">
-        <h4>{tr('Cuota de Claude Code')}</h4>
-        <div className="settings-quota-actions">
-          {summary.remaining == null && windows.length ? <Badge tone="neutral">{tr('Cuota global desconocida')}</Badge> : <QuotaStateBadge state={summary.state} exhausted={summary.remaining === 0} refreshing={loading} />}
-          <button type="button" className="btn-icon quota-refresh-btn" aria-label={tr('Actualizar cuota')} data-tip={tr('Actualizar cuota')}
-            aria-busy={loading || undefined} disabled={loading} onClick={() => void refresh()}>
-            <RefreshCw size={13} aria-hidden className="quota-refresh-icon" />
-          </button>
-        </div>
-      </div>
-      {note && <p className="text-[12px] faint" role="status">{note}</p>}
-      {!snapshot ? (
-        <p className="text-[13px] leading-relaxed muted">
+      <QuotaCard agent="claude" summary={summary} refreshing={loading} onRefresh={() => void refresh(true)} note={note}>
+        {!snapshot && <p className="halo-note">
           {tr('Claude Code comunica el uso de la suscripción al terminar cada respuesta. Aparecerá aquí después del primer turno con esta cuenta. Con una API key o un proveedor en la nube puede no comunicarse.')}
-        </p>
-      ) : <>
-        {summary.windows.map((w) => <QuotaBar key={w.key} w={w} stale={!!summary.reasons?.[w.key]} readingNote={quotaReadingLabel(summary, w.key)} blocked={!!summary.weeklyBlocked && w.scope !== 'specific'} />)}
-        {!windows.length && <p className="text-[13px] muted">{tr('El último evento no incluía porcentajes de uso (estado: {status}).', { status: snapshot.status ?? tr('desconocido') })}</p>}
-      </>}
-      {!windows.length && others.length > 0 && <p className="mb-1 text-[12px] faint">{others.length === 1 ? tr('También hay datos de otra cuenta; se muestran al activarla.') : tr('También hay datos de {n} otras cuentas; se muestran al activarlas.', { n: others.length })}</p>}
+        </p>}
+        {!!snapshot && !windows.length && <p className="halo-note">{tr('El último evento no incluía porcentajes de uso (estado: {status}).', { status: snapshot.status ?? tr('desconocido') })}</p>}
+        {!windows.length && others.length > 0 && <p className="halo-note">{others.length === 1 ? tr('También hay datos de otra cuenta; se muestran al activarla.') : tr('También hay datos de {n} otras cuentas; se muestran al activarlas.', { n: others.length })}</p>}
+      </QuotaCard>
     </div>
   );
 }
@@ -1148,7 +1159,7 @@ function DataSection() {
       .then(setDataDir, () => setDataDir(undefined));
   }, []);
   const webview = /Edg\/([\d.]+)/.exec(navigator.userAgent)?.[1];
-  const agents = (['claude', 'codex'] as AgentId[]).map((a) => {
+  const agents = PROVIDER_IDS.map((a) => {
     const d = detection?.find((x) => x.agent === a);
     return { agent: a, state: !detection ? tr('Comprobando') : d?.installed && d.version ? d.version : d?.installed ? tr('No responde') : tr('No encontrado'), ok: !!(d?.installed && d.version) };
   });

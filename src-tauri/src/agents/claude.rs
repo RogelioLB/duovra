@@ -285,12 +285,24 @@ pub async fn execute(studio: Arc<Studio>, job: RunJob) -> Result<()> {
     studio.update_insights(&run, json!({
         "continuity": if fork.is_some() { "forkRequested" } else if resumable.is_some() { "resumeRequested" } else { "new" },
     }));
+    let mut initial_window = model_context_window(&model_arg);
+    if initial_window.is_none() {
+        initial_window = studio.db.previous_metrics(&run.message_id, "claude").ok().flatten()
+            .and_then(|v| insights::number(&v["contextWindow"]).filter(|n| *n > 0));
+    }
     let reader = {
         let studio = studio.clone();
         let run = run.clone();
         let tx = tx.clone();
         tauri::async_runtime::spawn(async move {
-            let mut parser = StreamParser { resumed: resumable, fork: fork.map(|f| (f.session_id, f.last_seq)), config_dir: run.config_dir.clone(), permission_mode, ..Default::default() };
+            let mut parser = StreamParser {
+                resumed: resumable,
+                fork: fork.map(|f| (f.session_id, f.last_seq)),
+                config_dir: run.config_dir.clone(),
+                permission_mode,
+                context_window: initial_window,
+                ..Default::default()
+            };
             let mut lines = super::protocol::Lines::new(stdout);
             let mut got_result = false;
             while let Ok(Some(line)) = lines.next_line().await {
@@ -443,6 +455,9 @@ pub(super) fn rate_limit_snapshot(info: &Value, account_id: Option<&str>, accoun
 }
 
 fn record_rate_limits(studio: &Arc<Studio>, run: &Arc<Run>, info: &Value) {
+    if info["status"].as_str() == Some("rejected") {
+        studio.note_quota_exhausted(run);
+    }
     let label = run.account_id.as_ref().and_then(|id| studio.db.list_accounts().ok()?.into_iter().find(|a| &a.id == id).map(|a| a.label));
     let Some(snapshot) = rate_limit_snapshot(info, run.account_id.as_deref(), label.as_deref(), crate::util::now_ms()) else { return };
     let key = run.account_id.clone().unwrap_or_else(|| "default".into());
@@ -478,6 +493,8 @@ struct StreamParser {
     last_entry: Option<String>,
     usage: ClaudeUsage,
     context_tokens: Option<i64>,
+    context_window: Option<i64>,
+    claimed_requests: HashSet<String>,
     tasks: Vec<Value>,
     background_tasks: Vec<Value>,
     task_results: HashSet<String>,
@@ -520,6 +537,16 @@ fn plan_mode_model(plan: bool, requested: &str, exact: Option<&str>) -> String {
         Some(exact) if plan && !requested.starts_with("opusplan") => exact.to_owned(),
         _ => requested.to_owned(),
     }
+}
+
+pub(crate) fn model_context_window(model: &str) -> Option<i64> {
+    let m = model.trim().to_ascii_lowercase();
+    if m.is_empty() { return None; }
+    if m.contains("[1m]") { return Some(1_000_000); }
+    if m.starts_with("claude-") || matches!(m.as_str(), "haiku" | "sonnet" | "opus" | "opusplan") {
+        return Some(200_000);
+    }
+    None
 }
 
 /// Bloque transmitido que corresponde a un texto definitivo (DUO-AUD-0023): primero, en orden de
@@ -572,8 +599,16 @@ impl StreamParser {
                         studio.set_session(run, sid);
                         studio.update_insights(run, json!({ "continuity": continuity }));
                     }
+                    if let Some(w) = insights::number(&msg["contextWindow"]).filter(|n| *n > 0) {
+                        self.context_window = Some(w);
+                    }
                     if let Some(m) = msg["model"].as_str() {
                         run.state.lock().resolved_model = Some(m.to_string());
+                        if let Some(w) = model_context_window(m) {
+                            if self.context_window.is_none() || m.to_ascii_lowercase().contains("[1m]") {
+                                self.context_window = Some(w);
+                            }
+                        }
                         studio.update_insights(run, json!({ "sessionModel": m }));
                         studio.emit(json!({ "type": "model", "runId": run.id, "model": m }));
                     }
@@ -618,7 +653,20 @@ impl StreamParser {
             Some("message_start") => {
                 // El modelo ya está respondiendo a la petición: el contexto enviado se recibió.
                 studio.context_confirmed(run);
-                self.current_msg = ev["message"]["id"].as_str().map(str::to_string);
+                let msg_id = ev["message"]["id"].as_str().map(str::to_string);
+                self.current_msg = msg_id.clone();
+                if let Some(id) = msg_id.as_deref() {
+                    if ev["message"]["usage"].is_object() {
+                        self.emit_live_usage(studio, run, id, &ev["message"]["usage"], ev["message"]["model"].as_str());
+                    }
+                }
+            }
+            Some("message_delta") => {
+                if let Some(id) = self.current_msg.clone() {
+                    if ev["usage"].is_object() {
+                        self.emit_live_usage(studio, run, &id, &ev["usage"], None);
+                    }
+                }
             }
             Some("content_block_start") => {
                 let (Some(msg), Some(idx)) = (self.current_msg.clone(), ev["index"].as_u64()) else { return };
@@ -658,27 +706,62 @@ impl StreamParser {
         }
     }
 
+    fn emit_live_usage(&mut self, studio: &Arc<Studio>, run: &Arc<Run>, msg_id: &str, usage_obj: &Value, model: Option<&str>) {
+        if msg_id.is_empty() || !usage_obj.is_object() { return; }
+        let session = run.state.lock().session_id.clone();
+        let claimed = if self.claimed_requests.contains(msg_id) {
+            true
+        } else {
+            let ok = session.as_deref().is_some_and(|sid| studio.db.claim_claude_request(&run.message_id, sid, msg_id).unwrap_or(false));
+            if ok { self.claimed_requests.insert(msg_id.to_owned()); }
+            ok
+        };
+        if !claimed { return; }
+        let req_added = self.usage.request(msg_id, usage_obj);
+        let out_updated = self.usage.record_output(msg_id, usage_obj);
+        if let Some(tokens) = ClaudeUsage::context_tokens(usage_obj).filter(|n| *n > 0) {
+            self.context_tokens = Some(tokens);
+        }
+        if let Some(m) = model.filter(|s| !s.is_empty()) {
+            self.last_request_model = Some(m.to_owned());
+            if let Some(w) = model_context_window(m) {
+                if self.context_window.is_none() || m.to_ascii_lowercase().contains("[1m]") {
+                    self.context_window = Some(w);
+                }
+            }
+        }
+        if req_added || out_updated || self.context_tokens.is_some() {
+            let mut usage = self.usage.metrics(None);
+            usage["contextTokens"] = json!(self.context_tokens);
+            usage["contextWindow"] = json!(self.context_window);
+            studio.set_usage(run, usage);
+            studio.update_insights(run, json!({
+                "lastInputTokens": self.context_tokens,
+                "lastRequestModel": self.last_request_model,
+            }));
+        }
+        if req_added {
+            if let Some(m) = model {
+                self.check_model(studio, run, Some(m));
+            }
+        }
+    }
+
     fn assistant(&mut self, studio: &Arc<Studio>, run: &Arc<Run>, message: &Value) {
         studio.context_confirmed(run);
         let msg_id = message["id"].as_str().unwrap_or_default().to_string();
-        let session = run.state.lock().session_id.clone();
-        let new_usage = !msg_id.is_empty() && message["usage"].is_object() &&
-            session.as_deref().is_some_and(|sid| studio.db.claim_claude_request(&run.message_id, sid, &msg_id).unwrap_or(false));
-        if new_usage && self.usage.request(&msg_id, &message["usage"]) {
-            self.context_tokens = ClaudeUsage::context_tokens(&message["usage"]);
-            let mut usage = self.usage.metrics(None);
-            usage["contextTokens"] = json!(self.context_tokens);
-            studio.set_usage(run, usage);
-            self.last_request_model = message["model"].as_str().map(str::to_owned).or(self.last_request_model.take());
-            studio.update_insights(run, json!({ "lastInputTokens": self.context_tokens, "lastRequestModel": message["model"] }));
-            self.check_model(studio, run, message["model"].as_str());
+        if message["usage"].is_object() {
+            self.emit_live_usage(studio, run, &msg_id, &message["usage"], message["model"].as_str());
         }
         let Some(blocks) = message["content"].as_array() else { return };
         for (i, b) in blocks.iter().enumerate() {
             match b["type"].as_str() {
                 Some("tool_use") => {
                     if let Some(id) = b["id"].as_str() {
-                        studio.item(run, normalize_tool(id, b["name"].as_str().unwrap_or("Tool"), &b["input"]));
+                        let mut tool = normalize_tool(id, b["name"].as_str().unwrap_or("Tool"), &b["input"]);
+                        // Inicio de la herramienta: permite mostrar la duración igual que Codex y Google.
+                        tool["startedAt"] = json!(crate::util::now_ms());
+                        studio.item(run, tool);
                     }
                 }
                 Some("text") => self.final_block(studio, run, &msg_id, i, "text", b["text"].as_str()),
@@ -1001,7 +1084,7 @@ impl StreamParser {
             usage["sessionId"] = msg["session_id"].clone();
             usage["sessionCostUsd"] = msg["total_cost_usd"].clone();
             usage["contextTokens"] = json!(self.context_tokens);
-            usage["contextWindow"] = json!(insights::number(&matching_model["contextWindow"]).filter(|n| *n > 0));
+            usage["contextWindow"] = json!(insights::number(&matching_model["contextWindow"]).filter(|n| *n > 0).or(self.context_window));
             usage["maxOutputTokens"] = json!(insights::number(&matching_model["maxOutputTokens"]).filter(|n| *n > 0));
             usage["durationMs"] = msg["duration_ms"].clone();
             usage["turns"] = msg["num_turns"].clone();
@@ -1119,12 +1202,43 @@ fn normalize_tool_result(state: &RunState, block: &Value) -> Option<Value> {
     } else {
         "completed"
     };
-    let field = if state.get(id).is_some_and(|item| item["kind"] == "command") { "output" } else { "result" };
+    let item = state.get(id);
+    let command = item.is_some_and(|item| item["kind"] == "command");
+    let field = if command { "output" } else { "result" };
     let mut update = json!({ "id": id, "status": status });
-    update[field] = json!(tool_result_text(&block["content"]));
+    let text = tool_result_text(&block["content"]);
+    if command {
+        // Paridad con Codex: Claude Code informa un fallo de Bash/PowerShell como `is_error` con el
+        // texto «Exit code N»; un resultado sin error es una salida correcta (código 0). Una
+        // denegación no tiene código.
+        update["exitCode"] = match status {
+            "failed" => exit_code_of(&text).map_or(Value::Null, |c| json!(c)),
+            "completed" => json!(0),
+            _ => Value::Null,
+        };
+    }
+    if let Some(started) = item.and_then(|item| item["startedAt"].as_i64()) {
+        update["durationMs"] = json!((crate::util::now_ms() - started).max(0));
+    }
+    // `Write` sobre una ruta nueva: Claude Code confirma «File created successfully at: …». Se
+    // presenta como archivo creado (todas sus líneas como añadidas), igual que en Codex.
+    if status == "completed" && item.is_some_and(|i| i["tool"] == "Write") && text.trim_start().starts_with("File created successfully") {
+        if let Some(mut changes) = item.and_then(|i| i["changes"].as_array().cloned()) {
+            for change in changes.iter_mut() { change["kind"] = json!("add"); }
+            update["changes"] = Value::Array(changes);
+        }
+    }
+    update[field] = json!(text);
     if block["content"].as_array().is_some_and(|a| a.iter().any(|b| b["type"] == "image")) { update["imageContent"] = block["content"].clone(); }
     if let Some(moderation) = block.get("moderation") { update["moderation"] = moderation.clone(); }
     Some(update)
+}
+
+/// Código de salida del texto de error de Claude Code («Exit code 2», a veces tras «Error: »).
+fn exit_code_of(text: &str) -> Option<i64> {
+    let first = text.lines().next()?.trim();
+    let rest = first.strip_prefix("Error: ").unwrap_or(first).strip_prefix("Exit code ")?;
+    rest.split_whitespace().next()?.parse().ok()
 }
 
 fn tool_result_text(content: &Value) -> String {
@@ -1460,5 +1574,121 @@ mod tests {
         let update = normalize_tool_result(&state, &block).unwrap();
         assert_eq!(update["status"], "declined");
         assert_eq!(update["output"], "rechazado");
+        assert_eq!(update["exitCode"], Value::Null);
+    }
+
+    #[test]
+    fn comandos_con_codigo_de_salida_y_duracion_como_codex() {
+        let mut state = RunState::default();
+        let mut tool = normalize_tool("t1", "Bash", &json!({"command":"npm test"}));
+        tool["startedAt"] = json!(crate::util::now_ms() - 1500);
+        state.upsert(tool);
+        let failed = json!({"type":"tool_result","tool_use_id":"t1","content":"Exit code 2
+npm ERR! test failed","is_error":true});
+        let update = normalize_tool_result(&state, &failed).unwrap();
+        assert_eq!(update["exitCode"], 2);
+        assert!(update["durationMs"].as_i64().unwrap() >= 1500);
+        let ok = json!({"type":"tool_result","tool_use_id":"t1","content":"ok","is_error":false});
+        assert_eq!(normalize_tool_result(&state, &ok).unwrap()["exitCode"], 0);
+        let unknown = json!({"type":"tool_result","tool_use_id":"t1","content":"Command timed out","is_error":true});
+        assert_eq!(normalize_tool_result(&state, &unknown).unwrap()["exitCode"], Value::Null);
+        assert_eq!(exit_code_of("Error: Exit code 127"), Some(127));
+    }
+
+    #[test]
+    fn write_de_archivo_nuevo_se_presenta_como_creado() {
+        let mut state = RunState::default();
+        state.upsert(normalize_tool("w1", "Write", &json!({"file_path":"src/nuevo.ts","content":"a
+b
+"})));
+        let created = json!({"type":"tool_result","tool_use_id":"w1","content":"File created successfully at: src/nuevo.ts"});
+        let update = normalize_tool_result(&state, &created).unwrap();
+        assert_eq!(update["changes"][0]["kind"], "add");
+        assert_eq!(update["changes"][0]["newText"], "a
+b
+");
+        let updated = json!({"type":"tool_result","tool_use_id":"w1","content":"The file src/nuevo.ts has been updated."});
+        assert!(normalize_tool_result(&state, &updated).unwrap().get("changes").is_none());
+    }
+
+    #[tokio::test]
+    async fn emite_contexto_y_uso_en_vivo_desde_stream_event() {
+        let sim = crate::agents::sim_tests::Sim::new("claude-live-context");
+        sim.agent("claude", r#"import {createInterface} from 'node:readline';
+          const rl = createInterface({input: process.stdin});
+          rl.once('line', () => {
+            console.log(JSON.stringify({type:'system',subtype:'init',session_id:'11111111-1111-1111-1111-111111111111',model:'claude-haiku-5-5'}));
+            console.log(JSON.stringify({type:'stream_event',event:{type:'message_start',message:{id:'msg_live_1',model:'claude-haiku-5-5',usage:{input_tokens:1200,cache_read_input_tokens:4800,cache_creation_input_tokens:0,output_tokens:2}}}}));
+            console.log(JSON.stringify({type:'stream_event',event:{type:'content_block_start',index:0,content_block:{type:'text',text:''}}}));
+            console.log(JSON.stringify({type:'stream_event',event:{type:'content_block_delta',index:0,delta:{type:'text_delta',text:'Hola'}}}));
+            console.log(JSON.stringify({type:'stream_event',event:{type:'message_delta',usage:{output_tokens:45}}}));
+            setTimeout(() => {
+              console.log(JSON.stringify({type:'assistant',uuid:'22222222-2222-2222-2222-222222222222',message:{id:'msg_live_1',model:'claude-haiku-5-5',usage:{input_tokens:1200,cache_read_input_tokens:4800,cache_creation_input_tokens:0,output_tokens:45},content:[{type:'text',text:'Hola'}]}}));
+              console.log(JSON.stringify({type:'result',subtype:'success',session_id:'11111111-1111-1111-1111-111111111111',uuid:'33333333-3333-3333-3333-333333333333',num_turns:1,duration_ms:150,total_cost_usd:0.002,modelUsage:{'claude-haiku-5-5':{contextWindow:200000,maxOutputTokens:16000}},usage:{input_tokens:1200,cache_read_input_tokens:4800,cache_creation_input_tokens:0,output_tokens:45}}));
+              process.exit(0);
+            }, 60);
+          });"#);
+        assert_eq!(model_context_window("claude-haiku-5-5"), Some(200_000));
+        assert_eq!(model_context_window("claude-opus-5-5[1m]"), Some(1_000_000));
+        let started = sim.send("claude", "hola");
+        let msg_id = started["assistantMessage"]["id"].as_str().unwrap().to_owned();
+        let done = sim.until("fin del turno", Duration::from_secs(20), |s| {
+            let m = s.message(&msg_id);
+            (m.status != "running").then_some(m)
+        }).await;
+        assert_eq!(done.status, "done");
+        assert_eq!(done.usage["contextTokens"], 6000);
+        assert_eq!(done.usage["contextWindow"], 200_000);
+        assert_eq!(done.usage["outputTokens"], 45);
+        // También verificamos directamente que StreamParser emite set_usage incremental antes de `result`.
+        let req = crate::agents::SendRequest {
+            conversation_id: sim.conversation.clone(), agent: "claude".into(), model: "haiku".into(), effort: None,
+            text: "directo".into(), attachments: vec![], speed: None, permissions: None, purpose: None, work_mode: None,
+            approved_plan: None, review: None, provider_command: false, ahead_of_queue: false, duo: None,
+        };
+        let (_u, asst) = sim.studio.db.start_messages(&req, None, &Value::Null, &[]).unwrap().unwrap();
+        let run = Arc::new(Run {
+            id: crate::util::new_id(),
+            conversation_id: sim.conversation.clone(),
+            message_id: asst.id.clone(),
+            agent: "claude".into(),
+            model: "haiku".into(),
+            effort: None,
+            account_id: None,
+            config_dir: None,
+            queue_entry: None,
+            resolved_request_model: None,
+            effective_effort: None,
+            speed: None,
+            permissions: None,
+            plan_mode: false,
+            review: None,
+            raw_prompt: None,
+            duo: None,
+            state: parking_lot::Mutex::new(RunState::default()),
+            delivery: parking_lot::Mutex::new(Default::default()),
+            control: parking_lot::Mutex::new(Control::None),
+            cancel_requested: std::sync::atomic::AtomicBool::new(false),
+            approval_io: tokio::sync::Mutex::new(()),
+            finished: std::sync::atomic::AtomicBool::new(false),
+            persistence_pending: std::sync::atomic::AtomicBool::new(false),
+            ready: std::sync::atomic::AtomicBool::new(false),
+            steerable: std::sync::atomic::AtomicBool::new(false),
+            quota_exhausted: std::sync::atomic::AtomicBool::new(false),
+        });
+        let (tx, _rx) = mpsc::unbounded_channel();
+        let mut parser = StreamParser { context_window: model_context_window("haiku"), ..Default::default() };
+        parser.handle(&sim.studio, &run, &tx, json!({"type":"system","subtype":"init","session_id":"aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa","model":"claude-haiku-5-5"}));
+        parser.handle(&sim.studio, &run, &tx, json!({"type":"stream_event","event":{"type":"message_start","message":{"id":"msg_inc_1","model":"claude-haiku-5-5","usage":{"input_tokens":500,"cache_read_input_tokens":1500,"cache_creation_input_tokens":100,"output_tokens":1}}}}));
+        let live_start = run.state.lock().usage.clone();
+        assert_eq!(live_start["contextTokens"], 2100);
+        assert_eq!(live_start["contextWindow"], 200_000);
+        assert_eq!(live_start["outputTokens"], 1);
+        parser.handle(&sim.studio, &run, &tx, json!({"type":"stream_event","event":{"type":"message_delta","usage":{"output_tokens":28}}}));
+        let live_delta = run.state.lock().usage.clone();
+        assert_eq!(live_delta["contextTokens"], 2100);
+        assert_eq!(live_delta["outputTokens"], 28);
+        assert_eq!(live_delta["freshInputTokens"], 500);
+        let _ = std::fs::remove_dir_all(&sim.dir);
     }
 }

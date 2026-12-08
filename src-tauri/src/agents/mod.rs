@@ -11,6 +11,7 @@ pub mod claude;
 pub mod claude_quota;
 mod protocol;
 pub mod codex;
+pub mod google;
 pub mod context;
 mod insights;
 pub mod interact;
@@ -33,24 +34,33 @@ use tauri::{AppHandle, Emitter, Manager};
 use tokio::sync::mpsc::UnboundedSender;
 
 use crate::db::Db;
+use crate::provider::Provider;
 use crate::util::new_id;
-use crate::telemetry::{Event as AnalyticsEvent, ErrorKind as AnalyticsError, Feature as AnalyticsFeature, Model as AnalyticsModel, Operation as AnalyticsOperation};
+use crate::telemetry::{Event as AnalyticsEvent, ErrorKind as AnalyticsError, Feature as AnalyticsFeature, MessageOutcome as AnalyticsMessageOutcome, Model as AnalyticsModel, Operation as AnalyticsOperation};
 
 // Los valores de catálogo se traducen a familias cerradas exclusivamente en memoria.
 // Nunca se serializa el identificador original, aunque un proveedor lo haya comunicado.
 fn analytics_model(agent: &str, model: &str) -> AnalyticsModel {
+    let lower = model.trim().to_ascii_lowercase();
     if agent == "claude" {
-        if model == "haiku" || model.starts_with("claude-haiku-") { return AnalyticsModel::ClaudeHaiku; }
-        if model == "sonnet" || model.starts_with("claude-sonnet-") { return AnalyticsModel::ClaudeSonnet; }
-        if model == "opus" || model.starts_with("claude-opus-") { return AnalyticsModel::ClaudeOpus; }
+        if lower == "haiku" || lower.starts_with("claude-haiku-") { return AnalyticsModel::ClaudeHaiku; }
+        if lower == "sonnet" || lower.starts_with("claude-sonnet-") { return AnalyticsModel::ClaudeSonnet; }
+        if lower == "opus" || lower.starts_with("claude-opus-") { return AnalyticsModel::ClaudeOpus; }
     } else if agent == "codex" {
-        if model == "gpt-6" || model.starts_with("gpt-6-") || model.starts_with("gpt-6.") { return AnalyticsModel::CodexGpt6; }
-        if model == "gpt-5" || model.starts_with("gpt-5-") || model.starts_with("gpt-5.") { return AnalyticsModel::CodexGpt5; }
+        if lower == "gpt-6" || lower.starts_with("gpt-6-") || lower.starts_with("gpt-6.") { return AnalyticsModel::CodexGpt6; }
+        if lower == "gpt-5" || lower.starts_with("gpt-5-") || lower.starts_with("gpt-5.") { return AnalyticsModel::CodexGpt5; }
+    } else if agent == "google" {
+        if google::is_orchestrator(&lower) { return AnalyticsModel::GoogleOrchestrator; }
+        if lower.contains("neon") { return AnalyticsModel::GoogleNeon; }
+        if lower.contains("carbon") { return AnalyticsModel::GoogleCarbon; }
+        if lower.contains("hydrogen") { return AnalyticsModel::GoogleHydrogen; }
+        return AnalyticsModel::GoogleOther;
     }
     AnalyticsModel::Other
 }
 
-pub const AGENTS: [&str; 2] = ["claude", "codex"];
+/// Proveedores con adaptador (ver `crate::provider`): Claude Code, Codex y Google (Antigravity CLI).
+pub const AGENTS: [&str; 3] = crate::provider::RUNNABLE_IDS;
 
 #[derive(Debug, Clone, PartialEq, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -149,16 +159,20 @@ impl Permissions {
                 check(&self.sandbox, &CODEX_SANDBOXES, "Sandbox de Codex")?;
                 check(&self.approval, &CODEX_APPROVALS, "Política de aprobación de Codex")
             }
-            _ => Err(anyhow!("Agente desconocido: {agent}")),
+            "google" => {
+                if self.sandbox.is_some() || self.approval.is_some() {
+                    bail!("Google no usa sandbox ni política de aprobación de Codex.");
+                }
+                check(&self.mode, &google::GOOGLE_PERMISSION_MODES, "Perfil de permisos de Google")
+            }
+            other => crate::provider::Provider::runnable(other).map(|_| ()),
         }
     }
 }
 
 impl SendRequest {
     fn validate(&self) -> Result<()> {
-        if !AGENTS.contains(&self.agent.as_str()) {
-            return Err(anyhow!("Agente desconocido: {}", self.agent));
-        }
+        crate::provider::Provider::runnable(&self.agent)?;
         if self.text.trim().is_empty() && self.attachments.is_empty() {
             return Err(anyhow!("El mensaje está vacío"));
         }
@@ -234,6 +248,8 @@ impl SendRequest {
         if self.purpose.is_none() { return; }
         self.permissions = Some(match self.agent.as_str() {
             "claude" => Permissions { mode: Some("manual".into()), ..Default::default() },
+            // Solo lectura de Google: reglas `deny` para escritura, comandos, MCP y URLs.
+            "google" => Permissions { mode: Some("readOnly".into()), ..Default::default() },
             _ => Permissions { sandbox: Some("read-only".into()), approval: Some("never".into()), ..Default::default() },
         });
     }
@@ -348,6 +364,10 @@ pub enum Control {
         stdin: UnboundedSender<String>,
         kill: Option<tokio::sync::oneshot::Sender<()>>,
     },
+    /// Antigravity CLI: sin interrupción por protocolo verificada en inferencia; se termina el árbol.
+    Google {
+        kill: Option<tokio::sync::oneshot::Sender<()>>,
+    },
 }
 
 pub struct Run {
@@ -384,6 +404,7 @@ pub struct Run {
     persistence_pending: AtomicBool,
     ready: AtomicBool,
     steerable: AtomicBool,
+    quota_exhausted: AtomicBool,
 }
 
 impl Run {
@@ -510,6 +531,11 @@ impl Studio {
             analytics.record(event);
         }
     }
+    pub(crate) fn note_quota_exhausted(&self, run: &Run) {
+        if !run.quota_exhausted.swap(true, Ordering::SeqCst) {
+            self.analytics(AnalyticsEvent::Feature { feature: AnalyticsFeature::QuotaExhausted });
+        }
+    }
     pub(crate) fn analytics_agent(&self, child:&tokio::process::Child) {
         if let Some(analytics)=self.app.try_state::<crate::telemetry::Telemetry>() {
             analytics.register_agent(child);
@@ -563,14 +589,14 @@ impl Studio {
     fn freeze_permissions(&self, request: &mut SendRequest) -> Result<()> {
         request.validate()?;
         let chosen = request.permissions.as_ref().cloned().unwrap_or_default();
-        let effective = if request.agent == "claude" {
-            Permissions { mode: Some(self.permission(chosen.mode.as_ref(), "claude.permissionMode", "manual")), ..Default::default() }
-        } else {
-            Permissions {
+        let effective = match Provider::runnable(&request.agent)? {
+            Provider::Claude => Permissions { mode: Some(self.permission(chosen.mode.as_ref(), "claude.permissionMode", "manual")), ..Default::default() },
+            Provider::Codex => Permissions {
                 sandbox: Some(self.permission(chosen.sandbox.as_ref(), "codex.sandbox", "workspace-write")),
                 approval: Some(self.permission(chosen.approval.as_ref(), "codex.approvalPolicy", "on-request")),
                 ..Default::default()
-            }
+            },
+            Provider::Google => Permissions { mode: Some(self.permission(chosen.mode.as_ref(), "google.permissionMode", google::GOOGLE_DEFAULT_PERMISSION)), ..Default::default() },
         };
         effective.validate(&request.agent)?;
         request.permissions = Some(effective);
@@ -804,6 +830,7 @@ impl Studio {
             persistence_pending: AtomicBool::new(false),
             ready: AtomicBool::new(false),
             steerable: AtomicBool::new(false),
+            quota_exhausted: AtomicBool::new(false),
         });
         let account_label = run.account_id.as_ref().and_then(|id| {
             self.db.list_accounts().ok()?.into_iter().find(|a| &a.id == id).map(|a| a.label)
@@ -821,8 +848,14 @@ impl Studio {
         }));
         self.runs.lock().insert(run.id.clone(), run.clone());
         self.conv_runs.lock().insert(conv.id.clone(), run.id.clone());
-        self.analytics(AnalyticsEvent::Message {});
-        self.analytics(AnalyticsEvent::Model { model: analytics_model(&run.agent, run.resolved_request_model.as_deref().unwrap_or(&run.model)) });
+        let selected_model = run.resolved_request_model.as_deref().unwrap_or(&run.model);
+        self.analytics(AnalyticsEvent::Model { model: analytics_model(&run.agent, selected_model) });
+        if run.agent == "google" {
+            self.analytics(AnalyticsEvent::Feature { feature: AnalyticsFeature::Google });
+            if google::is_orchestrator(&selected_model.to_ascii_lowercase()) {
+                self.analytics(AnalyticsEvent::Feature { feature: AnalyticsFeature::GoogleOrchestrator });
+            }
+        }
         if run.plan_mode { self.analytics(AnalyticsEvent::Feature { feature: AnalyticsFeature::Plans }); }
 
         // Un único checkpoint periódico por ejecución, incluso durante el silencio del proveedor.
@@ -864,10 +897,11 @@ impl Studio {
         let agent = req.agent.clone();
         tauri::async_runtime::spawn(async move {
             let run_id = job.run.id.clone();
-            let result = if agent == "codex" {
-                codex::execute(studio.clone(), job).await
-            } else {
-                claude::execute(studio.clone(), job).await
+            let result = match Provider::runnable(&agent) {
+                Ok(Provider::Codex) => codex::execute(studio.clone(), job).await,
+                Ok(Provider::Claude) => claude::execute(studio.clone(), job).await,
+                Ok(Provider::Google) => google::execute(studio.clone(), job).await,
+                Err(e) => Err(e),
             };
             if let Err(e) = result {
                 studio.fail(&run_id, &format!("{e:#}"));
@@ -985,6 +1019,9 @@ impl Studio {
     }
 
     pub fn update_insights(&self, run: &Run, patch: Value) {
+        if patch.get("usageLimitExceeded").and_then(|v| v.as_bool()) == Some(true) {
+            self.note_quota_exhausted(run);
+        }
         match self.db.patch_insights(&run.message_id, &patch) {
             Ok(true) => self.insights_changed(run),
             Ok(false) => {}
@@ -1137,11 +1174,13 @@ impl Studio {
         enum Action {
             Codex(Arc<codex::CodexServer>, String, Option<String>),
             Claude(UnboundedSender<String>),
+            Google,
             None,
         }
         let action = match &*run.control.lock() {
             Control::Codex { server, thread_id, turn_id } => Action::Codex(server.clone(), thread_id.clone(), turn_id.clone()),
             Control::Claude { stdin, .. } => Action::Claude(stdin.clone()),
+            Control::Google { .. } => Action::Google,
             Control::None => Action::None,
         };
         match action {
@@ -1150,6 +1189,13 @@ impl Studio {
             }
             Action::Codex(_, _, None) | Action::None => {
                 // Todavía no hay turno: el adaptador comprobará la bandera antes de empezarlo.
+            }
+            Action::Google => {
+                // Cancelación limpia: se termina el árbol de procesos de `agy` (Job Object) y el
+                // adaptador cierra el turno como interrumpido.
+                if let Control::Google { kill } = &mut *run.control.lock() {
+                    if let Some(k) = kill.take() { let _ = k.send(()); }
+                }
             }
             Action::Claude(stdin) => {
                 let req = json!({ "type": "control_request", "request_id": new_id(), "request": { "subtype": "interrupt" } });
@@ -1192,9 +1238,18 @@ impl Studio {
         } else {
             status
         };
+        let outcome = match status {
+            "done" => AnalyticsMessageOutcome::Completed,
+            "cancelled" | "interrupted" => AnalyticsMessageOutcome::Cancelled,
+            _ => AnalyticsMessageOutcome::Failed,
+        };
+        self.analytics(AnalyticsEvent::MessageOutcome { outcome });
         if status == "failed" {
             self.analytics(AnalyticsEvent::FailedOperation { operation: AnalyticsOperation::Send });
             self.analytics(AnalyticsEvent::Error { error: AnalyticsError::Provider });
+            if run.state.lock().error.as_deref().is_some_and(is_quota_error_text) {
+                self.note_quota_exhausted(&run);
+            }
         }
         run.ready.store(false, Ordering::SeqCst);
         run.steerable.store(false, Ordering::SeqCst);
@@ -1296,7 +1351,27 @@ impl Studio {
             // El coordinador avanza fuera de lifecycle (lo necesitará para iniciar la fase siguiente).
             crate::duo::phase_finished(self.clone(), binding, run.message_id.clone(), status.to_owned());
         } else if status == "done" {
-            self.kick_queue(&run.conversation_id);
+            let context_tokens = msg.usage["contextTokens"].as_i64().filter(|n| *n > 0);
+            if self.should_auto_compact_after_turn(
+                &run.conversation_id,
+                &run.agent,
+                run.account_id.as_deref(),
+                context_tokens,
+                msg.created_at,
+            ) {
+                self.analytics(AnalyticsEvent::Feature { feature: AnalyticsFeature::AutoCompact });
+                let studio = self.clone();
+                let cid = run.conversation_id.clone();
+                let agent = run.agent.clone();
+                tauri::async_runtime::spawn(async move {
+                    if studio.compact_native(&cid, &agent).await.is_err() {
+                        let _gate = studio.lifecycle.lock();
+                        studio.kick_queue(&cid);
+                    }
+                });
+            } else {
+                self.kick_queue(&run.conversation_id);
+            }
         }
         true
     }
@@ -1340,20 +1415,33 @@ impl Studio {
         self.claude_quota.invalidate();
         let runs: Vec<Arc<Run>> = self.runs.lock().values().cloned().collect();
         for run in runs {
-            if let Control::Claude { kill, .. } = &mut *run.control.lock() {
-                if let Some(k) = kill.take() {
-                    let _ = k.send(());
+            match &mut *run.control.lock() {
+                Control::Claude { kill, .. } | Control::Google { kill } => {
+                    if let Some(k) = kill.take() {
+                        let _ = k.send(());
+                    }
                 }
+                Control::Codex { .. } | Control::None => {}
             }
         }
     }
+}
+
+const QUOTA_ERROR_PATTERNS: [&str; 9] = [
+    "usage limit", "rate limit", "rate_limit", "429", "quota", "too many requests",
+    "limit reached", "usagelimit", "credits",
+];
+
+fn is_quota_error_text(detail: &str) -> bool {
+    let lower = detail.trim().to_ascii_lowercase();
+    QUOTA_ERROR_PATTERNS.iter().any(|p| lower.contains(p))
 }
 
 fn provider_diagnostic(detail: &str, fallback: &str) -> String {
     let original = detail.trim();
     let lower = original.to_ascii_lowercase();
     let has = |patterns: &[&str]| patterns.iter().any(|p| lower.contains(p));
-    let friendly = if has(&["usage limit", "rate limit", "rate_limit", "429", "quota", "too many requests", "limit reached", "usagelimit", "credits"]) {
+    let friendly = if is_quota_error_text(original) {
         "Se alcanzó un límite de uso del proveedor. Consulta los límites antes de volver a intentarlo."
     } else if has(&["not logged in", "unauthorized", "authentication", "invalid api key", "401", "login required", "please run /login"]) {
         "La sesión del proveedor no está disponible. Comprueba la cuenta en Ajustes y vuelve a iniciar sesión."
@@ -1758,5 +1846,18 @@ mod tests {
     fn titulo_automatico() {
         assert_eq!(auto_title("\n  Arregla el login  \nmás"), "Arregla el login");
         assert!(auto_title(&"a".repeat(80)).ends_with('…'));
+    }
+
+    #[test]
+    fn analitica_clasifica_modelos_google_y_textos_de_cuota() {
+        assert!(matches!(analytics_model("claude", "haiku"), AnalyticsModel::ClaudeHaiku));
+        assert!(matches!(analytics_model("codex", "gpt-6-luna"), AnalyticsModel::CodexGpt6));
+        assert!(matches!(analytics_model("google", "gemini-4-neon-high"), AnalyticsModel::GoogleNeon));
+        assert!(matches!(analytics_model("google", "gemini-4-carbon-medium"), AnalyticsModel::GoogleCarbon));
+        assert!(matches!(analytics_model("google", "gemini-4-hydrogen-low"), AnalyticsModel::GoogleHydrogen));
+        assert!(matches!(analytics_model("google", "gemini-pro-orchestrator-1"), AnalyticsModel::GoogleOrchestrator));
+        assert!(matches!(analytics_model("google", "partner-custom-1"), AnalyticsModel::GoogleOther));
+        assert!(is_quota_error_text("HTTP 429: usageLimitExceeded"));
+        assert!(!is_quota_error_text("Connection reset by peer"));
     }
 }
