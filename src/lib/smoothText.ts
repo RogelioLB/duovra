@@ -41,6 +41,6 @@ export function safeCut(text: string, length: number): number {
   }
   const lineStart = text.lastIndexOf('\n', n - 1) + 1;
   const partial = text.slice(lineStart, n);
-  if (n < text.length && /^\s{0,3}`{1,2}$/.test(partial)) return lineStart;
+  if (n < text.length && (/^\s{0,3}`{1,2}$/.test(partial) || /^\s*\|/.test(partial))) return lineStart;
   return n;
 }

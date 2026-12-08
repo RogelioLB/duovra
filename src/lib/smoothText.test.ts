@@ -37,4 +37,13 @@ describe('revelado progresivo', () => {
     expect(safeCut('texto\n```js\n', 9)).toBe(9);
     expect(safeCut('hola', 10)).toBe(4);
   });
+
+  it('retiene filas incompletas de tabla Markdown durante streaming y las libera al cerrarse', () => {
+    const prefix = 'Resumen\n| Archivo | Estado |\n';
+    const partial = prefix + '| ---';
+    expect(safeCut(partial, prefix.length + 3)).toBe(prefix.length);
+    const complete = partial + ' | --- |\n';
+    expect(safeCut(complete + 'Más texto', complete.length)).toBe(complete.length);
+    expect(safeCut(complete, complete.length)).toBe(complete.length);
+  });
 });

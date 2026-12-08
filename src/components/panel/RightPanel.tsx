@@ -24,6 +24,7 @@ import { useLivePreview } from '../../state/livePreview';
 import { WorkbenchTabs } from './WorkbenchTabs';
 import { fileIdentity } from './FileIdentity';
 import { tr } from '../../i18n';
+import { PROVIDERS } from '../../lib/providers';
 
 const VisualViewer = lazy(() => import('../visual/VisualViewer'));
 const WidgetViewer = lazy(() => import('../widgets/WidgetViewer'));
@@ -304,7 +305,7 @@ function LatestChanges({ latest }: { latest: ReturnType<typeof useLatestChanges>
   const root = useStore(activeRoot);
   if (!latest?.changes.length) return null;
   return <section className="workspace-agent-changes" aria-label={tr('Cambios del agente')}>
-    <h4>{latest.live ? tr('Cambios del turno en curso') : tr('Cambios del último turno')}{latest.changes.some((c) => c.path !== TURN_DIFF_PATH) ? ` · ${latest.changes.filter((c) => c.path !== TURN_DIFF_PATH).length}` : ''}{latest.agent ? ` · ${latest.agent === 'claude' ? 'Claude Code' : 'Codex'}` : ''}</h4>
+    <h4>{latest.live ? tr('Cambios del turno en curso') : tr('Cambios del último turno')}{latest.changes.some((c) => c.path !== TURN_DIFF_PATH) ? ` · ${latest.changes.filter((c) => c.path !== TURN_DIFF_PATH).length}` : ''}{latest.agent ? ` · ${PROVIDERS[latest.agent]?.name ?? latest.agent}` : ''}</h4>
     <InlineChanges changes={latest.changes} root={root} />
   </section>;
 }
@@ -350,12 +351,13 @@ function Toolbar({ title, sub, children }: { title: string; sub?: string; childr
 const CHUNK = 200;
 
 const CodeLines = memo(function CodeLines({ text, lang, mark }: { text: string; lang?: string; mark?: number }) {
+  const safeText = typeof text === 'string' ? text : '';
   const body = useRef<HTMLDivElement>(null);
   useLayoutEffect(() => {
     if (!mark) return;
     body.current?.querySelector('[data-line="' + mark + '"]')?.scrollIntoView({ block: 'center', behavior: 'instant' });
   }, [mark]);
-  const lines = useMemo(() => text.replace(/\r\n/g, '\n').split('\n'), [text]);
+  const lines = useMemo(() => safeText.replace(/\r\n/g, '\n').split('\n'), [safeText]);
   const html = useMemo(
     () => lines.slice(0, MAX_LINES).map((l) => (lines.length <= 4000 && l.length <= 4000 ? (highlight(l, lang) ?? escapeHtml(l)) : escapeHtml(l))),
     [lines, lang],
@@ -530,7 +532,7 @@ function DiffView({ change, root }: { change: FileChange; root?: string }) {
   const patch = rawChangePatch(change);
   const text = patch ?? lines.map((l) => ('oldNo' in l ? (l.type === 'add' ? '+' : l.type === 'del' ? '-' : ' ') : '') + l.text).join('\n');
   // Pestañas guardadas antes de 1.0.3 usan la etiqueta española como ruta del diff completo.
-  const isFile = change.path !== TURN_DIFF_PATH && !change.path.startsWith('Diff completo');
+  const isFile = typeof change.path === 'string' && change.path !== TURN_DIFF_PATH && !change.path.startsWith('Diff completo');
   return (
     <div className="flex h-full flex-col">
       <Toolbar title={isFile ? basename(change.path) : turnDiffTitle(info)} sub={isFile ? relativeTo(change.path, root) : undefined}>

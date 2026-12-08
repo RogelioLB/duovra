@@ -1,6 +1,6 @@
 # Duovra 1.0.20 — Preparación y auditoría inicial
 
-Estado: **borrador inicial.** Entorno limpio creado y auditoría de dependencias hecha; sin cambios de producto.
+Estado: **implementación y verificación local completadas en `feat/duovra-1.0.20`** (pendiente de build/firma e integración).
 Fecha: 8 de diciembre de 2026.
 
 Convención: **[V]** = verificado en el código o en este equipo (con evidencia `ruta:línea` o comando ejecutado). **[D]** = documentación oficial externa leída, no comprobada localmente. **[H]** = hipótesis o inferencia pendiente de comprobar.
@@ -107,3 +107,65 @@ Solución recomendada:
 | #2 `cookie` (CVE-2026-140014, PR #34) | `cargo update --manifest-path src-tauri/Cargo.toml -p cookie --precise 0.18.3` | `0.18.2` → `0.18.3` en `src-tauri/Cargo.lock` [V] |
 
 Solo cambian los dos lockfiles; `package.json`, `Cargo.toml` y mermaid (`12.3.0`) no se tocan. La PR #34 queda redundante con esta rama y puede cerrarse al integrar 1.0.20.
+
+---
+
+## 5. Bloques de 1.0.20 integrados previamente en `feat/duovra-1.0.20`
+
+Antes de reanudar los parches de runtime ya constaban tres commits en la rama:
+
+- `a26d182` (`chore(deps)`): resolución de alertas de Dependabot para `dompurify` y `cookie`.
+- `0072c64` (`style(mascot)`): retirada del aura fija en la mascota de Google para coherencia visual.
+- `1bb37f8` (`refactor(settings)`): retirada de Duo Mode, Estadísticas a pantalla completa (máximo 2 decimales), reorganización de Ajustes y corrección de desplegables de modelos.
+
+---
+
+## 6. Correcciones de runtime y acabados de interfaz (Fases 1–6)
+
+Toda la implementación mantiene `SCHEMA_VERSION = 2` (`src-tauri/src/db.rs`) sin migraciones SQLite y conserva la sincronización bilingüe ES/EN (`src/i18n/en.ts`).
+
+### 6.1 Blindaje ante valores `null` (`Cannot read properties of null (reading 'replaceAll')`)
+- **`src/lib/sanitizeItems.ts`**: utilidades `safeStr`, `sanitizeTimelineItem`, `mergeTimelineItem` y `sanitizeMessage` para neutralizar campos `null` procedentes de eventos streaming o cargas de SQLite, preservando `input`, `command` y `changes` entre eventos `ACTIVE` y `DONE`.
+- **Frontend endurecido**: conversión explícita previa a `.replaceAll`, `.replace`, `.trim` y `.split` en `FileIdentity.tsx`, `src/lib/changes.ts`, `src/lib/localLinks.ts`, `src/lib/report.ts`, `src/lib/format.ts`, `Markdown.tsx`, `RightPanel.tsx`, `Messages.tsx`, `TimelineItems.tsx` y `src/state/store.ts`.
+- **Backend (`src-tauri/src/agents/mod.rs`)**: `RunState::upsert` evita sobrescribir rutas/argumentos ya capturados durante un paso con valores vacíos o nulos al cerrar.
+- **Test añadido**: `src/components/chat/GoogleNullResilience.test.tsx`.
+
+### 6.2 Detalle real de cada acción de Google
+- **`src-tauri/src/agents/google.rs`**: normalización de herramientas (`run_command`, `shell`, `bash`, `execute_command`, `terminal`, `read_file`, `write_file`, `edit_file`, `replace`, `multi_edit`, `list_dir`, `find_by_name`, `grep_search`, `search_web`), lectura de variantes de claves (`command`, `CommandLine`, `cmd`, `file_path`, `TargetFile`, `path`, `AbsolutePath`, `DirectoryPath`, `SearchPath`, `query`, `Query`, `pattern`), caché por paso en `StreamParser` y omisión de `changes` con `path: null`.
+- **`src/lib/turnActivity.ts`, `src/components/chat/TimelineItems.tsx`, `src/i18n/en.ts`**: mapeo de nombres de herramientas y claves de Google para mostrar la ruta o comando concreto en el chat.
+- **Tests añadidos**: `src/components/chat/GoogleTools.test.tsx` y `normaliza_herramientas_y_argumentos_google_sin_campos_nulos` (`google.rs`).
+
+### 6.3 Traspaso fiable de contexto entre agentes y aislamiento de sesiones
+- **`src-tauri/src/agents/mod.rs`**: helper `isolated_provider_session` conectado en `start_run_with_resume_policy` para impedir que el `session_id` nativo de un proveedor (Claude, Codex o Google) se envíe al CLI de otro proveedor o de otra cuenta.
+- **`src-tauri/src/agents/context.rs`**: ampliación de `actions_summary` (archivos leídos y modificados incluyendo `commandActions` y `tool.name`), `detect_handoff` y `build_handoff_block` para inyectar `<agent_handoff>` con `<initial_goal>`, `<decisions>` y `<files_context>` al cambiar de agente o al retomar tras otro proveedor, respetando el presupuesto del contexto y dejando intacto el mensaje visible en UI.
+- **Tests añadidos**: `aislamiento_estricto_de_sesion_nativa_por_proveedor` (`mod.rs`), `relevo_entre_claude_codex_y_google_incluye_objetivo_decisiones_y_archivos` y `relevo_con_presupuesto_ajustado_conserva_objetivo_y_respeta_limite` (`context.rs`).
+
+### 6.4 Precisión del medidor de ventana de contexto
+- **`src-tauri/src/agents/insights.rs`**: `ClaudeUsage::context_tokens` suma las claves presentes entre `input_tokens`, `cache_read_input_tokens` y `cache_creation_input_tokens` sin descartar el total cuando falta alguna clave opcional de caché.
+- **`src-tauri/src/agents/claude.rs` y `google.rs`**: seguimiento monótono de `context_tokens` en vivo (más cálculo aditivo de caché en Google cuando `input` solo refleja delta sin incluir caché, preservando el caso inclusivo ya verificado).
+- **`src-tauri/src/agents/mod.rs` y `src/state/store.ts`**: `merge_live_usage` y `mergeRunUsage` impiden sobrescrituras a la baja (`0` o `null`) en streaming salvo compactación explícita.
+- **`src-tauri/src/agents/shared_context.rs`**: `native_window` retrocede por los mensajes de la misma sesión al recargar desde SQLite si el último turno terminó sin lectura válida o con `0` tokens.
+- **Tests añadidos**: `claude_context_tokens_suma_claves_parciales_con_y_sin_cache`, `medidor_de_contexto_google_es_monotono_y_suma_cache_aditivo`, `merge_live_usage_evita_sobrescrituras_a_la_baja_en_streaming`, `ventana_nativa_recupera_contexto_previo_si_ultimo_turno_fallo_con_cero` y `src/state/storeUsage.test.ts`.
+
+### 6.5 Cuotas rápidas en paralelo, caché SWR y refresco automático
+- **Backend (`src-tauri/src/agents/mod.rs`, `claude_quota.rs`, `codex.rs`, `google.rs`, `commands.rs`, `lib.rs`)**: `QUOTA_TIMEOUT` estricto de `5 s` por proveedor, `refresh_providers_parallel` con `tokio::join!` + `tokio::time::timeout`, caché `"quota.codex"` en SQLite y comando Tauri `quota_refresh_all` (*stale-while-revalidate*: devuelve al instante los datos cacheados y refresca los 3 proveedores en paralelo emitiendo eventos `rateLimits`).
+- **Frontend (`src/lib/ipc.ts`, `src/dev/mockTauri.ts`, `src/state/quota.ts`, `src/state/store.ts`)**: `QUOTA_TIMEOUT_MS = 5000` (`withTimeout`), `refreshAll` con SWR + fallback `Promise.allSettled`, `refreshForAgent` con *throttle* de `10 s` (omitido con `force`/`manual`) y disparo automático en segundo plano al terminar cada turno (`finished`), al producirse errores de límite de cuota y al cambiar de proveedor o modelo (`setPrefs`).
+- **Tests añadidos**: `cuotas_en_paralelo_no_bloquean_proveedores_rapidos` (`mod.rs`) y `src/state/quotaRefresh.test.ts`.
+
+### 6.6 Acabados pendientes de 1.0.20 (Live Preview, Workbench y tablas)
+- **`src/components/chat/Markdown.tsx`**: helper `openMarkdownExternalLink` para abrir enlaces `http(s)` dentro de Live Preview con clic normal cuando hay un espacio activo (conservando `Ctrl/Meta+clic` o ausencia de espacio en navegador externo), y envoltura de tablas Markdown en `<div className="md-table-wrap">`.
+- **`src/components/panel/RightPanel.tsx`**: uso de `PROVIDERS[latest.agent]` en la cabecera de cambios del último turno para mostrar correctamente el proveedor activo (incluido Google/Antigravity).
+- **`src/styles/markdown.css` y `src/styles/live-preview.css`**: estilos Liquid Glass para `.md-table-wrap` (`overflow-x: auto`, `tabular-nums`, contraste sutil en cabecera/filas) y barra minimalista de Live Preview.
+- **`src/lib/smoothText.ts`**: retención de filas de tabla incompletas (`| ...`) durante el streaming en `safeCut` para evitar parpadeos antes de completarse la línea.
+- **Tests añadidos**: `src/components/chat/Markdown.tablesAndLinks.test.tsx` y ampliación de `src/lib/smoothText.test.ts`.
+
+---
+
+## 7. Verificación local ejecutada
+
+| Comprobación | Resultado | Alcance |
+|---|---|---|
+| `npm run typecheck` | **OK (`0` errores)** [V] | Todo el frontend TypeScript |
+| `npx vitest run` | **97 archivos, 623 tests pasados, 0 fallos** [V] | Suite completa Vitest tras los cambios finales |
+| `source scripts/cargo-env.sh && cargo test --manifest-path src-tauri/Cargo.toml --lib` | **324 tests pasados, 0 fallos, 2 ignorados** [V] | Tests unitarios Rust (`telemetry::e2e_tests` ignorados por requerir servicios externos) |
+
