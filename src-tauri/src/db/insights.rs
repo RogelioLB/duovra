@@ -288,7 +288,7 @@ mod tests {
 
         let request = SendRequest {
             conversation_id: "c".into(), agent: "codex".into(), model: "m2".into(), effort: None,
-            text: "Seguir".into(), attachments: vec![], speed: None, permissions: None, purpose: None, work_mode: None, approved_plan: None, review: None, provider_command: false, ahead_of_queue: false, duo: None,
+            text: "Seguir".into(), attachments: vec![], speed: None, permissions: None, purpose: None, work_mode: None, approved_plan: None, review: None, provider_command: false, ahead_of_queue: false,
         };
         let start = || db.start_messages(&request, None, &Value::Null, &[]).unwrap().unwrap().1.id;
         let id = start();
@@ -340,7 +340,7 @@ mod tests {
         let req = SendRequest {
             conversation_id: c.id.clone(), agent: "google".into(), model: "gemini-4-neon-high".into(), effort: Some("high".into()),
             text: "Hola".into(), attachments: vec![], speed: None, permissions: None, purpose: None, work_mode: None,
-            approved_plan: None, review: None, provider_command: false, ahead_of_queue: false, duo: None,
+            approved_plan: None, review: None, provider_command: false, ahead_of_queue: false,
         };
         let (_u, asst) = db.start_messages(&req, None, &Value::Null, &[]).unwrap().unwrap();
         let result = json!({

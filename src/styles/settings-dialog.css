@@ -12,7 +12,7 @@
   max-height: none;
   margin: auto;
   padding: 0;
-  overflow: hidden;
+  overflow: visible;
   border: 0;
   border-radius: 14px;
   color: var(--text-primary);
@@ -49,7 +49,7 @@
   animation: settings-veil-in 220ms var(--motion-ease) both;
   transition: background-color 200ms var(--motion-ease);
 }
-.settings-dialog[data-section='appearance']::backdrop { background: rgb(6 7 10 / .26); }
+.settings-dialog[data-section='general']::backdrop { background: rgb(6 7 10 / .26); }
 
 .settings-dialog[data-state='closed'] { animation: settings-dialog-out 180ms var(--p-ease-in-out) forwards; }
 .settings-dialog[data-state='closed']::backdrop { animation: settings-veil-out 180ms var(--motion-ease) forwards; }
@@ -80,6 +80,8 @@
   display: flex;
   height: 100%;
   min-height: 0;
+  overflow: hidden;
+  border-radius: inherit;
 }
 
 /* ── navegación ── */
@@ -173,6 +175,15 @@
 .settings-content > .settings-section-head { padding-right: 34px; }
 .settings-section-head h2 { font-size: 19px; }
 .settings-section-icon { display: none; }
+/* 1.0.20: subtítulo de bloque dentro de las cuatro secciones (cuentas, permisos, contexto, actualizaciones). */
+.settings-subhead {
+  margin: 10px 2px -6px;
+  color: var(--text-secondary);
+  font-size: var(--fs-xs);
+  font-weight: 600;
+  letter-spacing: .04em;
+  text-transform: uppercase;
+}
 .settings-dialog .settings-card {
   background: rgb(255 255 255 / .028);
   border-color: rgb(255 255 255 / .06);

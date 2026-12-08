@@ -108,6 +108,9 @@ export const api = {
   startLogin: (agent: AgentId, accountId: string | null) => invoke<Record<string, unknown>>('start_login', { agent, accountSelection: { accountId } }),
   usageSummary: (days = 30) => invoke<{ days: number; rows: UsageRow[] }>('usage_summary', { days }),
   runInsights: (messageId: string) => invoke<RunInsights | null>('run_insights', { messageId }),
+  /** Estadísticas a pantalla completa (1.0.20): solo lectura sobre SQLite v2. */
+  statsOverview: (filter: { range: string; provider: string; projectId: string | null; now: number; offsetMs: number }) =>
+    invoke<import('./statsOverview').StatsOverview>('stats_overview', { filter }),
   insightsUsage: (scope: UsageScope) => invoke<InsightUsageRow[]>('insights_usage', { scope }),
   insightsTimeline: (scope: { since: number; bucketMs: number; offsetMs: number }) =>
     invoke<import('./stats').TimelineRow[]>('insights_timeline', { scope }),
@@ -137,13 +140,6 @@ export const api = {
     invoke<void>('respond_approval', { approvalId, decision }),
   setConversationWorkMode: (conversationId: string, agent: AgentId, mode: WorkMode) =>
     invoke<void>('set_conversation_work_mode', { conversationId, agent, mode }),
-  // Duo Mode (1.0.13). Sin telemetría propia: cada fase es un turno normal y ya cuenta como tal.
-  duoStart: (request: { conversationId: string; text: string; modality: import('./duo').DuoModality; config: import('./duo').DuoConfig; attachments?: string[] }) =>
-    invoke<import('./duo').DuoView>('duo_start', { request }),
-  duoAction: (duoId: string, action: import('./duo').DuoAction) => invoke<import('./duo').DuoView>('duo_action', { duoId, action }),
-  duoList: (conversationId: string) => invoke<import('./duo').DuoView[]>('duo_list', { conversationId }),
-  duoRecent: () => invoke<import('./duo').DuoView[]>('duo_recent'),
-  setConversationDuo: (conversationId: string, enabled: boolean) => invoke<void>('set_conversation_duo', { conversationId, enabled }),
   listInteractions: (conversationId: string) => invoke<Interaction[]>('list_interactions', { conversationId }),
   pendingInteractions: () => invoke<Array<{ conversationId: string; count: number }>>('pending_interactions'),
   answerQuestion: (interactionId: string, answers: Answer[]) => trackOperation(invoke<void>('answer_question', { interactionId, answers }), 'questions', undefined),

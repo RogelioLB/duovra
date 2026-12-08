@@ -483,7 +483,7 @@ pub async fn execute(studio: Arc<Studio>, job: RunJob) -> Result<()> {
     let native = job.session_id.is_some();
     let plan = if native { job.resume_plan.as_ref().unwrap_or(&job.fresh_plan) } else { &job.fresh_plan };
     let mode = studio.permission(run.permissions.as_ref().and_then(|p| p.mode.as_ref()), "google.permissionMode", GOOGLE_DEFAULT_PERMISSION);
-    let read_only = run.plan_mode || run.duo.as_ref().is_some_and(|d| d.read_only);
+    let read_only = run.plan_mode;
     let requested = run.resolved_request_model.clone().unwrap_or_else(|| run.model.clone());
     let model = model_arg(&requested, run.effective_effort.as_deref());
     let settings = session_settings(&mode, read_only);

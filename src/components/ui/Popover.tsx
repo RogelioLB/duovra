@@ -67,9 +67,11 @@ export function Popover({
     const observer = new ResizeObserver(compute);
     if (ref.current) observer.observe(ref.current);
     window.addEventListener('resize', compute);
+    window.addEventListener('scroll', compute, true);
     return () => {
       observer.disconnect();
       window.removeEventListener('resize', compute);
+      window.removeEventListener('scroll', compute, true);
     };
   }, [open, anchor, point, placement, width]);
 
@@ -155,7 +157,7 @@ export function Popover({
       data-state={open ? 'open' : 'closed'}
       data-popup-motion={composerMotion || undefined}
       data-side={above ? 'top' : 'bottom'}
-      className={`surface-popup popover fixed z-50 p-1.5 ${className}`}
+      className={`surface-popup popover fixed z-[90] p-1.5 ${className}`}
       onTransitionEnd={composerMotion ? motion.onTransitionEnd : undefined}
       style={{ left: pos?.left ?? 0, top: pos?.top ?? 0, width, maxWidth: 'calc(100vw - 16px)', visibility: pos ? undefined : 'hidden', transformOrigin: composerMotion && pos ? `${pos.origin}px ${above ? 'bottom' : 'top'}` : undefined }}
       onFocusCapture={(event) => { lastFocused.current = event.target; }}

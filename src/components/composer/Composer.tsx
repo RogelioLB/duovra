@@ -39,9 +39,6 @@ import { tr, useTr } from '../../i18n';
 import { ContextIndicator } from '../context/ContextIndicator';
 import { PlanReplyChip } from '../chat/Interactions';
 import type { WorkMode } from '../../lib/interactions';
-import { DuoComposerControl, useDuoEnabled } from '../duo/DuoComposerControl';
-import { duoModality } from '../../lib/duo';
-import { activeDuo, duoRoles, useDuo } from '../../state/duo';
 
 export const Composer = memo(function Composer({ conv, attachments, setAttachments, activity, inputRef: ta, notice }: {
   conv: Conversation;
@@ -150,16 +147,6 @@ export const Composer = memo(function Composer({ conv, attachments, setAttachmen
   const permissions = useMemo(() => permissionsFor(conv, agent, permSettings), [conv, agent, permSettings]);
   // Modo de trabajo de este agente en la conversación. Es independiente de los permisos.
   const workMode = workModeFor(conv, agent);
-  // Duo Mode (1.0.13): con Duo activo, el envío inicia una ejecución Duo (o añade una instrucción a la
-  // que está en curso) y los selectores de un solo agente se ocultan para no saturar el compositor.
-  const duoOn = useDuoEnabled(conv);
-  const duoActive = useDuo((s) => activeDuo(s.byConversation[conv.id]));
-  const duoStarting = useDuo((s) => !!s.busy[conv.id]);
-  const selectedDuoMode = useDuo((s) => s.modality[conv.id]);
-  const duoReady = useStore((s) => duoOn && Object.entries(duoRoles(s.settings)).every(
-    ([role, r]) => (role === 'reviewer' && (selectedDuoMode ?? duoModality(s.settings)) === 'quick') || r.status === 'ok',
-  ));
-  useStore((s) => (duoOn ? s.catalogs : null));
   const habitual = conv.started === false && !conv.permissionPrefs?.[agent] ? habitualPermission(permSettings, agent) : undefined;
   const suggested = habitual && (habitual.mode === 'bypassPermissions' || habitual.sandbox === 'danger-full-access' || habitual.approval === 'never') ? habitual : undefined;
   const shield = shieldFor(agent, permissions);
@@ -185,9 +172,8 @@ export const Composer = memo(function Composer({ conv, attachments, setAttachmen
   useLayoutEffect(() => {
     if (sendMenu !== null && !sendMenuOpen) setSendMenu(null);
   }, [sendMenu, sendMenuOpen]);
-  const canSend = historyLoaded && !!queue && !sending && !duoStarting
-    && (duoOn && !armed ? (duoActive ? text.trim().length > 0 : duoReady && (text.trim().length > 0 || hasRefs))
-      : !!prefs && canDispatch(prefs, catalog) && (text.trim().length > 0 || attachments.length > 0 || hasRefs || !!armed));
+  const canSend = historyLoaded && !!queue && !sending
+    && !!prefs && canDispatch(prefs, catalog) && (text.trim().length > 0 || attachments.length > 0 || hasRefs || !!armed);
   const claudeLoggedOut =
     agent === 'claude' && catalog && catalog !== 'loading' && 'models' in catalog &&
     ((catalog as ModelCatalog).account as { tokenSource?: string } | undefined)?.tokenSource === 'none';
@@ -256,7 +242,7 @@ export const Composer = memo(function Composer({ conv, attachments, setAttachmen
       }
       case 'new': void state.newConversation(); break;
       case 'memory': useContextStore.getState().open({ kind: 'memory', conversationId: conv.id }); break;
-      case 'usage': state.setView('settings', 'statistics'); break;
+      case 'usage': state.setView('stats'); break;
       case 'tasks': state.setView('chat'); state.openPanel(); state.setActiveTab(null); break;
       // Activity Center local.
       case 'status': useActivityCenter.getState().setOpen(true); break;
@@ -339,7 +325,6 @@ export const Composer = memo(function Composer({ conv, attachments, setAttachmen
   const submit = async (action: 'send' | 'steer' | 'interrupt' = 'send') => {
     if (planReply && action === 'send') return void submitChanges();
     if (armed && action === 'send') return void submitArmed();
-    if (duoOn && action === 'send') return void submitDuo();
     if ((action === 'steer' ? !canSteer : !canSend) || submitting.current) return;
     submitting.current = true;
     lastSubmit.current = Date.now();
@@ -355,28 +340,6 @@ export const Composer = memo(function Composer({ conv, attachments, setAttachmen
       clearSentDraft(text);
       if (attachments.length) setAttachments((paths) => paths.filter((path) => !attachments.includes(path)));
       if (document.activeElement === document.body) ta.current?.focus({ preventScroll: true });
-    } finally {
-      submitting.current = false;
-      lastSubmit.current = Date.now();
-      setSending(false);
-    }
-  };
-
-  /** Duo Mode: inicia una ejecución o, si hay una en curso, guarda la instrucción para su siguiente fase. */
-  const submitDuo = async () => {
-    if (!canSend || submitting.current) return;
-    submitting.current = true;
-    lastSubmit.current = Date.now();
-    setSending(true);
-    try {
-      const sent = text;
-      const { outText, outAttachments } = withPreviewContext(conv, text, attachments, previewRefs);
-      const ok = duoActive
-        ? await useDuo.getState().act(duoActive.run.id, { kind: 'instruct', text: outText })
-        : await useDuo.getState().start(conv.id, outText, outAttachments);
-      if (!ok) return;
-      for (const ref of previewRefs) useLivePreview.getState().removeRef(conv.id, ref.id);
-      clearSentDraft(sent);
     } finally {
       submitting.current = false;
       lastSubmit.current = Date.now();
@@ -422,8 +385,7 @@ export const Composer = memo(function Composer({ conv, attachments, setAttachmen
     : primaryAction({ running: busy, queuePending, hasDraft, canSend, stopping });
   // Menú del botón principal durante una ejecución con borrador: intervenir, encolar o interrumpir y continuar.
   const primaryLabel = persistencePending ? tr('Guardando resultado…') : primary.action === 'cancel'
-    ? stopping ? tr('Cancelando…') : duoActive ? tr('Detener Duo') : tr('Cancelar ejecución')
-    : duoOn && !armed && duoActive ? tr('Añadir instrucción a Duo') : duoOn && !armed ? tr('Iniciar Duo')
+    ? stopping ? tr('Cancelando…') : tr('Cancelar ejecución')
     : armed ? tr('Ejecutar {command}', { command: armed.name })
     : primary.action === 'queue' ? tr('Añadir a la cola') : replying ? tr('Enviar los cambios del plan') : tr('Enviar mensaje');
   const cancelling = useRef(false);
@@ -432,9 +394,7 @@ export const Composer = memo(function Composer({ conv, attachments, setAttachmen
     // Un doble clic sobre Enviar no cancela la ejecución que acaba de iniciar; una cancelación en curso no se repite.
     if (primary.disabled || cancelling.current || Date.now() - lastSubmit.current < CANCEL_ARM_MS) return;
     cancelling.current = true;
-    // Con Duo, detener afecta a toda la ejecución (y a su fase activa), no solo al turno.
-    const stop = duoActive ? useDuo.getState().act(duoActive.run.id, { kind: 'cancel' }) : cancel(conv.id);
-    void stop.finally(() => { cancelling.current = false; });
+    void cancel(conv.id).finally(() => { cancelling.current = false; });
   };
 
   const switchAgent = (a: AgentId) => {
@@ -456,7 +416,7 @@ export const Composer = memo(function Composer({ conv, attachments, setAttachmen
           <Notice key="logout" tone="warn">
             <TriangleAlert size={13} />
             {tr('Claude Code no tiene sesión iniciada en esta cuenta.')}
-            <button className="notice-link" onClick={() => useStore.getState().setView('settings', 'accounts')}>
+            <button className="notice-link" onClick={() => useStore.getState().setView('settings', 'providers')}>
               {tr('Iniciar sesión')}
             </button>
           </Notice>
@@ -487,7 +447,7 @@ export const Composer = memo(function Composer({ conv, attachments, setAttachmen
       <QueueTray conversationId={conv.id} queue={queue} active={busy} focusComposer={() => ta.current?.focus({ preventScroll: true })} />
 
       <div ref={composerRef} className="composer" data-suggestions-open={!!suggestions.controls || undefined} data-agent={agent} data-busy={busy || undefined} data-waiting={activity.activity === 'waiting' || undefined}
-        data-mode={workMode} data-replying={replying || undefined} data-duo={duoOn || undefined}>
+        data-mode={workMode} data-replying={replying || undefined}>
         <PlanReplyChip conversationId={conv.id} />
         {armed && (
           <div className="command-chip" role="status">
@@ -542,7 +502,6 @@ export const Composer = memo(function Composer({ conv, attachments, setAttachmen
           value={text}
           placeholder={armed ? (armed.args.length ? tr('Argumentos: {args}', { args: armed.args.map((a) => a.name).join(' ') }) : tr('Sin argumentos. Enter ejecuta el comando.'))
             : replying ? tr('Describe los cambios que quieres en el plan…')
-            : duoOn ? duoActive ? tr('Añade una instrucción: Duovra la entregará en la siguiente fase…') : tr('Describe el objetivo: Claude lo planifica, Codex lo construye…')
             : workMode === 'plan' ? tr('Describe qué quieres planificar…') : tr('Describe un cambio o pregunta sobre el código…')}
           onChange={(e) => {
             updateText(e.target.value);
@@ -582,8 +541,6 @@ export const Composer = memo(function Composer({ conv, attachments, setAttachmen
               <Paperclip size={16} strokeWidth={1.7} />
             </button>
 
-            <DuoComposerControl conv={conv} onFocus={focusInput} />
-            {!duoOn && (<>
             <button
               ref={agentBtn}
               className="agent-btn composer-picker"
@@ -663,12 +620,10 @@ export const Composer = memo(function Composer({ conv, attachments, setAttachmen
                   )}
                 </Popover>
 
-            </>)}
           </div>
 
           <div className="composer-send-actions">
             {/* 1.0.14: modo de trabajo y permisos, a la derecha y solo con icono (nombre en la ayuda). */}
-            {!duoOn && (<>
             <button
               ref={permBtn}
               type="button"
@@ -735,7 +690,6 @@ export const Composer = memo(function Composer({ conv, attachments, setAttachmen
                   : tr('Cambiar de modo no modifica los permisos.')}
               </div>
             </Popover>
-            </>)}
             <ContextIndicator conv={conv} agent={agent} busy={busy} openSignal={ctxSignal} />
             {agentHasFast && (
               <>

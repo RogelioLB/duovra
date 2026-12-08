@@ -106,9 +106,6 @@ pub struct SendRequest {
     /// siguen bloqueando el envío.
     #[serde(skip)]
     pub ahead_of_queue: bool,
-    /// Interna (1.0.13): fase de una ejecución Duo. Nunca llega desde la interfaz ni se encola.
-    #[serde(skip)]
-    pub duo: Option<crate::duo::Binding>,
 }
 
 /// Destinos de `review/start` que admite el esquema de Codex 0.172.0.
@@ -269,7 +266,7 @@ pub struct RunState {
     last_flush: Option<Instant>,
     dirty_progress: bool,
     change_sequence: u64,
-    /// Último evento del proveedor (ms). Lo usa la vigilancia de inactividad de Duo (1.0.14).
+    /// Último evento del proveedor (ms).
     pub last_activity_ms: i64,
 }
 
@@ -392,8 +389,6 @@ pub struct Run {
     pub review: Option<Value>,
     /// Comando del proveedor enviado tal cual (fase 5): texto exacto, sin contexto compartido.
     pub raw_prompt: Option<String>,
-    /// Fase Duo de este turno (1.0.13).
-    pub duo: Option<crate::duo::Binding>,
     pub state: Mutex<RunState>,
     /// Entrega del contexto compartido de este turno (preparado, enviado, confirmado).
     pub delivery: Mutex<shared_context::DeliveryTrack>,
@@ -477,8 +472,6 @@ pub struct Studio {
     pub(crate) claude_quota: claude_quota::Probe,
     /// Compactaciones nativas en curso por conversación, con propietario único.
     compactions: Mutex<HashMap<String, shared_context::CompactionOwner>>,
-    /// Coordinador de Duo Mode (1.0.13).
-    pub(crate) duo: crate::duo::Coordinator,
 }
 
 pub(crate) struct WorkspaceMutation<'a> {
@@ -518,7 +511,6 @@ impl Studio {
             registry: capabilities::Registry::default(),
             claude_quota: claude_quota::Probe::default(),
             compactions: Mutex::new(HashMap::new()),
-            duo: crate::duo::Coordinator::default(),
         })
     }
 
@@ -540,12 +532,6 @@ impl Studio {
         if let Some(analytics)=self.app.try_state::<crate::telemetry::Telemetry>() {
             analytics.register_agent(child);
         }
-    }
-
-    /// La ejecución espera al usuario: una autorización o una pregunta/plan nativo abiertos.
-    pub fn run_waiting_user(&self, run_id: &str) -> bool {
-        self.approvals.lock().values().any(|p| p.run_id() == run_id)
-            || self.live.lock().values().any(|l| l.run_id == run_id)
     }
 
     pub fn run(&self, run_id: &str) -> Option<Arc<Run>> {
@@ -692,11 +678,6 @@ impl Studio {
         if self.compacting(&req.conversation_id) {
             return Err(anyhow!("Hay una compactación de contexto en curso en esta conversación. Espera a que termine."));
         }
-        // Una ejecución Duo sin terminar es la dueña de la conversación: solo sus fases pueden empezar
-        // turnos. Los envíos normales esperan en la cola (ver `conversation_free`).
-        if req.duo.is_none() && self.db.duo_blocks(&req.conversation_id) {
-            return Err(anyhow!("Hay una ejecución Duo en curso en esta conversación. Añade la instrucción a Duo o espera a que termine."));
-        }
         if req.purpose.is_some() && head.is_some() {
             return Err(anyhow!("Los resúmenes de memoria no se pueden encolar. Espera a que termine la ejecución actual."));
         }
@@ -720,12 +701,10 @@ impl Studio {
         }
         let (account_id, config_dir) = (target.account_id, target.config_dir);
         let stored = self.db.get_provider_session(&conv.id, &req.agent)?;
-        // Revisión Duo (1.0.14): sesión nueva, sin el contexto acumulado de la planificación.
-        let fresh = req.duo.as_ref().is_some_and(|d| d.fresh_session);
-        let session = stored.clone().filter(|s| s.account_id == account_id && !fresh);
+        let session = stored.clone().filter(|s| s.account_id == account_id);
         // Bifurcación o importación pendiente (fase 3): la conversación aún no tiene sesión propia de este
         // agente y su origen permite bifurcar la sesión nativa de la que procede, con la misma cuenta.
-        let fork = if stored.is_none() && !fresh { pending_fork(&conv.origin["native"][&req.agent], account_id.as_deref()) } else { None };
+        let fork = if stored.is_none() { pending_fork(&conv.origin["native"][&req.agent], account_id.as_deref()) } else { None };
         if stored.is_none() && fork.is_none() && conv.origin["native"][&req.agent]["state"] == "pending" {
             // Otra cuenta: nunca se cambia de cuenta para bifurcar; se reconstruye el contexto.
             let _ = self.db.resolve_native_origin(&conv.id, &req.agent, "rebuilt", None, Some("otherAccount"));
@@ -752,12 +731,6 @@ impl Studio {
         let fresh_text;
         (user_text, fresh_text) = interact::plan_texts(user_text, approved.as_ref(), &req.agent, session.as_ref().map(|s| s.session_id.as_str()));
 
-        // Fases Duo (1.0.14): la transferencia ya contiene la solicitud, el plan, el informe y las
-        // evidencias. Los mensajes de la propia ejecución no se reenvían como historial compartido.
-        let shared_history = match &req.duo {
-            Some(duo) => crate::duo::without_run(&history, &duo.duo_id),
-            None => history.clone(),
-        };
         let (resume_plan, fresh_plan) = if resume_only {
             let plain = || context::ContextPlan {
                 prompt: req.text.clone(), note: json!({ "mode": "none" }),
@@ -765,7 +738,7 @@ impl Studio {
             };
             (Some(plain()), plain())
         } else {
-            self.context_plans(&conv, &req.agent, &shared_history, plan_session.as_ref(), &user_text, &fresh_text, &root)?
+            self.context_plans(&conv, &req.agent, &history, plan_session.as_ref(), &user_text, &fresh_text, &root)?
         };
         let mut provisional_note = resume_plan.as_ref().map(|p| p.note.clone()).unwrap_or(fresh_plan.note.clone());
         if let Some(purpose) = &req.purpose {
@@ -783,9 +756,6 @@ impl Studio {
         if let Some(plan) = &approved {
             provisional_note["approvedPlan"] = json!({ "id": plan.id, "version": plan.version, "agent": plan.agent });
         }
-        if let Some(duo) = &req.duo {
-            provisional_note["duo"] = json!({ "duoId": duo.duo_id, "phaseId": duo.phase_id, "kind": duo.kind, "display": duo.display });
-        }
 
         let Some((user_msg, assistant)) = self.db.start_messages(&req, head, &provisional_note, &attachments)? else {
             return Ok(None);
@@ -794,9 +764,7 @@ impl Studio {
             let _ = self.db.set_conversation_prefs(&conv.id, &req.agent, &req.model, req.effort.as_deref());
         }
         let _ = self.db.touch_conversation(&conv.id);
-        let title_source = if let Some(duo) = req.duo.as_ref() {
-            duo.display.as_str()
-        } else if req.text.trim().is_empty() {
+        let title_source = if req.text.trim().is_empty() {
             attachments.first().and_then(|file| file["name"].as_str()).unwrap_or_default()
         } else {
             &req.text
@@ -820,7 +788,6 @@ impl Studio {
             plan_mode: req.plans(),
             review: req.review.clone(),
             raw_prompt: req.provider_command.then(|| req.text.trim().to_owned()),
-            duo: req.duo.clone(),
             state: Mutex::new(RunState::default()),
             delivery: Mutex::new(shared_context::DeliveryTrack::new(&user_msg, resume_plan.as_ref(), &fresh_plan)),
             control: Mutex::new(Control::None),
@@ -844,7 +811,6 @@ impl Studio {
             "catalogResolved": capabilities::catalog_resolution(self, &run.agent, run.config_dir.as_deref(), &run.model),
             "requestedSpeed": run.speed, "requestedPermissions": run.permissions,
             "workMode": if run.plan_mode { "plan" } else { "build" },
-            "duo": run.duo.as_ref().map(|d| json!({ "duoId": d.duo_id, "phaseId": d.phase_id, "kind": d.kind })),
         }));
         self.runs.lock().insert(run.id.clone(), run.clone());
         self.conv_runs.lock().insert(conv.id.clone(), run.id.clone());
@@ -886,8 +852,8 @@ impl Studio {
             "runId": run.id, "conversationId": conv.id, "userMessage": user_msg,
             "assistantMessage": assistant, "renamedTitle": renamed,
         });
-        // Los encargos de la cola y las fases Duo no los inicia la interfaz: se anuncian como evento.
-        if head.is_some() || run.duo.is_some() {
+        // Los encargos de la cola no los inicia la interfaz: se anuncian como evento.
+        if head.is_some() {
             let mut event = started.clone();
             event["type"] = json!("started");
             self.emit(event);
@@ -1347,10 +1313,7 @@ impl Studio {
             "status": status, "message": msg,
         }));
         self.queue_changed(&run.conversation_id);
-        if let Some(binding) = run.duo.clone() {
-            // El coordinador avanza fuera de lifecycle (lo necesitará para iniciar la fase siguiente).
-            crate::duo::phase_finished(self.clone(), binding, run.message_id.clone(), status.to_owned());
-        } else if status == "done" {
+        if status == "done" {
             let context_tokens = msg.usage["contextTokens"].as_i64().filter(|n| *n > 0);
             if self.should_auto_compact_after_turn(
                 &run.conversation_id,
@@ -1374,39 +1337,6 @@ impl Studio {
             }
         }
         true
-    }
-
-    // ---------- Duo Mode (1.0.13) ----------
-
-    /// Inicia el turno de una fase Duo con la cuenta congelada al empezar la ejecución.
-    pub(crate) fn start_duo_run(self: &Arc<Self>, req: SendRequest, target: queue::ProviderTarget) -> Result<Value> {
-        if req.duo.is_none() {
-            bail!("Solo una fase Duo usa este inicio.");
-        }
-        let _gate = self.lifecycle.lock();
-        self.start_run_for(req, None, None, target)?.ok_or_else(|| anyhow!("No se pudo iniciar la fase."))
-    }
-
-    /// Una ejecución Duo nueva (o una revisión repetida) necesita la conversación libre: sin turnos,
-    /// preparaciones, intervenciones, compactaciones ni encargos en la cola.
-    pub(crate) fn duo_conversation_ready(&self, cid: &str) -> Result<()> {
-        let _gate = self.lifecycle.lock();
-        self.ensure_workspace_available(&self.db.get_conversation(cid)?.project_id)?;
-        if self.conv_runs.lock().contains_key(cid) || self.preparing.lock().contains(cid) || self.steering.lock().contains(cid) || self.compacting(cid) {
-            bail!("Hay un agente trabajando en esta conversación. Espera a que termine o detenlo.");
-        }
-        let queue = self.db.queue(cid)?;
-        if !queue.entries.is_empty() {
-            bail!("La conversación tiene encargos en la cola. Envíalos o retíralos antes de usar Duo Mode.");
-        }
-        Ok(())
-    }
-
-    /// La ejecución Duo terminó: la cola de la conversación puede continuar.
-    pub(crate) fn duo_released(self: &Arc<Self>, cid: &str) {
-        let _gate = self.lifecycle.lock();
-        self.queue_changed(cid);
-        self.kick_queue(cid);
     }
 
     pub fn shutdown(&self) {
@@ -1698,7 +1628,7 @@ mod tests {
         SendRequest {
             conversation_id: "c".into(), agent: agent.into(), model: "m".into(), effort: None, text: "/review".into(),
             attachments: vec![], speed: None, permissions: None, purpose: None, work_mode: None, approved_plan: None,
-            review: None, provider_command: false, ahead_of_queue: false, duo: None,
+            review: None, provider_command: false, ahead_of_queue: false,
         }
     }
 

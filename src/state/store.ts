@@ -40,11 +40,10 @@ import { displayTitle } from '../lib/format';
 import { useActivityCenter } from './activityCenter';
 import { useQuota } from './quota';
 import { capLiveOutput } from '../lib/liveOutput';
-import { isDuoExperimentalEnabled } from '../lib/duo';
 import { PROVIDERS, RUNNABLE_IDS } from '../lib/providers';
 
 /** Vista principal. Ajustes ya no es una vista: se superpone a la actual (`settingsOpen`). */
-export type View = 'chat' | 'projects' | 'news';
+export type View = 'chat' | 'projects' | 'news' | 'stats';
 /** Secciones de Ajustes en 0.6.0 (de nueve a siete, ordenadas por utilidad). */
 /** Selectores y paneles del compositor que un comando o un error pueden abrir (fase 5). */
 export type ComposerRequestKind = 'agent' | 'model' | 'effort' | 'perm' | 'fast' | 'mode' | 'context' | 'goal' | 'review' | 'compact' | 'help';
@@ -60,15 +59,19 @@ export interface SendOptions {
   providerCommand?: boolean;
 }
 
-export type SettingsSection = 'appearance' | 'conversations' | 'agents' | 'duo' | 'context' | 'accounts' | 'statistics' | 'updates' | 'data' | 'experimental';
-export const SETTINGS_SECTIONS: readonly SettingsSection[] = ['appearance', 'conversations', 'agents', 'duo', 'context', 'accounts', 'statistics', 'updates', 'data', 'experimental'];
-/** Secciones de 0.5.1 que se fusionaron: los enlaces antiguos llevan a su nueva sección. */
-const LEGACY_SECTION: Record<string, SettingsSection> = { general: 'conversations', models: 'agents', usage: 'accounts', background: 'appearance' };
+export type SettingsSection = 'general' | 'providers' | 'workflow' | 'data';
+export const SETTINGS_SECTIONS: readonly SettingsSection[] = ['general', 'providers', 'workflow', 'data'];
+/** Secciones anteriores (0.5.1 – 1.0.19) que se fusionaron en las cuatro de 1.0.20: los enlaces antiguos llevan a su nueva sección. */
+const LEGACY_SECTION: Record<string, SettingsSection> = {
+  appearance: 'general', background: 'general', updates: 'general', experimental: 'general',
+  agents: 'providers', accounts: 'providers', models: 'providers', usage: 'providers', duo: 'providers',
+  conversations: 'workflow', context: 'workflow',
+};
 
 export function asSection(v: unknown): SettingsSection {
-  if (typeof v !== 'string') return 'appearance';
+  if (typeof v !== 'string') return 'general';
   if ((SETTINGS_SECTIONS as readonly string[]).includes(v)) return v as SettingsSection;
-  return LEGACY_SECTION[v] ?? 'appearance';
+  return LEGACY_SECTION[v] ?? 'general';
 }
 
 export type PanelTab = { id: string; title: string } & (
@@ -456,6 +459,27 @@ function writeDraftAttachments(id: string, paths: string[]) {
   });
 }
 
+const DEFAULT_PREF_KEY = /^defaults\.(agent|model\.\w+|effort\.\w+)$/;
+
+/**
+ * 1.0.20: un cambio de agente, modelo o razonamiento predeterminado en Ajustes se refleja al instante
+ * en el selector rápido de la conversación abierta si todavía no ha empezado y su elección sigue
+ * siendo la que daban los valores predeterminados anteriores. Una elección propia nunca se pisa.
+ */
+function syncDefaultPrefs(key: string, before: State, after: State) {
+  if (!DEFAULT_PREF_KEY.test(key)) return;
+  const id = after.activeConversationId;
+  const conv = id ? after.conversations.find((c) => c.id === id) : undefined;
+  const current = id ? after.prefs[id] : undefined;
+  if (!id || !conv || !current || conv.started || after.runs[id]) return;
+  const fresh: Conversation = { ...conv, lastAgent: null, lastModel: null, lastEffort: null, agentPrefs: undefined };
+  const old = resolvePrefs(fresh, before);
+  if (old.agent !== current.agent || old.model !== current.model || old.effort !== current.effort) return;
+  const next = resolvePrefs(fresh, after);
+  if (next.agent === current.agent && next.model === current.model && next.effort === current.effort) return;
+  after.setPrefs(id, next, current);
+}
+
 function rememberPrefs(conv: Conversation, prefs: ComposerPrefs, saveModel: boolean): Conversation {
   const saved = saveModel ? { model: prefs.model, effort: prefs.effort } : conv.agentPrefs?.[prefs.agent];
   const previous = conv.lastAgent === prefs.agent;
@@ -509,7 +533,7 @@ export const useStore = create<State>((set, get) => ({
   activeConversationId: null,
   view: 'chat',
   settingsOpen: false,
-  settingsSection: 'appearance',
+  settingsSection: 'general',
   backgroundDraft: null,
   backgroundChangedAt: 0,
   settingsPeek: false,
@@ -588,14 +612,14 @@ export const useStore = create<State>((set, get) => ({
   },
 
   setView(view, section) {
+    // 1.0.20: Estadísticas es una vista principal; los accesos antiguos a la sección de Ajustes la abren.
+    if (view === 'settings' && section === 'statistics') return get().setView('stats');
     const rawSection = section ? asSection(section) : get().settingsSection;
-    const nextSection = view === 'settings' && rawSection === 'duo' && !isDuoExperimentalEnabled(get().settings)
-      ? 'experimental'
-      : rawSection;
+    const nextSection = rawSection;
     if (view === 'settings') {
       // Abrir Ajustes no toca la vista: la conversación y su desplazamiento siguen detrás.
       const navigate = () => set({ settingsOpen: true, settingsSection: nextSection, navDrawer: false });
-      const leaving = get().settingsOpen && nextSection !== 'appearance' && confirmBackgroundNavigation();
+      const leaving = get().settingsOpen && nextSection !== 'general' && confirmBackgroundNavigation();
       if (leaving) void leaving.then((accepted) => { if (accepted) navigate(); });
       else navigate();
       return;
@@ -639,7 +663,11 @@ export const useStore = create<State>((set, get) => ({
       set((s) => ({ accountChanges: { ...s.accountChanges, [accountAgent]: true } }));
       requirePersistence = true;
     }
-    const remember = () => set((s) => ({ settings: { ...s.settings, [key]: value } }));
+    const remember = () => {
+      const before = get();
+      set((s) => ({ settings: { ...s.settings, [key]: value } }));
+      syncDefaultPrefs(key, before, get());
+    };
     if (!requirePersistence) remember();
     try {
       await api.setSetting(key, value);

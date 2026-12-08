@@ -91,7 +91,7 @@ describe('tokens sin caché (1.0.19)', () => {
     expect(usedTokens(t.google).value).toBe(35);
     expect(usedTokens(t.all).value).toBe(35);
   });
-  it('freshInput resta la parte en caché de la entrada total (Duo)', () => {
+  it('freshInput resta la parte en caché de la entrada total', () => {
     expect(freshInput(1000, 900)).toBe(100);
     expect(freshInput(1000, null)).toBe(1000);
     expect(freshInput(100, 900)).toBe(0);

@@ -237,7 +237,7 @@ function TurnSummary({ turn, messages }: { turn: Message; messages: Message[] })
         <button type="button" className="btn ap-stats-link" onClick={() => {
           const store = useStore.getState();
           store.closePanel();
-          store.setView('settings', 'statistics');
+          store.setView('stats');
         }}><ArrowUpRight size={13} aria-hidden /> {tr('Estadísticas de uso')}</button>
       </details>
       </div>

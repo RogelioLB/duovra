@@ -181,19 +181,6 @@ pub async fn execute(studio: Arc<Studio>, job: RunJob) -> Result<()> {
     if let Some(effort) = &run.effective_effort {
         cmd.args(["--effort", cli_value("el esfuerzo", effort)?]);
     }
-    // Duo Mode (1.0.13): planificar y revisar son fases de solo lectura. Medido con la CLI 2.1.325
-    // contra una API simulada (`scripts/qa/duo-readonly-claude-protocol.mjs`): desactivar solo las
-    // herramientas de edición NO basta (Bash permitido por las reglas del usuario escribía, los
-    // subagentes y las herramientas MCP se ejecutaban y `Read` salía del proyecto). Por eso:
-    // - `--restricted`: sin herramientas que ejecutan código, confina las de archivos a la carpeta de
-    //   trabajo e ignora los ajustes del usuario, del proyecto y locales (reglas de permiso, ganchos);
-    // - `--tools`: lista blanca de herramientas integradas de solo lectura;
-    // - `--strict-mcp-config` sin `--mcp-config`: ningún servidor MCP;
-    // - `--disallowedTools`: respaldo explícito por si una versión futura cambiara los anteriores;
-    // - y Duovra deniega cualquier petición de permiso fuera de la lista blanca (`duo_denies`).
-    if run.duo.as_ref().is_some_and(|d| d.read_only) {
-        cmd.args(["--restricted", "--tools", DUO_READ_ONLY_TOOLS, "--strict-mcp-config", "--disallowedTools", DUO_DISALLOWED_TOOLS]);
-    }
     if let Some(sid) = &resumable {
         cmd.args(["--resume", cli_value("la sesión", sid)?]);
     } else if let Some(f) = &fork {
@@ -521,17 +508,6 @@ struct StreamParser {
 /// el ajuste de modelo cuando es el alias `haiku` (pasa a Sonnet) u `opusplan` (pasa a Opus), y
 /// `--model` cuenta como ese ajuste. Con el identificador exacto no hay sustitución. `opusplan` se
 /// respeta porque el usuario lo eligió precisamente por ese comportamiento.
-/// Únicas herramientas integradas de Claude Code disponibles en una fase Duo de solo lectura.
-pub(crate) const DUO_READ_ONLY_TOOLS: &str = "Read,Grep,Glob";
-/// Respaldo explícito: herramientas que escriben, ejecutan código, lanzan subagentes o salen a la red.
-pub(crate) const DUO_DISALLOWED_TOOLS: &str = "Edit,Write,NotebookEdit,MultiEdit,Bash,PowerShell,Agent,Task,WebFetch,WebSearch,KillShell,BashOutput";
-
-/// En una fase de solo lectura, Duovra deniega toda herramienta que no esté en la lista blanca
-/// (incluidas las MCP y las que la CLI pudiera añadir en el futuro), aunque el usuario la aprobase.
-fn duo_denies(run: &Run, tool: &str) -> bool {
-    run.duo.as_ref().is_some_and(|d| d.read_only) && !DUO_READ_ONLY_TOOLS.split(',').any(|t| t == tool)
-}
-
 fn plan_mode_model(plan: bool, requested: &str, exact: Option<&str>) -> String {
     match exact {
         Some(exact) if plan && !requested.starts_with("opusplan") => exact.to_owned(),
@@ -976,17 +952,6 @@ impl StreamParser {
         let tool = req["tool_name"].as_str().unwrap_or("Herramienta");
         let input = req["input"].clone();
         let tool_use_id = req["tool_use_id"].as_str().map(str::to_string);
-        if duo_denies(run, tool) {
-            let response = json!({
-                "type": "control_response",
-                "response": { "subtype": "success", "request_id": request_id,
-                    "response": { "behavior": "deny", "message": "Duo Mode: esta fase es de solo lectura. Duovra no permite modificar archivos durante la planificación ni la revisión." } }
-            });
-            let _ = tx.send(response.to_string());
-            studio.item(run, json!({ "id": format!("duo-denied-{}", tool_use_id.as_deref().unwrap_or("tool")), "kind": "notice", "status": "completed",
-                "text": format!("Duovra denegó «{tool}»: la fase Duo es de solo lectura.") }));
-            return;
-        }
         // Planes y preguntas (fase 4): tarjetas propias, no una aprobación de herramienta.
         // Claude Code 2.1.325 no repite `plan` en `can_use_tool` (llega `input: {}`): el plan está en el bloque
         // `tool_use` del asistente, que la CLI emite antes de la solicitud (comprobado con una API simulada).
@@ -1644,7 +1609,7 @@ b
         let req = crate::agents::SendRequest {
             conversation_id: sim.conversation.clone(), agent: "claude".into(), model: "haiku".into(), effort: None,
             text: "directo".into(), attachments: vec![], speed: None, permissions: None, purpose: None, work_mode: None,
-            approved_plan: None, review: None, provider_command: false, ahead_of_queue: false, duo: None,
+            approved_plan: None, review: None, provider_command: false, ahead_of_queue: false,
         };
         let (_u, asst) = sim.studio.db.start_messages(&req, None, &Value::Null, &[]).unwrap().unwrap();
         let run = Arc::new(Run {
@@ -1664,7 +1629,6 @@ b
             plan_mode: false,
             review: None,
             raw_prompt: None,
-            duo: None,
             state: parking_lot::Mutex::new(RunState::default()),
             delivery: parking_lot::Mutex::new(Default::default()),
             control: parking_lot::Mutex::new(Control::None),

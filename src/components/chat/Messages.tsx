@@ -23,10 +23,6 @@ import { AsyncQuestionCard, DecisionSegment, OrphanInteractions } from './Intera
 import { normalizeError, type ErrorAction } from '../../lib/agentErrors';
 import { trBackend } from '../../i18n/backend';
 import { openSessionDialog } from '../sessions/SessionDialogHost';
-import { DuoGlyph } from '../duo/DuoGlyph';
-import { phaseLabel, roleLabel } from '../../lib/duo';
-import { useDuo } from '../../state/duo';
-import { PROVIDERS } from '../../lib/providers';
 import { TurnAgent } from '../../lib/turnAgent';
 
 /**
@@ -46,12 +42,13 @@ export const UserBubble = memo(function UserBubble({ m, root }: { m: Message; ro
   useTr();
   const note = m.contextNote;
   const enter = useEnter(m.createdAt);
-  if (note?.duo) return <DuoTransfer m={m} root={root} />;
+  // Conversaciones con fases de Duo Mode (≤ 1.0.19): se muestra el texto visible guardado como un mensaje normal.
+  const content = note?.duo?.display?.trim() ? note.duo.display : m.content;
   return (
     <motion.div className="msg-user" {...enter} onContextMenu={(event) => openMessageMenu(event, m)}>
       <div className="bubble selectable">
         <div className="bubble-byline"><strong>{tr('Tú')}</strong> <time dateTime={new Date(m.createdAt).toISOString()}>{fmtTime(m.createdAt)}</time></div>
-        <div className="whitespace-pre-wrap" data-find-id={m.id}>{m.content}</div>
+        <div className="whitespace-pre-wrap" data-find-id={m.id}>{content}</div>
         {m.attachments && m.attachments.length > 0 && (
           <div className="bubble-files">
             {m.attachments.map((a, i) => a.projectReference || (visualFile(a.path) === 'svg' && relativeTo(a.path, root) !== a.path) ? (
@@ -97,95 +94,6 @@ export const UserBubble = memo(function UserBubble({ m, root }: { m: Message; ro
     </motion.div>
   );
 });
-
-// ---------- Duo Mode (1.0.13) ----------
-
-/**
- * Mensaje de una fase Duo. La solicitud original se muestra como la escribió el usuario; las
- * transferencias de Duovra se reducen a una línea. En ambos casos se puede consultar exactamente lo
- * que se envió al agente.
- */
-function DuoTransfer({ m, root }: { m: Message; root: string }) {
-  const duo = m.contextNote!.duo!;
-  const enter = useEnter(m.createdAt);
-  const [open, setOpen] = useState(false);
-  const shown = useDuo((s) => !!s.showTransfers[duo.duoId]);
-  const id = `duo-sent-${m.id}`;
-  const original = duo.kind === 'plan' && duo.display && !duo.display.startsWith('Duovra ');
-  // Las transferencias internas se consultan desde «Contexto transferido» en Ver resultado.
-  // La solicitud y las respuestas de los agentes permanecen visibles.
-  if (!original && !shown) return null;
-  const to = PROVIDERS[m.agent ?? 'claude'].name;
-  const sent = (
-    <>
-      <button type="button" className="duo-link" aria-expanded={open} aria-controls={id} onClick={() => setOpen(!open)}>
-        {open ? tr('Ocultar lo enviado a {agent}', { agent: to }) : tr('Ver lo enviado a {agent}', { agent: to })}
-      </button>
-      {open && <pre id={id} className="duo-sent selectable" data-find-id={m.id} tabIndex={0}>{m.content}</pre>}
-    </>
-  );
-  if (original) {
-    return (
-      <motion.div className="msg-user" data-transfer-id={m.id} {...enter} onContextMenu={(event) => openMessageMenu(event, m)}>
-        <div className="bubble selectable">
-          <div className="bubble-byline"><strong>{tr('Tú')}</strong> <time dateTime={new Date(m.createdAt).toISOString()}>{fmtTime(m.createdAt)}</time></div>
-          <div className="whitespace-pre-wrap">{duo.display}</div>
-        </div>
-        <div className="msg-user-meta">
-          <span className="context-note duo-note-chip"><DuoGlyph size={11} active />{tr('Modo Duo')}</span>
-          {sent}
-        </div>
-      </motion.div>
-    );
-  }
-  void root;
-  return (
-    <motion.div className="duo-transfer" data-transfer-id={m.id} {...enter} data-agent={m.agent ?? undefined}>
-      <div className="duo-transfer-row">
-        <DuoGlyph size={13} active />
-        <span className="duo-transfer-text">{duoDisplay(duo.display)}</span>
-        <time className="faint" dateTime={new Date(m.createdAt).toISOString()}>{fmtTime(m.createdAt)}</time>
-      </div>
-      {sent}
-    </motion.div>
-  );
-}
-
-/** Los textos de las transferencias se generan en el backend en español. */
-function duoDisplay(text: string): string {
-  const roleCycle = /^Duovra transfiere al constructor los hallazgos de la revisión \(ciclo (\d+)\)$/.exec(text);
-  if (roleCycle) return tr('Duovra transfiere al constructor los hallazgos de la revisión (ciclo {n})', { n: roleCycle[1] });
-  const cycle = /^Duovra transfiere a Codex los hallazgos de la revisión \(ciclo (\d+)\)$/.exec(text);
-  if (cycle) return tr('Duovra transfiere a Codex los hallazgos de la revisión (ciclo {n})', { n: cycle[1] });
-  switch (text) {
-    case 'Duovra transfiere el plan al constructor': return tr('Duovra transfiere el plan al constructor');
-    case 'Duovra pide al constructor completar lo pendiente': return tr('Duovra pide al constructor completar lo pendiente');
-    case 'Duovra transfiere los cambios al revisor': return tr('Duovra transfiere los cambios al revisor');
-    case 'Duovra transfiere al arquitecto los cambios pedidos al plan': return tr('Duovra transfiere al arquitecto los cambios pedidos al plan');
-    case 'Duovra pide al arquitecto que corrija el formato del plan': return tr('Duovra pide al arquitecto que corrija el formato del plan');
-    case 'Duovra pide al revisor que corrija el formato de la revisión': return tr('Duovra pide al revisor que corrija el formato de la revisión');
-    case 'Duovra transfiere el plan a Codex': return tr('Duovra transfiere el plan a Codex');
-    case 'Duovra pide a Codex completar lo pendiente': return tr('Duovra pide a Codex completar lo pendiente');
-    case 'Duovra transfiere los cambios a Claude para revisarlos': return tr('Duovra transfiere los cambios a Claude para revisarlos');
-    case 'Duovra transfiere a Claude los cambios pedidos al plan': return tr('Duovra transfiere a Claude los cambios pedidos al plan');
-    case 'Duovra pide a Claude que corrija el formato del plan': return tr('Duovra pide a Claude que corrija el formato del plan');
-    case 'Duovra pide a Claude que corrija el formato de la revisión': return tr('Duovra pide a Claude que corrija el formato de la revisión');
-    default: return text;
-  }
-}
-
-/** Papel del turno dentro de una ejecución Duo, si lo tiene. */
-function useDuoPhase(m: Message) {
-  return useDuo((s) => {
-    for (const views of Object.values(s.byConversation)) {
-      for (const v of views) {
-        const p = v.phases.find((x) => x.messageId === m.id);
-        if (p) return p;
-      }
-    }
-    return undefined;
-  });
-}
 
 // ---------- Agente ----------
 
@@ -349,8 +257,8 @@ function ErrorBody({ m }: { m: Message }) {
       case 'model': s.requestComposer(cid, 'model'); break;
       case 'agent': s.requestComposer(cid, 'agent'); break;
       case 'permissions': s.requestComposer(cid, 'perm'); break;
-      case 'reauth': s.setView('settings', 'accounts'); break;
-      case 'limits': s.setView('settings', 'accounts'); break;
+      case 'reauth': s.setView('settings', 'providers'); break;
+      case 'limits': s.setView('settings', 'providers'); break;
       case 'resume': {
         const conv = s.conversations.find((c) => c.id === cid);
         const project = s.projects.find((p) => p.id === conv?.projectId);
@@ -457,7 +365,6 @@ export const AssistantMessage = memo(function AssistantMessage({ m, run }: { m: 
   const copyText = live ? null : turn.answer?.text?.trim() ? turn.answer.text! : !items.length && m.content?.trim() && m.content.trim() !== m.error?.trim() ? m.content : null;
   const enter = useEnter(m.createdAt);
   const phase = run ? turnPhase(run) : null;
-  const duoPhase = useDuoPhase(m);
   return (
     <motion.article id={'turn-' + m.id} tabIndex={-1} aria-label={tr('Turno de {agent}', { agent: AGENT_NAME[agent] })}
       className="turn" data-agent={agent} data-status={status} {...enter} onContextMenu={(event) => openMessageMenu(event, m)}>
@@ -467,11 +374,6 @@ export const AssistantMessage = memo(function AssistantMessage({ m, run }: { m: 
       </div>
       <header className="turn-head">
         <span className="turn-name">{AGENT_NAME[agent]}</span>
-        {duoPhase && (
-          <span className="turn-chip duo-role-chip" data-tip={tr('Fase de Duo Mode')}>
-            <DuoGlyph size={11} active /> {roleLabel(duoPhase.kind)} · {phaseLabel(duoPhase.kind, duoPhase.cycle)}
-          </span>
-        )}
         {showModel && (
           <span className="turn-chip" data-tip={tr('Modelo exacto usado en este mensaje')}>
             {showModel}

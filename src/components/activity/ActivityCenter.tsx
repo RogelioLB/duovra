@@ -1,9 +1,4 @@
 import { CircleStop, ListChecks } from 'lucide-react';
-import { useDuo } from '../../state/duo';
-import { isTerminal, phaseLabel, stateLabel, type DuoView } from '../../lib/duo';
-import { DuoGlyph } from '../duo/DuoGlyph';
-import { fmtTokens } from '../../lib/format';
-import { freshInput } from '../../lib/stats';
 import { memo, useEffect, useMemo, useState } from 'react';
 import { useShallow } from 'zustand/react/shallow';
 import { activityLabel, deriveActivity } from '../../lib/activity';
@@ -26,13 +21,9 @@ const statusLabel = (s: CenterStatus) => ({
 
 /** Ejecuciones activas (y esperas) de todos los proyectos: alimenta el número del acceso lateral. */
 export function useActiveCount(): number {
-  // Duo Mode: una ejecución que espera al usuario entre fases también está activa (una por conversación).
-  const duo = useDuo((s) => s.recent.filter((v) => !isTerminal(v.run.state)).map((v) => v.run.conversationId).join(' '));
-  useEffect(() => { void useDuo.getState().loadRecent(); }, []);
   return useStore((s) => {
     const ids = new Set(Object.keys(s.runs));
     for (const [id, n] of Object.entries(s.pendingInteractions)) if (n > 0) ids.add(id);
-    for (const id of duo ? duo.split(' ') : []) ids.add(id);
     return ids.size;
   });
 }
@@ -84,10 +75,7 @@ function ActivityCenterBody({ close }: { close: () => void }) {
     });
     return () => { alive = false; window.clearTimeout(timer); void off.then((u) => u(), () => undefined); };
   }, []);
-  const duoViews = useDuo((s) => s.recent);
-  useEffect(() => { void useDuo.getState().loadRecent(); }, []);
-  const duos = useMemo(() => duoViews.filter((v) => !isTerminal(v.run.state)).map((v) => ({ conversationId: v.run.conversationId, state: v.run.state })), [duoViews]);
-  const rows = useMemo(() => centerRows(runs, pending, queues, recent, duos), [runs, pending, queues, recent, duos]);
+  const rows = useMemo(() => centerRows(runs, pending, queues, recent), [runs, pending, queues, recent]);
   const insights = useRunInsights(rows.map((r) => r.run?.messageId).filter((id): id is string => !!id));
   const active = rows.filter((r) => isActive(r.status));
   const queued = rows.filter((r) => r.status === 'queued');
@@ -157,8 +145,6 @@ const Row = memo(function Row({ row, insights, close }: { row: CenterRow; insigh
   const project = useStore((s) => s.projects.find((p) => p.id === conv?.projectId));
   const worktree = useStore((s) => (conv?.worktreeId ? s.worktrees.find((w) => w.id === conv.worktreeId) : undefined));
   const cancel = useStore((s) => s.cancel);
-  const duo = useDuo((s) => s.recent.find((v) => v.run.conversationId === row.conversationId && (!isTerminal(v.run.state) || row.status === 'done' || row.status === 'error' || row.status === 'cancelled')));
-  const duoActive = !!duo && !isTerminal(duo.run.state);
   const live = !!row.run;
   const progress = live ? taskProgress(insights?.details.plans) : null;
   const workers = subagentSummary(insights, live);
@@ -180,7 +166,6 @@ const Row = memo(function Row({ row, insights, close }: { row: CenterRow; insigh
             <span className="ac-status" data-status={row.status}><i aria-hidden />{row.run?.persistencePending ? tr('Guardando resultado…') : statusLabel(row.status)}{row.status === 'queued' && row.queuePaused ? ` · ${tr('en pausa')}` : ''}</span>
           </span>
           <span className="ac-meta">{[where, agent && AGENT_NAME[agent], row.model].filter(Boolean).join(' · ')}</span>
-          {duo && <DuoLine view={duo} />}
           {live && <span className="ac-now">{progress?.running ?? now}</span>}
           {live && (progress
             ? <span className="ac-progress" role="progressbar" aria-label={tr('Tareas completadas')} aria-valuemin={0} aria-valuemax={progress.total} aria-valuenow={progress.done}
@@ -198,27 +183,12 @@ const Row = memo(function Row({ row, insights, close }: { row: CenterRow; insigh
           )}
         </span>
       </button>
-      {((row.run && !row.run.stopping && !row.run.persistencePending) || (duoActive && duo.run.state !== 'cancelling')) && (
-        <button type="button" className="btn-icon ac-stop" aria-label={duoActive ? tr('Detener la ejecución Duo de «{title}»', { title: displayTitle(conv.title) }) : tr('Detener la ejecución de «{title}»', { title: displayTitle(conv.title) })}
-          data-tip={tr('Detener')} onClick={() => void (duoActive ? useDuo.getState().act(duo.run.id, { kind: 'cancel' }) : cancel(row.conversationId))}>
+      {row.run && !row.run.stopping && !row.run.persistencePending && (
+        <button type="button" className="btn-icon ac-stop" aria-label={tr('Detener la ejecución de «{title}»', { title: displayTitle(conv.title) })}
+          data-tip={tr('Detener')} onClick={() => void cancel(row.conversationId)}>
           <CircleStop size={15} aria-hidden />
         </button>
       )}
     </li>
   );
 });
-
-/** Resumen de una ejecución Duo en su fila: estado, fase actual, ciclo y uso informado. */
-function DuoLine({ view }: { view: DuoView }) {
-  const tr = useTr();
-  const { run, phases } = view;
-  const current = phases.find((p) => p.id === run.currentPhase) ?? phases.at(-1);
-  const tokens = run.summary?.usage.reduce((n, u) => n + freshInput(u.inputTokens, u.cachedInputTokens) + (u.outputTokens ?? 0), 0) ?? 0;
-  const parts = [
-    `${tr('Modo Duo')} · ${stateLabel(run.state)}`,
-    current && !isTerminal(run.state) ? phaseLabel(current.kind, current.cycle) : '',
-    run.cycles > 0 ? tr('ciclo {n}', { n: run.cycles }) : '',
-    tokens > 0 ? tr('{tokens} tokens informados', { tokens: fmtTokens(tokens) }) : '',
-  ].filter(Boolean);
-  return <span className="ac-duo"><DuoGlyph size={11} active={!isTerminal(run.state)} /> {parts.join(' · ')}</span>;
-}
