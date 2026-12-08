@@ -43,7 +43,8 @@ export const UserBubble = memo(function UserBubble({ m, root }: { m: Message; ro
   const note = m.contextNote;
   const enter = useEnter(m.createdAt);
   // Conversaciones con fases de Duo Mode (≤ 1.0.19): se muestra el texto visible guardado como un mensaje normal.
-  const content = note?.duo?.display?.trim() ? note.duo.display : m.content;
+  const safeContent = typeof m.content === 'string' ? m.content : '';
+  const content = note?.duo?.display?.trim() ? note.duo.display : safeContent;
   return (
     <motion.div className="msg-user" {...enter} onContextMenu={(event) => openMessageMenu(event, m)}>
       <div className="bubble selectable">
@@ -251,7 +252,7 @@ function ErrorBody({ m }: { m: Message }) {
         const list = s.messages[cid] ?? [];
         const i = list.findIndex((x) => x.id === m.id);
         const user = [...list.slice(0, i)].reverse().find((x) => x.role === 'user');
-        if (user?.content.trim()) s.injectDraft(cid, user.content);
+        if (typeof user?.content === 'string' && user.content.trim()) s.injectDraft(cid, user.content);
         break;
       }
       case 'model': s.requestComposer(cid, 'model'); break;
@@ -362,7 +363,9 @@ export const AssistantMessage = memo(function AssistantMessage({ m, run }: { m: 
   const status = run?.persistencePending ? 'saving' : live ? 'running' : m.status;
   // Solo la respuesta final, con su texto original. Las conversaciones sin elementos (anteriores a la
   // actividad estructurada) solo guardan el texto del mensaje, que es su respuesta.
-  const copyText = live ? null : turn.answer?.text?.trim() ? turn.answer.text! : !items.length && m.content?.trim() && m.content.trim() !== m.error?.trim() ? m.content : null;
+  const copyText = live ? null
+    : typeof turn.answer?.text === 'string' && turn.answer.text.trim() ? turn.answer.text
+      : !items.length && typeof m.content === 'string' && m.content.trim() && m.content.trim() !== (typeof m.error === 'string' ? m.error.trim() : undefined) ? m.content : null;
   const enter = useEnter(m.createdAt);
   const phase = run ? turnPhase(run) : null;
   return (
@@ -416,7 +419,7 @@ export const AssistantMessage = memo(function AssistantMessage({ m, run }: { m: 
           </div>
         ))}
 
-        {!live && !turn.segments.some((segment) => segment.kind !== 'group') && m.content && m.content.trim() !== m.error?.trim() && (
+        {!live && !turn.segments.some((segment) => segment.kind !== 'group') && typeof m.content === 'string' && m.content && m.content.trim() !== (typeof m.error === 'string' ? m.error.trim() : undefined) && (
           <div className="turn-prose" data-find-id={findId(m.id, '')} data-role="answer"><Markdown text={m.content} /></div>
         )}
         </TurnAgent.Provider>

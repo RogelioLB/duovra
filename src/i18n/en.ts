@@ -428,6 +428,7 @@ export const EN: Record<string, string> = {
   'Sin salida.': 'No output.',
   'Creó': 'Created',
   'Eliminó': 'Deleted',
+  'Escribiendo': 'Writing',
   'Escribió': 'Wrote',
   'Editó': 'Edited',
   'Editando': 'Editing',
