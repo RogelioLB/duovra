@@ -17,14 +17,12 @@ import { QuotaOrbs } from './HaloQuota';
  * de conversaciones queda solo para conversaciones y se oculta aparte con el primer botón (Ctrl+B).
  */
 /** Secciones de Ajustes con acceso propio en el Dock: «Ajustes» no reabre en ellas. */
-const OWN_ACCESS: string[] = ['statistics'];
 
 export function Dock({ openPalette }: { openPalette: () => void }) {
   useTr();
   const view = useStore((s) => s.view);
   const setView = useStore((s) => s.setView);
   const settingsOpen = useStore((s) => s.settingsOpen);
-  const section = useStore((s) => s.settingsSection);
   const collapsed = useStore((s) => s.settings['ui.sidebarCollapsed'] === true);
   const setSetting = useStore((s) => s.setSetting);
   const drawer = useStore((s) => s.navDrawer);
@@ -34,7 +32,6 @@ export function Dock({ openPalette }: { openPalette: () => void }) {
   const navShown = compactNav ? drawer : !collapsed;
   const toggleNav = () => (compactNav ? setDrawer(!drawer) : void setSetting('ui.sidebarCollapsed', !collapsed));
   const navLabel = navShown ? tr('Ocultar conversaciones') : tr('Mostrar conversaciones');
-  const inSettings = (id: string) => settingsOpen && section === id;
 
   return (
     <nav className="dock" aria-label={tr('Navegación global')}>
@@ -48,7 +45,7 @@ export function Dock({ openPalette }: { openPalette: () => void }) {
         <DockLink label={tr('Conversación')} current={view === 'chat' && !settingsOpen} onClick={() => setView('chat')}>
           <MessageCircle size={20} strokeWidth={1.6} aria-hidden />
         </DockLink>
-        <DockLink label={tr('Estadísticas')} current={inSettings('statistics')} onClick={() => setView('settings', 'statistics')}>
+        <DockLink label={tr('Estadísticas')} shortcut="Ctrl+Shift+E" current={view === 'stats' && !settingsOpen} onClick={() => setView('stats')}>
           <ChartNoAxesCombined size={20} strokeWidth={1.6} aria-hidden />
         </DockLink>
       </div>
@@ -59,7 +56,7 @@ export function Dock({ openPalette }: { openPalette: () => void }) {
         <UpdateDockButton />
         <SupportLink />
         <HelpMenu openPalette={openPalette} />
-        <DockLink label={tr('Ajustes')} shortcut="Ctrl+," current={settingsOpen && !OWN_ACCESS.includes(section)} onClick={() => setView('settings', OWN_ACCESS.includes(section) ? 'appearance' : undefined)}>
+        <DockLink label={tr('Ajustes')} shortcut="Ctrl+," current={settingsOpen} onClick={() => setView('settings')}>
           <Settings size={20} strokeWidth={1.6} aria-hidden />
         </DockLink>
       </div>

@@ -39,7 +39,7 @@ export interface Conversation {
   /** Procedencia (1.0.11, fase 3): bifurcación o importación. Vacío en las demás. */
   origin?: ConversationOrigin;
   /** Modo de trabajo de cada agente (1.0.11, fase 4). Sin entrada: Construir. */
-  workModes?: Partial<Record<AgentId, import('./interactions').WorkMode>> & { duo?: 'on' | 'off' };
+  workModes?: Partial<Record<AgentId, import('./interactions').WorkMode>>;
 }
 
 /** Continuación nativa de un agente en una bifurcación o importación (interno). */
@@ -157,8 +157,8 @@ export interface ContextNote {
   /** Fase 4: turno en modo Planificar o que implementa un plan aprobado. */
   workMode?: import('./interactions').WorkMode;
   approvedPlan?: { id: string; version: number; agent: AgentId };
-  /** Duo Mode (1.0.13): fase de una ejecución Duo y texto visible del mensaje. */
-  duo?: { duoId: string; phaseId: string; kind: import('./duo').DuoPhaseKind; display: string };
+  /** Datos heredados de Duo Mode (≤ 1.0.19, retirado en 1.0.20): solo se usa el texto visible al mostrar el mensaje. */
+  duo?: { display?: string };
   /** Context Engine 2.0 (1.0.11). */
   transfer?: import('./context').TransferMode;
   /** Entrega: preparada, confirmada, incierta o no enviada. */

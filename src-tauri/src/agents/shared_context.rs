@@ -140,11 +140,44 @@ pub fn native_window(history: &[Message], agent: &str, session: Option<&Provider
             && h.usage["sessionId"].as_str() == Some(session.session_id.as_str())
     }).find_map(|h| pos(&h.usage["contextWindow"])));
     let max_output = pos(&m.usage["maxOutputTokens"]);
+    let message_context_tokens = |msg: &Message| -> Option<i64> {
+        if let Some(n) = pos(&msg.usage["contextTokens"]) {
+            return Some(n);
+        }
+        let fresh = pos(&msg.usage["freshInputTokens"]).unwrap_or(0);
+        let cached = pos(&msg.usage["cachedInputTokens"]).unwrap_or(0);
+        let write = pos(&msg.usage["cacheWriteInputTokens"]).unwrap_or(0);
+        let summed = fresh.saturating_add(cached).saturating_add(write);
+        if summed > 0 {
+            Some(summed)
+        } else {
+            pos(&msg.usage["inputTokens"])
+        }
+    };
     let finished = m.completed_at.unwrap_or(m.created_at);
     let (tokens, source, updated) = match compacted_at {
         // Tras una compactación posterior al último turno, solo vale lo que comunicó el proveedor al compactar.
         Some(at) if at > finished => (compaction["postTokens"].as_i64(), "compaction", at),
-        _ => (pos(&m.usage["contextTokens"]), "provider", finished),
+        _ => {
+            if let Some(t) = message_context_tokens(m) {
+                (Some(t), "provider", finished)
+            } else if let Some((t, ts)) = history
+                .iter()
+                .rev()
+                .filter(|h| {
+                    h.role == "assistant"
+                        && h.agent.as_deref() == Some(agent)
+                        && h.status != "running"
+                        && h.usage["sessionId"].as_str() == Some(session.session_id.as_str())
+                        && compacted_at.is_none_or(|at| h.completed_at.unwrap_or(h.created_at) > at)
+                })
+                .find_map(|h| message_context_tokens(h).map(|t| (t, h.completed_at.unwrap_or(h.created_at))))
+            {
+                (Some(t), "provider", ts)
+            } else {
+                (None, "provider", finished)
+            }
+        }
     };
     (
         NativeWindow { context_window: window, context_tokens: tokens, max_output },
@@ -588,6 +621,19 @@ mod tests {
         assert_eq!(none, NativeWindow::default());
         assert_eq!(meta["source"], "none");
         assert_eq!(native_window(&h, "claude", None).0, NativeWindow::default());
+    }
+
+    #[test]
+    fn ventana_nativa_recupera_contexto_previo_si_ultimo_turno_fallo_con_cero() {
+        let mut failed_last = assistant(4, json!({ "sessionId": "s1", "contextTokens": 0 }), 200);
+        failed_last.status = "failed".into();
+        let h = vec![
+            assistant(2, json!({ "sessionId": "s1", "freshInputTokens": 4_000, "cachedInputTokens": 60_000, "contextWindow": 200_000 }), 100),
+            failed_last,
+        ];
+        let (w, meta) = native_window(&h, "claude", Some(&session("s1", json!({}))));
+        assert_eq!((w.context_tokens, w.context_window), (Some(64_000), Some(200_000)));
+        assert_eq!(meta["source"], "provider");
     }
 
     #[test]

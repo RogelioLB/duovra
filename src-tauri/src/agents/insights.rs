@@ -111,7 +111,15 @@ pub struct ClaudeUsage {
 
 impl ClaudeUsage {
     pub fn context_tokens(usage: &Value) -> Option<i64> {
-        sum(&CLAUDE_INPUT.map(|key| number(&usage[key])))
+        let mut total = 0i64;
+        let mut any = false;
+        for key in CLAUDE_INPUT {
+            if let Some(n) = number(&usage[key]) {
+                total = total.checked_add(n)?;
+                any = true;
+            }
+        }
+        any.then_some(total)
     }
     pub fn request(&mut self, id: &str, usage: &Value) -> bool {
         if id.is_empty() || !usage.is_object() || self.requests.contains_key(id) { return false; }
@@ -263,5 +271,26 @@ mod tests {
         let decreasing = json!({ "sessionId": "s", "sessionCostUsd": 0.02, "previousStatus": "done" });
         assert!(claude_cost(&result, Some("s"), Some(&decreasing)).is_none());
         assert!(usage.metrics(Some(&json!({ "usage": {} })))["outputTokens"].is_null());
+    }
+
+    #[test]
+    fn claude_context_tokens_suma_claves_parciales_con_y_sin_cache() {
+        assert_eq!(
+            ClaudeUsage::context_tokens(&json!({
+                "input_tokens": 120,
+                "cache_read_input_tokens": 1500,
+                "cache_creation_input_tokens": 300
+            })),
+            Some(1920)
+        );
+        assert_eq!(
+            ClaudeUsage::context_tokens(&json!({
+                "input_tokens": 80,
+                "cache_read_input_tokens": 42_000
+            })),
+            Some(42_080)
+        );
+        assert_eq!(ClaudeUsage::context_tokens(&json!({ "input_tokens": 500 })), Some(500));
+        assert_eq!(ClaudeUsage::context_tokens(&json!({ "output_tokens": 50 })), None);
     }
 }

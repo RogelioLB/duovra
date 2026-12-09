@@ -26,6 +26,7 @@ import { openVisualTab } from '../../lib/visual/tabs';
 import { toolVisuals } from '../../lib/visual/tool';
 import { VISUAL_LABEL } from '../../lib/visual/types';
 import { asText, basename, displayCommand, fmtDuration, relativeTo } from '../../lib/format';
+import { safeStr } from '../../lib/sanitizeItems';
 import { TURN_DIFF_PATH, type DiffLine } from '../../lib/diff';
 import { changeInfo, changeLines, resolveTurnChanges } from '../../lib/changes';
 import { ChangeStats, turnDiffTitle } from '../panel/ChangeStats';
@@ -151,35 +152,82 @@ function commandTitle(item: TimelineItem): ReactNode {
   const action = commandAction(item);
   const live = item.status === 'running' ? 'live-text' : undefined;
   if (action) return <span className={live}>{action.verb} {action.target && <b>{action.target}</b>}</span>;
-  return <code className={live}>{item.description || displayCommand(item.command)}</code>;
+  const desc = safeStr(item.description).trim();
+  return <code className={live}>{desc || displayCommand(item.command) || tr('Comando')}</code>;
 }
 
 function tail(s: string, n = 6000) {
-  return s.length > n ? '…\n' + s.slice(-n) : s;
+  const safe = safeStr(s);
+  return safe.length > n ? '…\n' + safe.slice(-n) : safe;
+}
+
+function firstStrArg(input: Record<string, unknown>, keys: readonly string[]): string | undefined {
+  for (const key of keys) {
+    const val = input[key];
+    if (typeof val === 'string' && val.trim()) return val;
+  }
+  return undefined;
+}
+
+const PATH_KEYS = [
+  'file_path', 'TargetFile', 'target_file', 'AbsolutePath', 'absolute_path',
+  'path', 'Path', 'FilePath', 'DirectoryPath', 'directory_path',
+  'SearchPath', 'search_path', 'SearchDirectory', 'search_directory', 'notebook_path',
+] as const;
+
+function canonicalTool(tool: string | null | undefined): string | null {
+  if (!tool) return null;
+  switch (tool.toLowerCase()) {
+    case 'read': case 'read_file': case 'view_file': case 'view_file_outline': case 'view_code_item': case 'read_many_files': return 'Read';
+    case 'write': case 'write_file': case 'write_to_file': case 'create_file': return 'Write';
+    case 'edit': case 'edit_file': case 'replace': case 'replace_file_content': case 'multi_edit': case 'multi_replace_file_content': return 'Edit';
+    case 'ls': case 'list_dir': case 'list_directory': return 'LS';
+    case 'glob': case 'find_by_name': return 'Glob';
+    case 'grep': case 'grep_search': case 'search_file_content': case 'codebase_search': return 'Grep';
+    case 'bash': case 'run_command': case 'shell': case 'execute_command': case 'terminal': case 'run_shell_command': return 'Bash';
+    case 'websearch': case 'search_web': case 'web_search': return 'WebSearch';
+    case 'webfetch': case 'read_url': case 'read_url_content': case 'web_fetch': return 'WebFetch';
+    default: return tool;
+  }
 }
 
 function toolSummary(item: TimelineItem): { title: ReactNode; path?: string; icon: ReactNode } {
-  const input = (item.input ?? {}) as Record<string, unknown>;
-  const path = (input.file_path ?? input.path ?? input.notebook_path) as string | undefined;
+  const input = (item.input && typeof item.input === 'object' ? item.input : {}) as Record<string, unknown>;
+  const path = firstStrArg(input, PATH_KEYS);
+  const query = firstStrArg(input, ['query', 'Query', 'pattern', 'Pattern', 'search_term', 'glob', 'name', 'url', 'Url']);
+  const cmd = firstStrArg(input, ['command', 'CommandLine', 'command_line', 'cmd', 'Command', 'script']);
   const running = item.status === 'running';
-  switch (item.tool) {
+  switch (canonicalTool(item.tool ?? item.providerTool)) {
     case 'Read':
       return { title: <>{running ? tr('Leyendo') : tr('Leyó')} <b>{path ? basename(path) : tr('un archivo')}</b></>, path, icon: <FileText size={13} /> };
+    case 'Edit':
+      return { title: <>{running ? tr('Editando') : tr('Editó')} <b>{path ? basename(path) : tr('un archivo')}</b></>, path, icon: <FilePen size={13} /> };
+    case 'Write':
+      return { title: <>{running ? tr('Escribiendo') : tr('Escribió')} <b>{path ? basename(path) : tr('un archivo')}</b></>, path, icon: <FilePlus2 size={13} /> };
     case 'Glob':
-      return { title: <>{tr('Buscó archivos')} <code>{String(input.pattern ?? '')}</code></>, icon: <FolderSearch size={13} /> };
+      return { title: <>{tr('Buscó archivos')} <code>{query ?? (path ? basename(path) : '')}</code></>, path, icon: <FolderSearch size={13} /> };
     case 'Grep':
-      return { title: <>{tr('Buscó')} <code>{String(input.pattern ?? '')}</code></>, icon: <Search size={13} /> };
+      return { title: <>{tr('Buscó')} <code>{query ?? (path ? basename(path) : '')}</code></>, path, icon: <Search size={13} /> };
     case 'Task':
     case 'Agent':
-      return { title: <>{tr('Subagente:')} {String(input.description ?? input.subagent_type ?? '')}</>, icon: <Bot size={13} /> };
+      return { title: <>{tr('Subagente:')} {firstStrArg(input, ['description', 'Description', 'subagent_type']) ?? ''}</>, icon: <Bot size={13} /> };
     case 'LS':
-      return { title: <>{tr('Listó')} <code>{String(input.path ?? '')}</code></>, icon: <FolderSearch size={13} /> };
+      return { title: <>{running ? tr('Listando') : tr('Listó')} <code>{path ?? ''}</code></>, icon: <FolderSearch size={13} /> };
+    case 'WebSearch':
+      return { title: <>{tr('Buscó en la web')} <b>{query ?? ''}</b></>, icon: <Globe size={13} /> };
     case 'WebFetch':
-      return { title: <>{tr('Consultó')} <code>{String(input.url ?? '')}</code></>, icon: <Globe size={13} /> };
+      return { title: <>{tr('Consultó')} <code>{firstStrArg(input, ['url', 'Url', 'uri']) ?? query ?? ''}</code></>, icon: <Globe size={13} /> };
     case 'Bash':
-      return { title: <code>{displayCommand(String(input.command ?? ''))}</code>, icon: <SquareTerminal size={13} /> };
-    default:
-      return { title: toolName(item.tool) ?? tr('Herramienta'), path, icon: <Wrench size={13} /> };
+      return { title: <code>{displayCommand(cmd ?? '') || safeStr(item.tool ?? item.providerTool)}</code>, icon: <SquareTerminal size={13} /> };
+    default: {
+      const target = cmd ? displayCommand(cmd) : path ? basename(path) : query;
+      const label = toolName(item.tool ?? item.providerTool) ?? tr('Herramienta');
+      return {
+        title: target ? <>{label}: <code>{target}</code></> : label,
+        path,
+        icon: <Wrench size={13} />,
+      };
+    }
   }
 }
 
@@ -296,24 +344,30 @@ export const TimelineEntry = memo(function TimelineEntry({ item, live = false }:
       );
     }
     case 'file_change': {
-      const changes = item.changes ?? [];
+      const changes = (item.changes ?? []).filter((ch) => ch && typeof ch === 'object');
       const st = useStore.getState();
       const root = activeRoot(st);
       const verb = (k: string) => (k === 'add' ? tr('Creó') : k === 'delete' ? tr('Eliminó') : k === 'write' ? tr('Escribió') : tr('Editó'));
-      const { total } = resolveTurnChanges([{ ...item, status: 'completed' }], root);
+      const { total } = resolveTurnChanges([{ ...item, status: 'completed', changes }], root);
       const running = item.status === 'running';
+      const firstPath = safeStr(changes[0]?.path);
+      const label = firstPath ? basename(firstPath) : tr('un archivo');
       const title =
-        changes.length === 1 ? <>{running ? tr('Editando') : verb(changes[0].kind)} <b>{basename(changes[0].path)}</b></> : <>{running ? tr('Editando {n} archivos', { n: changes.length }) : tr('Editó {n} archivos', { n: changes.length })}</>;
+        changes.length === 1 ? <>{running ? tr('Editando') : verb(safeStr(changes[0]?.kind, 'update'))} <b>{label}</b></>
+          : changes.length > 1 ? <>{running ? tr('Editando {n} archivos', { n: changes.length }) : tr('Editó {n} archivos', { n: changes.length })}</>
+            : <>{running ? tr('Editando') : tr('Editó')} <b>{tr('un archivo')}</b></>;
       return (
         <Step
-          icon={verbIcon(changes.length === 1 ? changes[0].kind : 'update')}
+          icon={verbIcon(changes.length === 1 ? safeStr(changes[0]?.kind, 'update') : 'update')}
           title={<span className={running ? 'live-text' : undefined}>{title}</span>}
           extra={<><ExecutorTag item={item} /><span className="step-stats"><ChangeStats info={total} /></span></>}
           status={item.status}
         >
-          <div className="flex flex-col gap-1.5">
-            {changes.map((ch, i) => <DiffPreview key={i} ch={ch} root={root} max={changes.length > 1 ? 8 : 14} />)}
-          </div>
+          {changes.length > 0 && (
+            <div className="flex flex-col gap-1.5">
+              {changes.map((ch, i) => <DiffPreview key={i} ch={{ ...ch, path: safeStr(ch.path), kind: safeStr(ch.kind, 'update') }} root={root} max={changes.length > 1 ? 8 : 14} />)}
+            </div>
+          )}
         </Step>
       );
     }

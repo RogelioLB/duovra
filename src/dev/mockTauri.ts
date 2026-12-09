@@ -7,7 +7,6 @@ import { mockIPC, mockWindows } from '@tauri-apps/api/mocks';
 import { invoke } from '@tauri-apps/api/core';
 import { emitFixture, installFixtureTransport } from '../lib/tauriTransport';
 import claudeRaw from '../test/fixtures/claude-catalog-2.1.316.json';
-import { DUO_SCENE, duoCommand, duoMessages } from './mockDuo';
 
 const QS = new URLSearchParams(location.search);
 const now = Date.now();
@@ -308,9 +307,6 @@ export function install(native = false) {
       if (inDatabase && localCommands.has(cmd)) return invoke(cmd, args);
       if (inDatabase && cmd === 'send_message') throw new Error('Los envíos están deshabilitados en la comprobación de persistencia.');
       const a = (args ?? {}) as Record<string, unknown>;
-      // Duo Mode (1.0.13): escenas con ?duo=… (solo interfaz).
-      const duo = duoCommand(cmd, a);
-      if (duo !== undefined) return duo;
       switch (cmd) {
         case 'claude_quota_refresh': return { status: 'validationRequired' };
         case 'tool_artifact_read': return { dataUrl: 'data:image/png;base64,' + dailyImages.png };
@@ -346,7 +342,7 @@ export function install(native = false) {
           if (QS.get('escena') === 'cola') seedQueue('c1', Number(QS.get('pendientes') ?? 10));
           return {
             projects: projects.map((project) => ({ ...project })),
-            conversations: conversations.map((conversation) => ({ ...conversation, ...(DUO_SCENE !== null && conversation.id === 'c1' ? { title: 'Validación de correo con Duo', workModes: { duo: 'on' } } : QS.has('duoon') && conversation.id === 'c1' ? { workModes: { duo: 'on' } } : {}) })),
+            conversations,
             worktrees: worktrees.map((worktree) => ({ ...worktree })),
             gitProjects: ['p1'],
             settings: { ...settings, 'ui.lastProjectId': 'p1', 'ui.lastConversationId': QS.get('escena') === 'inicio' ? 'c3' : QS.get('escena') === 'pregunta' ? 'c2' : 'c1' },
@@ -427,7 +423,7 @@ export function install(native = false) {
           return index >= 0;
         }
         case 'list_messages':
-          return { messages: [...(a.conversationId === 'c1' ? DUO_SCENE ? duoMessages() : messages : a.conversationId === 'c2' ? question : []), ...(extra[a.conversationId as string] ?? [])], sessions: [] };
+          return { messages: [...(a.conversationId === 'c1' ? messages : a.conversationId === 'c2' ? question : []), ...(extra[a.conversationId as string] ?? [])], sessions: [] };
         case 'create_project': {
           const path = String(a.path);
           const project = { id: `p${++seq}`, name: String(a.name || path.split(/[\\/]/).pop()), path, createdAt: Date.now(), updatedAt: Date.now() };
@@ -528,6 +524,8 @@ export function install(native = false) {
           if (QUOTA === 'error') throw new Error('Codex App Server no respondió (simulado)');
           if (QUOTA === 'empty') return { rateLimits: { primary: null, secondary: null } };
           return { rateLimits: { primary: { usedPercent: QUOTA === 'low' ? 97 : QUOTA === 'warn' ? 72 : 34, windowDurationMins: 300, resetsAt: Math.floor(now / 1000) + (QUOTA === 'stale' ? -600 : 7200) }, secondary: { usedPercent: QUOTA === 'low' ? 88 : 12, windowDurationMins: 10080, resetsAt: null }, planType: 'plus' } };
+        case 'quota_refresh_all':
+          return { cached: {}, refreshing: false };
         case 'usage_summary':
           return { days: 30, rows: [{ agent: 'claude', model: 'claude-haiku-5-5', runs: 4, inputTokens: 21000, cachedInputTokens: 8000, outputTokens: 900, costUsd: 0.02 }] };
         case 'insights_usage':

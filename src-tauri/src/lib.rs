@@ -12,7 +12,6 @@ mod background_images;
 mod commands;
 mod db;
 mod detect;
-mod duo;
 mod distribution;
 mod export;
 mod grants;
@@ -191,11 +190,6 @@ pub fn run() {
             commands::set_conversation_prefs,
             commands::set_conversation_permissions,
             commands::set_conversation_work_mode,
-            commands::duo_start,
-            commands::duo_action,
-            commands::duo_list,
-            commands::duo_recent,
-            commands::set_conversation_duo,
             commands::list_interactions,
             commands::pending_interactions,
             commands::answer_question,
@@ -243,9 +237,11 @@ pub fn run() {
             commands::codex_rate_limits,
             commands::claude_quota_refresh,
             commands::google_quota_refresh,
+            commands::quota_refresh_all,
             commands::tool_artifact_read,
             commands::start_login,
             commands::usage_summary,
+            commands::stats_overview,
             commands::run_insights,
             commands::insights_usage,
             commands::insights_timeline,

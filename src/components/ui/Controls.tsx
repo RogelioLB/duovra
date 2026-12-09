@@ -2,7 +2,7 @@ import { motion } from 'motion/react';
 import * as RSelect from '@radix-ui/react-select';
 import * as RSlider from '@radix-ui/react-slider';
 import { Check, ChevronDown, ChevronUp } from 'lucide-react';
-import { createContext, useContext, useId, useRef, useState, type KeyboardEvent, type ReactNode } from 'react';
+import { createContext, useContext, useId, useLayoutEffect, useRef, useState, type KeyboardEvent, type ReactNode } from 'react';
 import { SPRING } from '../../lib/motion';
 
 /**
@@ -179,6 +179,9 @@ export function Select({
   const [container, setContainer] = useState<HTMLElement | null>(null);
   const content = useRef<HTMLDivElement>(null);
   const current = options.find((o) => o.value === value);
+  useLayoutEffect(() => {
+    setContainer(trigger.current?.closest('dialog') ?? null);
+  }, []);
   return (
     <RSelect.Root
       value={enc(value)}
@@ -197,7 +200,7 @@ export function Select({
         </RSelect.Icon>
       </RSelect.Trigger>
       <RSelect.Portal container={container ?? undefined}>
-        <RSelect.Content ref={content} className={`gselect-content surface-popup${current?.swatch ? ' gselect-content-swatches' : ''}${menuClassName ? ` ${menuClassName}` : ''}`} position="popper" side="bottom" align={align} sideOffset={6} collisionPadding={10}>
+        <RSelect.Content ref={content} className={`gselect-content surface-popup${current?.swatch ? ' gselect-content-swatches' : ''}${menuClassName ? ` ${menuClassName}` : ''}`} position="popper" side="bottom" align={align} sideOffset={6} collisionPadding={12} avoidCollisions={true}>
           <RSelect.ScrollUpButton className="gselect-scroll"><ChevronUp size={13} /></RSelect.ScrollUpButton>
           <RSelect.Viewport className="gselect-viewport">
             {options.map((o) => (

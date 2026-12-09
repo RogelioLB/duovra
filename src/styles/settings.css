@@ -1098,7 +1098,7 @@
   transform: rotate(180deg);
 }
 .gselect-content {
-  z-index: 80;
+  z-index: 100;
   min-width: max(var(--radix-select-trigger-width), 180px);
   max-width: min(360px, calc(100vw - 20px));
   max-height: min(var(--radix-select-content-available-height), 340px);

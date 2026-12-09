@@ -61,16 +61,18 @@ export function displayTitle(title: string): string {
   return title === 'Nueva conversación' ? tr('Nueva conversación') : title;
 }
 
-export function basename(p: string): string {
+export function basename(p: string | null | undefined): string {
+  if (typeof p !== 'string' || !p) return '';
   const parts = p.replace(/\\/g, '/').split('/');
   return parts[parts.length - 1] || p;
 }
 
-export function relativeTo(path: string, root: string | undefined): string {
-  if (!root) return path;
-  const a = path.replace(/\\/g, '/');
+export function relativeTo(path: string | null | undefined, root: string | null | undefined): string {
+  const safePath = typeof path === 'string' ? path : '';
+  if (typeof root !== 'string' || !root) return safePath;
+  const a = safePath.replace(/\\/g, '/');
   const r = root.replace(/\\/g, '/').replace(/\/$/, '');
-  return a.toLowerCase().startsWith(r.toLowerCase() + '/') ? a.slice(r.length + 1) : path;
+  return a.toLowerCase().startsWith(r.toLowerCase() + '/') ? a.slice(r.length + 1) : safePath;
 }
 
 const EXT_LANG: Record<string, string> = {
@@ -79,7 +81,8 @@ const EXT_LANG: Record<string, string> = {
   md: 'markdown', toml: 'ini', ini: 'ini', yml: 'yaml', yaml: 'yaml', sh: 'bash', bash: 'bash',
   ps1: 'powershell', go: 'go', java: 'java', kt: 'kotlin', cs: 'csharp', cpp: 'cpp', c: 'c', h: 'c', sql: 'sql',
 };
-export function langFromPath(p: string): string | undefined {
+export function langFromPath(p: string | null | undefined): string | undefined {
+  if (typeof p !== 'string' || !p) return undefined;
   const ext = p.split('.').pop()?.toLowerCase() ?? '';
   return EXT_LANG[ext];
 }
@@ -98,8 +101,8 @@ export function asText(v: unknown): string {
  * Codex en Windows envuelve los comandos en PowerShell (`powershell.exe -Command '…'`).
  * Para mostrarlos se extrae el comando interior; el original sigue disponible en el panel.
  */
-export function displayCommand(cmd: string | null | undefined): string {
-  if (!cmd) return '';
+export function displayCommand(cmd: unknown): string {
+  if (typeof cmd !== 'string' || !cmd) return '';
   const c = cmd.trim().replace(/\\\\/g, '\\');
   const single = /^"?[^"]*(?:powershell|pwsh)(?:\.exe)?"?\s+(?:-NoProfile\s+)?-Command\s+'([\s\S]*)'$/i.exec(c);
   if (single) return single[1].replace(/''/g, "'");

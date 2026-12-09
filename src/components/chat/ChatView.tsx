@@ -15,8 +15,6 @@ import { HERO_SIZE, MascotHost } from '../mascot/MascotHost';
 import mark from '../../assets/duovra-mark.svg';
 import { tr, useTr } from '../../i18n';
 import { displayTitle } from '../../lib/format';
-import { useDuo } from '../../state/duo';
-import { DuoCard } from '../duo/DuoCard';
 
 /** Entrada de los estados vacíos: aparecen y suben unos píxeles, sin escalar el texto. */
 const RISE = { initial: { opacity: 0, y: 10 }, animate: { opacity: 1, y: 0 }, transition: { type: 'spring', bounce: 0, duration: 0.6 } } as const;
@@ -35,9 +33,6 @@ export const ChatView = memo(function ChatView({ intensity }: { intensity: Inten
   useTr();
   const convId = useStore((s) => s.activeConversationId);
   const conv = useStore((s) => s.conversations.find((c) => c.id === s.activeConversationId));
-  // Duo Mode (1.0.13): ejecuciones de la conversación (las cambios posteriores llegan por evento).
-  const duoConversation = conv?.id;
-  useEffect(() => { if (duoConversation) void useDuo.getState().load(duoConversation); }, [duoConversation]);
   const project = useStore((s) => s.projects.find((p) => p.id === s.activeProjectId));
   const root = useStore(activeRoot);
   const messages = useStore((s) => (convId ? s.messages[convId] : undefined));
@@ -247,27 +242,10 @@ function JumpToLatest({ onJump, returnFocus }: { onJump: () => void; returnFocus
 
 // La lista histórica no cambia con cada token o pulsación del compositor.
 const MessageList = memo(function MessageList({ messages, liveMessage, root }: { messages: Message[]; liveMessage?: string; root: string }) {
-  // Duo Mode (1.0.13): la tarjeta de cada ejecución va tras su último mensaje (transferencia o
-  // respuesta), para leerse en orden y dejar las decisiones junto a lo más reciente.
-  const lastOfDuo = new Map<string, string>();
-  let owner: string | null = null;
-  for (const m of messages) {
-    owner = m.role === 'user' ? m.contextNote?.duo?.duoId ?? null : owner;
-    if (owner) lastOfDuo.set(owner, m.id);
-  }
-  const closing = new Map([...lastOfDuo].map(([duo, id]) => [id, duo]));
-  return messages.map((m) => {
-    const node = m.role === 'user' ? <UserBubble key={m.id} m={m} root={root} /> : <HistoryTurn key={m.id} m={m} live={m.id === liveMessage} />;
-    const duo = closing.get(m.id);
-    return duo ? [node, <DuoAnchor key={`duo:${duo}`} conversationId={m.conversationId} duoId={duo} />] : node;
-  });
+  return messages.map((m) => m.role === 'user'
+    ? <UserBubble key={m.id} m={m} root={root} />
+    : <HistoryTurn key={m.id} m={m} live={m.id === liveMessage} />);
 });
-
-/** Tarjeta de una ejecución Duo (1.0.13). */
-function DuoAnchor({ conversationId, duoId }: { conversationId: string; duoId: string }) {
-  const view = useDuo((s) => s.byConversation[conversationId]?.find((v) => v.run.id === duoId));
-  return view ? <DuoCard view={view} /> : null;
-}
 
 const ignoreUpdates = () => () => undefined;
 

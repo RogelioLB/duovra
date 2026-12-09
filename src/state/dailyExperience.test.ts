@@ -5,7 +5,6 @@ import { useQuota } from './quota';
 import { api } from '../lib/ipc';
 import { contextText, refAttachments, type ElementInfo } from '../lib/livePreview';
 import { claudeWindows, mergeClaudeSnapshots, summarize } from '../lib/quota';
-import { duoReviewStatus, goalLabel, goalOf, resolveRole, roleAgent, type DuoView } from '../lib/duo';
 
 const original = useStore.getState(), lpOriginal = useLivePreview.getState(), quotaOriginal = useQuota.getState();
 const info: ElementInfo = { tag: 'button', id: null, classes: ['submit'], text: 'Registrarse', selector: 'button.submit', unique: true, attrs: {}, styles: {}, html: '<button>Registrarse</button>', rect: { x: 1, y: 1, width: 100, height: 30 }, viewport: { width: 760, height: 520, dpr: 1 }, hasParent: false, hasChild: false, frameworks: [], component: null, source: null, url: 'http://localhost:3000/' };
@@ -110,16 +109,6 @@ describe('Daily Experience · cuotas y responsables', () => {
     await useQuota.getState().refreshClaude(); expect(call).toHaveBeenCalledOnce();
     useStore.setState({ settings: { 'accounts.active.claude': 'b' } }); done({ status: 'failed' }); await first;
     expect(useQuota.getState().claude.loading).toBe(false); expect(useQuota.getState().claude.status).toBeNull();
-  });
-  it('cambiar proveedor exige elegir un modelo y conserva la identidad de fase', () => {
-    const settings = { 'duo.architect': { agent: 'codex', model: '', effort: null } };
-    expect(roleAgent('architect', settings)).toBe('codex');
-    expect(resolveRole('architect', [{ id: 'gpt-6-luna', label: 'Luna', efforts: [] }], settings).status).toBe('unavailable');
-  });
-  it('objetivo parcial y revisión aprobada con notas son estados independientes', () => {
-    const view = { run: { state: 'incomplete', modality: 'verified', summary: { goal: 'partial' } }, phases: [{ kind: 'build', status: 'done' }, { kind: 'review', status: 'done', contract: { verdict: 'approved_with_notes' } }] } as unknown as DuoView;
-    expect(goalLabel(goalOf(view.run.summary!))).toBe('Objetivo parcialmente cumplido');
-    expect(duoReviewStatus(view).label).toBe('Revisión aprobada con observaciones no bloqueantes');
   });
 });
 

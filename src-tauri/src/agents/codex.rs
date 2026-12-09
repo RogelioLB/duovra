@@ -422,11 +422,7 @@ pub async fn execute(studio: Arc<Studio>, job: RunJob) -> Result<()> {
         if job.resume_only {
             return Err(anyhow!("No se pudo reanudar el hilo autorizado de Codex."));
         }
-        let mut start = json!({ "model": run.model, "cwd": cwd, "approvalPolicy": approval_policy, "sandbox": sandbox });
-        if run.duo.as_ref().is_some_and(|d| d.read_only) {
-            let effective = server.request("config/read", json!({"includeLayers":false,"cwd":cwd})).await?;
-            start["config"] = read_only_config(&effective)?;
-        }
+        let start = json!({ "model": run.model, "cwd": cwd, "approvalPolicy": approval_policy, "sandbox": sandbox });
         let resp = server.request("thread/start", start)
             .await?;
         let id = resp["thread"]["id"].as_str().ok_or_else(|| anyhow!("thread/start sin id"))?.to_string();
@@ -694,19 +690,6 @@ fn prepare_turn_policy(
     params["approvalPolicy"] = json!(&wanted.0);
     params["sandboxPolicy"] = sandbox_policy(&wanted.1);
     Ok(Some(wanted))
-}
-
-/// Overrides por hilo; no escribe la configuración MCP del usuario.
-fn read_only_config(effective: &Value) -> Result<Value> {
-    let config = effective["config"].as_object().ok_or_else(|| anyhow!("Codex no informó la configuración para aislar la fase de lectura"))?;
-    let mut overrides = serde_json::Map::new();
-    if let Some(servers) = config.get("mcp_servers") {
-        let servers = servers.as_object().ok_or_else(|| anyhow!("Configuración MCP no reconocida"))?;
-        for name in servers.keys() { overrides.insert(format!("mcp_servers.{}.enabled", serde_json::to_string(name)?), json!(false)); }
-    }
-    overrides.insert("features.apps".into(), json!(false));
-    overrides.insert("features.multi_agent".into(), json!(false));
-    Ok(json!(overrides))
 }
 
 fn sandbox_policy(mode: &str) -> Value {
@@ -1111,10 +1094,6 @@ async fn handle_server_request(studio: &Arc<Studio>, server: &Arc<CodexServer>, 
         let _ = server.respond(id, approval_response(method, &params, "decline")).await;
         return;
     }
-    if run.duo.as_ref().is_some_and(|d| d.read_only) {
-        let _ = server.respond(id, approval_response(method, &params, "decline")).await;
-        return;
-    }
     let options = approval_options(&params);
     let info = match method {
         "item/commandExecution/requestApproval" => json!({
@@ -1297,11 +1276,23 @@ pub async fn account_status(studio: &Arc<Studio>, config_dir: Option<String>) ->
 }
 
 pub async fn rate_limits(studio: &Arc<Studio>, config_dir: Option<String>) -> Result<Value> {
-    let server = studio.codex_server_for(config_dir).await?;
-    let data = server.request("account/rateLimits/read", json!({})).await?;
-    if let Some(id) = data["accountId"].as_str().filter(|id| !id.is_empty()) {
-        *server.quota_identity.lock() = Some(quota_identity(id));
-    }
+    let data = tokio::time::timeout(super::QUOTA_TIMEOUT, async {
+        let server = studio.codex_server_for(config_dir.clone()).await?;
+        let data = server.request_timeout("account/rateLimits/read", json!({}), super::QUOTA_TIMEOUT).await?;
+        if let Some(id) = data["accountId"].as_str().filter(|id| !id.is_empty()) {
+            *server.quota_identity.lock() = Some(quota_identity(id));
+        }
+        Ok::<Value, anyhow::Error>(data)
+    })
+    .await
+    .map_err(|_| anyhow!("Tiempo de consulta de cuota de Codex agotado."))??;
+    let key = config_dir.as_deref().unwrap_or("default");
+    let _ = studio.db.merge_setting_entry(
+        "quota.codex",
+        key,
+        &json!({ "receivedAt": crate::util::now_ms(), "data": data }),
+        "receivedAt",
+    );
     Ok(data)
 }
 
@@ -1319,15 +1310,6 @@ pub async fn start_login(studio: &Arc<Studio>, config_dir: Option<String>) -> Re
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn fases_de_lectura_aislan_mcp_apps_y_subagentes_por_hilo() {
-        let config=read_only_config(&json!({"config":{"mcp_servers":{"name.with.dot":{}}}})).unwrap();
-        assert_eq!(config["mcp_servers.\"name.with.dot\".enabled"],false);
-        assert_eq!(config["features.apps"],false);
-        assert_eq!(config["features.multi_agent"],false);
-        assert!(read_only_config(&json!({})).is_err());
-    }
 
     #[test]
     fn la_paginacion_de_modelos_detecta_ciclos_y_tiene_limite() {

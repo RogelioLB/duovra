@@ -6,13 +6,14 @@ export interface ChangeInfo { state: DiffState; stats?: { added: number; removed
 
 /** Identidad de presentación, nunca autorización. No elimina '..' ni compara basenames. */
 export function changePath(path: string, root?: string, foldCase = true): string {
-  let value = path.replaceAll('\\', '/').replace(/^(\.\/)+/, '');
+  const raw = typeof path === 'string' ? path : '';
+  let value = raw.replaceAll('\\', '/').replace(/^(\.\/)+/, '');
   value = value.split('/').filter((part) => part !== '.').join('/');
-  const base = root?.replaceAll('\\', '/').replace(/\/$/, '');
+  const base = typeof root === 'string' ? root.replaceAll('\\', '/').replace(/\/$/, '') : undefined;
   const windows = /^[a-z]:\//i.test(base ?? value);
   const compare = (s: string) => windows ? s.toLowerCase() : s;
   if (base && compare(value).startsWith(compare(base) + '/')) value = value.slice(base.length + 1);
-  if (value.split('/').includes('..')) return 'unsafe:' + path;
+  if (value.split('/').includes('..')) return 'unsafe:' + raw;
   return foldCase ? compare(value) : value;
 }
 
@@ -191,9 +192,10 @@ export function changeInfo(change: FileChange): ChangeInfo {
 
 /** Recuento lineal sin construir miles de filas durante la apertura del resumen. */
 export function unifiedInfo(diff: string): ChangeInfo {
-  const binary = /^(?:Binary files |GIT binary patch|Archivo nuevo binario)/m.test(diff);
+  const text = typeof diff === 'string' ? diff : '';
+  const binary = /^(?:Binary files |GIT binary patch|Archivo nuevo binario)/m.test(text);
   let added = 0, removed = 0, old = 0, next = 0, hunks = 0, partial = false;
-  for (const line of diff.replace(/\r\n/g, '\n').split('\n')) {
+  for (const line of text.replace(/\r\n/g, '\n').split('\n')) {
     const h = /^@@ -\d+(?:,(\d+))? \+\d+(?:,(\d+))? @@/.exec(line);
     if (h) { partial ||= old !== 0 || next !== 0; old = Number(h[1] ?? 1); next = Number(h[2] ?? 1); hunks++; }
     else if (old > 0 || next > 0) {
@@ -261,10 +263,12 @@ export function resolveTurnChanges(items: TimelineItem[], root?: string): TurnCh
   for (const item of items) {
     if (item.kind !== 'file_change' || item.status !== 'completed') continue;
     for (const change of item.changes ?? []) {
-      const key = changePath(change.path, root, false);
+      if (!change || typeof change.path !== 'string' && change.diff == null && change.newText == null && change.oldText == null) continue;
+      const safeChange = typeof change.path === 'string' ? change : { ...change, path: '' };
+      const key = changePath(safeChange.path, root, false);
       const list = byPath.get(key) ?? [];
-      list.push(change); byPath.set(key, list);
-      eventOrder.set(change, item.changeSequence);
+      list.push(safeChange); byPath.set(key, list);
+      eventOrder.set(safeChange, item.changeSequence);
     }
   }
   const patches = turnDiff == null ? [] : splitTurnDiff(turnDiff);

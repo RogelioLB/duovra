@@ -1,6 +1,6 @@
 import { rememberedEffort } from '../../lib/habitualPreferences';
 import { Check, ChevronLeft, ChevronRight, RefreshCw, Search, TriangleAlert } from 'lucide-react';
-import { useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react';
 import { catalogModels, useStore } from '../../state/store';
 import type { Conversation, ModelInfo } from '../../lib/types';
 import { AGENT_NAME, effortLabel, fmtRelative } from '../../lib/format';
@@ -15,6 +15,38 @@ function effortSummary(m: ModelInfo): string | null {
   if (!m.efforts.length) return null;
   if (m.efforts.length === 1) return effortLabel(m.efforts[0]);
   return tr('{from} – {to}', { from: effortLabel(m.efforts[0]), to: effortLabel(m.efforts.at(-1)) });
+}
+
+const NAV = '.mp-model, .mp-more, .mp-back';
+
+/**
+ * Flechas, Inicio y Fin recorren las opciones del selector; desde la búsqueda, ↓ entra en la lista y
+ * Enter elige el primer resultado. Enter y Espacio activan la opción enfocada (son botones) y Escape
+ * lo atiende el Popover, que devuelve el foco al disparador.
+ */
+export function modelPickerKey(event: KeyboardEvent<HTMLElement>) {
+  const root = event.currentTarget;
+  const options = [...root.querySelectorAll<HTMLElement>(NAV)];
+  if (!options.length) return;
+  const active = document.activeElement as HTMLElement | null;
+  const inSearch = active?.tagName === 'INPUT';
+  if (inSearch && event.key === 'Enter') {
+    const first = root.querySelector<HTMLElement>('.mp-model');
+    if (first) { event.preventDefault(); first.click(); }
+    return;
+  }
+  const current = active ? options.indexOf(active) : -1;
+  let next = -1;
+  if (event.key === 'ArrowDown') next = current < 0 ? 0 : (current + 1) % options.length;
+  else if (event.key === 'ArrowUp') {
+    if (current <= 0 && root.querySelector('input')) { event.preventDefault(); root.querySelector<HTMLElement>('input')!.focus(); return; }
+    next = current < 0 ? options.length - 1 : (current - 1 + options.length) % options.length;
+  } else if (!inSearch && event.key === 'Home') next = 0;
+  else if (!inSearch && event.key === 'End') next = options.length - 1;
+  if (next < 0) return;
+  event.preventDefault();
+  options[next].focus();
+  options[next].scrollIntoView?.({ block: 'nearest' });
 }
 
 /** Una entrada por familia, búsqueda en catálogos grandes y acceso al resto del catálogo. */
@@ -114,7 +146,7 @@ export function ModelPicker({ conv, onDone }: { conv: Conversation; onDone: () =
 
   const firstFocus = !searchable && !retired;
   return (
-    <div key="models" className="mp" ref={inner}>
+    <div key="models" className="mp" ref={inner} onKeyDown={modelPickerKey}>
         {!showMoreModels && (
           <>
             <div className="mp-head">{tr('Modelos de {agent}', { agent: AGENT_NAME[prefs.agent] })}</div>
@@ -145,7 +177,7 @@ export function ModelPicker({ conv, onDone }: { conv: Conversation; onDone: () =
             ) : (
               <div className="mp-list mp-scroll">
                 {primary.map((m, i) => row(m, m.id === groups.legacy, firstFocus && (primary.some((entry) => entry.id === prefs.model) ? m.id === prefs.model : i === 0)))}
-                {/* Orchestrator de Google: un grupo propio del selector, distinto de Duo (que orquesta Duovra). */}
+                {/* Orchestrator de Google: un grupo propio del selector (planificador + ejecutor). */}
                 {orchestrators.length > 0 && (
                   <div className="mp-group" role="group" aria-label={tr('Orchestrator · planificador + ejecutor')}>
                     <div className="mp-subhead">{tr('Orchestrator · planificador + ejecutor')}</div>

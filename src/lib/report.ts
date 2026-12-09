@@ -31,7 +31,8 @@ export type Report = ReportDraft & {
 };
 
 export function sanitizeReportText(text: string) {
-  return text
+  const safe = typeof text === 'string' ? text : '';
+  return safe
     .replace(/\r\n?/g, '\n')
     .replace(/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f\u202a-\u202e\u2066-\u2069]/g, '')
     .replace(/-----BEGIN [^-\n]*PRIVATE KEY-----[\s\S]*?-----END [^-\n]*PRIVATE KEY-----/gi, '[clave privada oculta]')
@@ -45,7 +46,7 @@ export function sanitizeReportText(text: string) {
 
 export function normalizeDraft(draft: ReportDraft): ReportDraft {
   return {
-    title: sanitizeReportText(draft.title).replace(/[\n\t]+/g, ' ').replaceAll('@', '＠'),
+    title: sanitizeReportText(typeof draft.title === 'string' ? draft.title : '').replace(/[\n\t]+/g, ' ').replaceAll('@', '＠'),
     description: sanitizeReportText(draft.description),
     steps: sanitizeReportText(draft.steps),
     expected: sanitizeReportText(draft.expected),

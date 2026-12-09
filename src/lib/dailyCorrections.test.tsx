@@ -6,10 +6,7 @@ import { Markdown } from '../components/chat/Markdown';
 import { WorkspaceGit } from '../components/panel/WorkspaceViews';
 import { normalizeTelemetryStatus, telemetryStateLabel } from './telemetry';
 import { claudeWindows, summarize, quotaReadingLabel } from './quota';
-import { editRolePreference, hasReviewer, resolveRole, roleFallback, switchRoleProvider, type DuoRun } from './duo';
 import { setLocale } from '../i18n';
-import { trBackend } from '../i18n/backend';
-import type { Settings } from './types';
 
 // Texto visible del marcado, obtenido del árbol DOM de parse5 (sin expresiones regulares sobre HTML).
 const textOf = (markup: string) => {
@@ -72,36 +69,6 @@ describe('Fase 5 · contratos de presentación', () => {
     expect(render()).not.toContain('1000');
     expect(render(true)).toContain('Cambios en GitAl menos 5');
     expect(render()).not.toContain('ignored');
-  });
-});
-
-describe('Fase 5 · Duo', () => {
-  it.each(['architect', 'builder', 'reviewer'] as const)('DX-03: ambos proveedores y alternativas persisten por rol %s', (role) => {
-    let settings: Settings = { [`duo.${role}`]: { agent: 'claude', model: 'haiku', effort: 'medium' }, 'duo.fallback': { [role]: { model: 'opus', effort: 'high' } }, 'duo.maxCycles': 2 };
-    settings[`duo.${role}`] = switchRoleProvider(role, settings);
-    expect(roleFallback(role, settings)).toBeNull();
-    settings[`duo.${role}`] = editRolePreference(role, settings, { model: 'gpt-6-luna', effort: 'high', fallback: { model: 'gpt-6-sol', effort: 'low' } });
-    settings = JSON.parse(JSON.stringify(settings)); // reinicio: solo datos durables
-    settings[`duo.${role}`] = switchRoleProvider(role, settings);
-    expect(settings[`duo.${role}`]).toMatchObject({ agent: 'claude', model: 'haiku', effort: 'medium' });
-    expect(roleFallback(role, settings)).toEqual({ model: 'opus', effort: 'high' });
-    settings[`duo.${role}`] = switchRoleProvider(role, settings);
-    expect(settings[`duo.${role}`]).toMatchObject({ agent: 'codex', model: 'gpt-6-luna', effort: 'high' });
-    expect(roleFallback(role, settings)).toEqual({ model: 'gpt-6-sol', effort: 'low' });
-    expect(settings['duo.maxCycles']).toBe(2);
-  });
-  it('DX-03: esfuerzo obsoleto no se sustituye en silencio', () => {
-    expect(resolveRole('builder', [{ id: 'm', efforts: ['low'] } as never], { 'duo.builder': { agent: 'codex', model: 'm', effort: 'high' } }).status).toBe('unavailable');
-  });
-  it('DX-17: Rápido nunca ofrece revisión; vacío o agente inválido tampoco', () => {
-    const run = (modality: string, model = 'haiku', agent = 'claude') => ({ modality, config: { reviewer: { model, agent } } }) as DuoRun;
-    expect(hasReviewer(run('quick'))).toBe(false);
-    expect(hasReviewer(run('verified', ''))).toBe(false);
-    expect(hasReviewer(run('verified', 'm', 'invalid'))).toBe(false);
-    expect(hasReviewer(run('verified'))).toBe(true);
-    setLocale('en');
-    expect(trBackend('La modalidad Rápido no dispone de revisión.')).toBe('Quick mode does not include review.');
-    expect(trBackend('No hay un plan validado para revisar.')).toBe('There is no validated plan to review.');
   });
 });
 

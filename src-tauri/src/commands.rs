@@ -293,6 +293,12 @@ pub async fn start_login(studio: S<'_>, agent: String, account_id: Option<String
     }
 }
 
+/// Estadísticas a pantalla completa (1.0.20): solo lectura sobre el esquema v2, con filtros.
+#[tauri::command]
+pub async fn stats_overview(studio: S<'_>, filter: crate::db::stats::StatsFilter) -> Res<Value> {
+    studio.db.stats_overview(&filter).map_err(e)
+}
+
 #[tauri::command]
 pub async fn usage_summary(studio: S<'_>, days: Option<i64>) -> Res<Value> {
     let days = days.unwrap_or(30).clamp(0, 365);
@@ -995,65 +1001,6 @@ pub fn queue_overview(studio: S<'_>) -> Res<Vec<Value>> {
     studio.db.queue_overview().map_err(e)
 }
 
-// ---------- Duo Mode (1.0.13) ----------
-
-#[tauri::command]
-pub async fn duo_start(studio: S<'_>, request: crate::duo::StartRequest) -> Res<Value> {
-    crate::duo::start(studio.inner(), request).await.map_err(e)
-}
-
-#[derive(serde::Deserialize)]
-#[serde(rename_all = "camelCase", tag = "kind")]
-pub enum DuoActionInput {
-    Approve,
-    RequestChanges { feedback: String },
-    Instruct { text: String },
-    Cancel,
-    Pause,
-    Resume { #[serde(default)] confirm_effects: bool },
-    Finish,
-    RerunReview,
-    /// 1.0.14: continuar desde el trabajo acumulado, con una instrucción opcional.
-    Continue { #[serde(default)] instruction: Option<String> },
-}
-
-#[tauri::command]
-pub async fn duo_action(studio: S<'_>, duo_id: String, action: DuoActionInput) -> Res<Value> {
-    use crate::duo::Action;
-    let action = match action {
-        DuoActionInput::Approve => Action::Approve,
-        DuoActionInput::RequestChanges { feedback } => Action::RequestChanges(feedback),
-        DuoActionInput::Instruct { text } => Action::Instruct(text),
-        DuoActionInput::Cancel => Action::Cancel,
-        DuoActionInput::Pause => Action::Pause,
-        DuoActionInput::Resume { confirm_effects } => Action::Resume { confirm_effects },
-        DuoActionInput::Finish => Action::Finish,
-        DuoActionInput::RerunReview => Action::RerunReview,
-        DuoActionInput::Continue { instruction } => Action::Continue(instruction),
-    };
-    crate::duo::act(studio.inner(), &duo_id, action).await.map_err(e)
-}
-
-/// Ejecuciones Duo de una conversación, con sus fases.
-#[tauri::command]
-pub fn duo_list(studio: S<'_>, conversation_id: String) -> Res<Vec<Value>> {
-    let runs = studio.db.duo_list(&conversation_id).map_err(e)?;
-    runs.iter().map(|r| crate::duo::view(&studio, r).map_err(e)).collect()
-}
-
-/// Ejecuciones activas o recientes de todas las conversaciones (Activity Center).
-#[tauri::command]
-pub fn duo_recent(studio: S<'_>) -> Res<Vec<Value>> {
-    let runs = studio.db.duo_recent(now_ms() - 24 * 3600 * 1000).map_err(e)?;
-    runs.iter().map(|r| crate::duo::view(&studio, r).map_err(e)).collect()
-}
-
-/// Duo activado en el compositor de esta conversación (se guarda con los modos de trabajo).
-#[tauri::command]
-pub fn set_conversation_duo(studio: S<'_>, conversation_id: String, enabled: bool) -> Res<()> {
-    studio.db.set_conversation_duo(&conversation_id, enabled).map_err(e)
-}
-
 #[tauri::command]
 pub async fn tool_artifact_read(studio: S<'_>, id: String, conversation_id: String, message_id: String, space: String, thumbnail: Option<bool>) -> Res<Value> {
     static READS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(2);
@@ -1072,4 +1019,16 @@ pub async fn google_quota_refresh(studio: S<'_>) -> Res<Value> {
 #[tauri::command]
 pub async fn claude_quota_refresh(studio: S<'_>, manual: Option<bool>) -> Res<Value> {
     crate::agents::claude_quota::refresh(studio.inner().clone(), manual.unwrap_or(false)).await.map_err(e)
+}
+
+/// Refresco paralelo con stale-while-revalidate para todos los proveedores (timeout acotado).
+#[tauri::command]
+pub async fn quota_refresh_all(
+    studio: S<'_>,
+    manual: Option<bool>,
+    account_selection: Option<crate::agents::queue::AccountSelection>,
+) -> Res<Value> {
+    let studio = studio.inner().clone();
+    let target = selected_target(&studio, "codex", account_selection, None)?;
+    Ok(studio.quota_refresh_all(manual.unwrap_or(false), target.account_id, target.config_dir))
 }

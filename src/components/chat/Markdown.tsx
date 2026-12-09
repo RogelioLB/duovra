@@ -83,18 +83,19 @@ function CopyText({ text }: { text: string }) {
 
 export const CodeBlock = memo(function CodeBlock({ code, lang, actions, body, pending = false }: { code: string; lang?: string; actions?: ReactNode; body?: ReactNode; pending?: boolean }) {
   useTr();
-  const html = useMemo(() => body || pending ? null : highlight(code, lang), [body, code, lang, pending]);
-  const lines = useMemo(() => code.split('\n').length, [code]);
+  const safeCode = typeof code === 'string' ? code : '';
+  const html = useMemo(() => body || pending ? null : highlight(safeCode, lang), [body, safeCode, lang, pending]);
+  const lines = useMemo(() => safeCode.split('\n').length, [safeCode]);
   return (
     <div className="code-block">
       <div className="code-head">
         <span className="code-lang">{lang ? (LANG_NAME[lang.toLowerCase()] ?? lang) : 'Texto'}</span>
         {lines > 1 && <span className="code-lines">{tr('{n} líneas', { n: lines })}</span>}
         {actions}
-        <CopyText text={code} />
+        <CopyText text={safeCode} />
       </div>
       {body ?? <pre className="selectable">
-        {html ? <code dangerouslySetInnerHTML={{ __html: html }} /> : <code>{code}</code>}
+        {html ? <code dangerouslySetInnerHTML={{ __html: html }} /> : <code>{safeCode}</code>}
       </pre>}
     </div>
   );
@@ -209,11 +210,36 @@ function PreviewLinkAction({ url }: { url: string }) {
     }}><AppWindow size={11} aria-hidden /></button>;
 }
 
+export function openMarkdownExternalLink(
+  href: string,
+  opts?: { ctrlKey?: boolean; metaKey?: boolean; shiftKey?: boolean; altKey?: boolean; button?: number },
+): 'preview' | 'external' | null {
+  if (!/^https?:/i.test(href)) return null;
+  const unmodifiedLeft =
+    !opts?.ctrlKey && !opts?.metaKey && !opts?.shiftKey && !opts?.altKey && (opts?.button === undefined || opts.button === 0);
+  if (unmodifiedLeft) {
+    const state = useStore.getState();
+    const space = activeSpace(state);
+    if (space) {
+      useLivePreview.getState().requestOpen(space, href);
+      state.openPanel('preview');
+      return 'preview';
+    }
+  }
+  void openUrl(href);
+  return 'external';
+}
+
 const components: Components = {
   pre: ({ children }) => <>{children}</>,
   code: MarkdownCode,
   a: MarkdownLink,
   img: MarkdownImage,
+  table: ({ children }) => (
+    <div className="md-table-wrap">
+      <table>{children}</table>
+    </div>
+  ),
 };
 
 function MarkdownImage({ src, alt }: { src?: string; alt?: string }) {
@@ -233,13 +259,15 @@ function MarkdownLink({ href, children }: { href?: string; children?: ReactNode 
     onClick={() => openFileTab(local.path, local.line, !local.line)}>{children}</button>;
   return <><a href={href} onClick={(event) => {
     event.preventDefault();
-    if (href && /^https?:/i.test(href)) void openUrl(href);
+    if (href) openMarkdownExternalLink(href, event);
   }}>{children}</a>{href && isLocalUrl(href) && <PreviewLinkAction url={href} />}</>;
 }
 
 export const Markdown = memo(function Markdown({ text, streaming = false, basePath = '' }: { text: string; streaming?: boolean; basePath?: string }) {
-  const shown = useSmoothText(text, streaming);
-  return <MarkdownBody text={shown} streaming={streaming || shown.length < text.length} basePath={basePath} />;
+  const safeText = typeof text === 'string' ? text : '';
+  const safeBase = typeof basePath === 'string' ? basePath : '';
+  const shown = useSmoothText(safeText, streaming);
+  return <MarkdownBody text={shown} streaming={streaming || shown.length < safeText.length} basePath={safeBase} />;
 });
 
 /**
@@ -249,11 +277,12 @@ export const Markdown = memo(function Markdown({ text, streaming = false, basePa
  * reducido mostrando cada ráfaga tal cual.
  */
 function useSmoothText(text: string, streaming: boolean): string {
+  const safe = typeof text === 'string' ? text : '';
   const reduce = !!useReducedMotionConfig();
-  const [length, setLength] = useState(text.length);
-  const target = useRef({ text, streaming });
-  target.current = { text, streaming };
-  const behind = length < text.length;
+  const [length, setLength] = useState(safe.length);
+  const target = useRef({ text: safe, streaming });
+  target.current = { text: safe, streaming };
+  const behind = length < safe.length;
   const active = !reduce && (streaming || behind);
   useEffect(() => {
     if (!active) return;
@@ -278,8 +307,8 @@ function useSmoothText(text: string, streaming: boolean): string {
     // `length` solo fija el punto de partida al (re)activarse.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [active]);
-  if (!active) return text;
-  return text.slice(0, safeCut(text, length));
+  if (!active) return safe;
+  return safe.slice(0, safeCut(safe, length));
 }
 
 const markdownPlugins = [remarkGfm];

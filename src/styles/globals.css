@@ -21,10 +21,10 @@
 @import './decisions.css';
 @import './control-center.css';
 @import './activity-center.css';
-@import './duo.css';
 @import './mascot.css';
 @import './graphite.css';
 @import './dock.css';
+@import './stats-view.css';
 
 @theme {
   --font-sans: 'Geist Variable', 'Segoe UI Variable Text', 'Segoe UI', system-ui, sans-serif;

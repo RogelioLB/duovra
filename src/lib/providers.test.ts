@@ -1,14 +1,13 @@
 import { describe, expect, it } from 'vitest';
 import { AGENT_NAME } from './format';
-import { DUO_IDS, PROVIDERS, PROVIDER_IDS, RUNNABLE_IDS, isProviderId, isRunnable, perProvider } from './providers';
+import { PROVIDERS, PROVIDER_IDS, RUNNABLE_IDS, isProviderId, isRunnable, perProvider } from './providers';
 import { buildSeries, totals } from './stats';
 
 describe('registro de proveedores', () => {
-  it('declara claude, codex y google; los tres son ejecutables y Duo sigue sin Google', () => {
+  it('declara claude, codex y google; los tres son ejecutables', () => {
     expect([...PROVIDER_IDS]).toEqual(['claude', 'codex', 'google']);
     expect([...RUNNABLE_IDS]).toEqual(['claude', 'codex', 'google']);
     expect(isRunnable('google')).toBe(true);
-    expect([...DUO_IDS]).toEqual(['claude', 'codex']);
     expect(isProviderId('google')).toBe(true);
     expect(isProviderId('gemini')).toBe(false);
   });

@@ -9,11 +9,12 @@
 import type { TimelineItem } from './types';
 import { tr } from '../i18n';
 
-/** Herramientas de Claude Code que solo leen o buscan. */
-const READ_TOOLS = new Set(['Read', 'NotebookRead']);
-const SEARCH_TOOLS = new Set(['Grep', 'Glob', 'LS', 'ToolSearch']);
-const WEB_TOOLS = new Set(['WebFetch', 'WebSearch']);
-const EDIT_TOOLS = /^(Edit|Write|MultiEdit|NotebookEdit)$/;
+/** Herramientas de Claude Code y equivalentes de Google que solo leen, buscan o editan. */
+const READ_TOOLS = new Set(['Read', 'NotebookRead', 'read_file', 'view_file', 'view_file_outline', 'view_code_item', 'read_many_files']);
+const SEARCH_TOOLS = new Set(['Grep', 'Glob', 'LS', 'ToolSearch', 'grep_search', 'find_by_name', 'list_dir', 'list_directory', 'search_file_content', 'codebase_search']);
+const WEB_TOOLS = new Set(['WebFetch', 'WebSearch', 'search_web', 'web_search', 'read_url_content', 'read_url', 'web_fetch']);
+const COMMAND_TOOLS = new Set(['Bash', 'run_command', 'shell', 'bash', 'execute_command', 'terminal', 'run_shell_command']);
+const EDIT_TOOLS = /^(Edit|Write|MultiEdit|NotebookEdit|write_to_file|write_file|create_file|edit_file|replace_file_content|multi_replace_file_content|replace|multi_edit)$/;
 
 export type OperationKind = 'command' | 'read' | 'search' | 'edit' | 'web' | 'tool' | 'plan';
 
@@ -45,7 +46,7 @@ export function operationKind(item: TimelineItem): OperationKind | null {
       if (item.tool && SEARCH_TOOLS.has(item.tool)) return 'search';
       if (item.tool && WEB_TOOLS.has(item.tool)) return 'web';
       if (item.tool && EDIT_TOOLS.test(item.tool)) return 'edit';
-      if (item.tool === 'Bash') return 'command';
+      if (item.tool && COMMAND_TOOLS.has(item.tool)) return 'command';
       return 'tool';
     default:
       return null;
@@ -216,8 +217,8 @@ export function summarizeActivity(items: readonly TimelineItem[]): ActivitySumma
       for (const change of item.changes ?? []) files.add(change.path);
     } else if (kind === 'edit' && item.kind === 'tool' && item.status === 'completed') {
       const input = (item.input ?? {}) as Record<string, unknown>;
-      const path = input.file_path ?? input.notebook_path;
-      if (typeof path === 'string') files.add(path);
+      const path = input.file_path ?? input.notebook_path ?? input.TargetFile ?? input.AbsolutePath ?? input.path ?? input.Path ?? input.FilePath;
+      if (typeof path === 'string' && path) files.add(path);
     }
   }
   summary.files = files.size;
@@ -229,8 +230,8 @@ export function summarizeActivity(items: readonly TimelineItem[]): ActivitySumma
 function readPaths(item: TimelineItem): string[] {
   if (item.kind === 'tool') {
     const input = (item.input ?? {}) as Record<string, unknown>;
-    const path = input.file_path ?? input.notebook_path;
-    return typeof path === 'string' ? [path] : [];
+    const path = input.file_path ?? input.notebook_path ?? input.TargetFile ?? input.AbsolutePath ?? input.path ?? input.Path ?? input.FilePath;
+    return typeof path === 'string' && path ? [path] : [];
   }
   const paths = commandActions(item).map((a) => (a as { path?: unknown; name?: unknown }).path ?? (a as { name?: unknown }).name);
   return paths.length && paths.every((p) => typeof p === 'string') ? [...new Set(paths as string[])] : [];

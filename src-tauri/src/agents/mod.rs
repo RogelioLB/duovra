@@ -106,9 +106,6 @@ pub struct SendRequest {
     /// siguen bloqueando el envío.
     #[serde(skip)]
     pub ahead_of_queue: bool,
-    /// Interna (1.0.13): fase de una ejecución Duo. Nunca llega desde la interfaz ni se encola.
-    #[serde(skip)]
-    pub duo: Option<crate::duo::Binding>,
 }
 
 /// Destinos de `review/start` que admite el esquema de Codex 0.172.0.
@@ -269,7 +266,7 @@ pub struct RunState {
     last_flush: Option<Instant>,
     dirty_progress: bool,
     change_sequence: u64,
-    /// Último evento del proveedor (ms). Lo usa la vigilancia de inactividad de Duo (1.0.14).
+    /// Último evento del proveedor (ms).
     pub last_activity_ms: i64,
 }
 
@@ -283,6 +280,26 @@ impl RunState {
             if let (Some(dst), Some(src)) = (self.items[i].as_object_mut(), item.as_object()) {
                 for (k, v) in src {
                     if v.is_null() && dst.get(k).is_some_and(|x| !x.is_null()) {
+                        continue;
+                    }
+                    if k == "input" && v.is_object() {
+                        if let (Some(dst_in), Some(src_in)) = (dst.get_mut("input").and_then(Value::as_object_mut), v.as_object()) {
+                            for (ik, iv) in src_in {
+                                if !iv.is_null() || !dst_in.contains_key(ik) {
+                                    dst_in.insert(ik.clone(), iv.clone());
+                                }
+                            }
+                            continue;
+                        }
+                    }
+                    if k == "changes" && v.as_array().is_some_and(|arr| arr.is_empty() || arr.iter().all(|c| c.get("path").and_then(Value::as_str).unwrap_or("").is_empty()))
+                        && dst.get("changes").and_then(Value::as_array).is_some_and(|arr| arr.iter().any(|c| !c.get("path").and_then(Value::as_str).unwrap_or("").is_empty()))
+                    {
+                        continue;
+                    }
+                    if k == "command" && v.as_str().is_some_and(|s| s.is_empty() || s == "run_command")
+                        && dst.get("command").and_then(Value::as_str).is_some_and(|s| !s.is_empty() && s != "run_command")
+                    {
                         continue;
                     }
                     dst.insert(k.clone(), v.clone());
@@ -392,8 +409,6 @@ pub struct Run {
     pub review: Option<Value>,
     /// Comando del proveedor enviado tal cual (fase 5): texto exacto, sin contexto compartido.
     pub raw_prompt: Option<String>,
-    /// Fase Duo de este turno (1.0.13).
-    pub duo: Option<crate::duo::Binding>,
     pub state: Mutex<RunState>,
     /// Entrega del contexto compartido de este turno (preparado, enviado, confirmado).
     pub delivery: Mutex<shared_context::DeliveryTrack>,
@@ -477,8 +492,6 @@ pub struct Studio {
     pub(crate) claude_quota: claude_quota::Probe,
     /// Compactaciones nativas en curso por conversación, con propietario único.
     compactions: Mutex<HashMap<String, shared_context::CompactionOwner>>,
-    /// Coordinador de Duo Mode (1.0.13).
-    pub(crate) duo: crate::duo::Coordinator,
 }
 
 pub(crate) struct WorkspaceMutation<'a> {
@@ -497,7 +510,85 @@ fn grant_key(scope: &Value, session: &str, tool: &str, input: &Value) -> String 
     json!([scope, session, tool, input]).to_string()
 }
 
+/// Timeout estricto por proveedor para consultas de cuota en paralelo.
+pub const QUOTA_TIMEOUT: Duration = Duration::from_secs(5);
+
+/// Ejecuta en paralelo hasta tres consultas de cuota acotadas por `timeout`, de modo que
+/// un proveedor lento o colgado nunca bloquee a los demás.
+pub async fn refresh_providers_parallel<F1, F2, F3, T>(
+    timeout: Duration,
+    claude: F1,
+    codex: F2,
+    google: F3,
+) -> (Result<T>, Result<T>, Result<T>)
+where
+    F1: std::future::Future<Output = Result<T>>,
+    F2: std::future::Future<Output = Result<T>>,
+    F3: std::future::Future<Output = Result<T>>,
+{
+    async fn bounded<F, T>(timeout: Duration, fut: F) -> Result<T>
+    where
+        F: std::future::Future<Output = Result<T>>,
+    {
+        match tokio::time::timeout(timeout, fut).await {
+            Ok(res) => res,
+            Err(_) => Err(anyhow!("Tiempo de espera agotado al consultar la cuota")),
+        }
+    }
+    tokio::join!(bounded(timeout, claude), bounded(timeout, codex), bounded(timeout, google))
+}
+
 impl Studio {
+    /// Stale-while-revalidate: devuelve de inmediato las últimas cuotas cacheadas en SQLite y
+    /// refresca todos los proveedores en paralelo en segundo plano con timeout de `QUOTA_TIMEOUT`.
+    pub fn quota_refresh_all(
+        self: &Arc<Self>,
+        manual: bool,
+        codex_account_id: Option<String>,
+        codex_config_dir: Option<String>,
+    ) -> Value {
+        let cached_claude = self.db.get_setting("quota.claude").unwrap_or(Value::Null);
+        let cached_google = self.db.get_setting("quota.google").unwrap_or(Value::Null);
+        let codex_key = codex_config_dir.as_deref().unwrap_or("default");
+        let cached_codex = self
+            .db
+            .get_setting("quota.codex")
+            .and_then(|map| map.get(codex_key).and_then(|entry| entry.get("data")).cloned())
+            .unwrap_or(Value::Null);
+
+        let studio = Arc::clone(self);
+        tauri::async_runtime::spawn(async move {
+            let s_claude = Arc::clone(&studio);
+            let s_codex = Arc::clone(&studio);
+            let s_google = Arc::clone(&studio);
+            let codex_cfg = codex_config_dir.clone();
+            let (_c, codex_res, _g) = refresh_providers_parallel(
+                QUOTA_TIMEOUT,
+                async move { claude_quota::refresh(s_claude, manual).await },
+                async move { codex::rate_limits(&s_codex, codex_cfg).await },
+                async move { google::quota(&s_google).await },
+            )
+            .await;
+            if let Ok(data) = codex_res {
+                studio.emit(json!({
+                    "type": "rateLimits",
+                    "agent": "codex",
+                    "accountId": codex_account_id,
+                    "data": data,
+                }));
+            }
+        });
+
+        json!({
+            "cached": {
+                "claude": cached_claude,
+                "codex": cached_codex,
+                "google": cached_google,
+            },
+            "refreshing": true,
+        })
+    }
+
     pub fn new(app: AppHandle, db: Arc<Db>) -> Arc<Self> {
         Arc::new(Studio {
             app,
@@ -518,7 +609,6 @@ impl Studio {
             registry: capabilities::Registry::default(),
             claude_quota: claude_quota::Probe::default(),
             compactions: Mutex::new(HashMap::new()),
-            duo: crate::duo::Coordinator::default(),
         })
     }
 
@@ -540,12 +630,6 @@ impl Studio {
         if let Some(analytics)=self.app.try_state::<crate::telemetry::Telemetry>() {
             analytics.register_agent(child);
         }
-    }
-
-    /// La ejecución espera al usuario: una autorización o una pregunta/plan nativo abiertos.
-    pub fn run_waiting_user(&self, run_id: &str) -> bool {
-        self.approvals.lock().values().any(|p| p.run_id() == run_id)
-            || self.live.lock().values().any(|l| l.run_id == run_id)
     }
 
     pub fn run(&self, run_id: &str) -> Option<Arc<Run>> {
@@ -692,11 +776,6 @@ impl Studio {
         if self.compacting(&req.conversation_id) {
             return Err(anyhow!("Hay una compactación de contexto en curso en esta conversación. Espera a que termine."));
         }
-        // Una ejecución Duo sin terminar es la dueña de la conversación: solo sus fases pueden empezar
-        // turnos. Los envíos normales esperan en la cola (ver `conversation_free`).
-        if req.duo.is_none() && self.db.duo_blocks(&req.conversation_id) {
-            return Err(anyhow!("Hay una ejecución Duo en curso en esta conversación. Añade la instrucción a Duo o espera a que termine."));
-        }
         if req.purpose.is_some() && head.is_some() {
             return Err(anyhow!("Los resúmenes de memoria no se pueden encolar. Espera a que termine la ejecución actual."));
         }
@@ -720,12 +799,10 @@ impl Studio {
         }
         let (account_id, config_dir) = (target.account_id, target.config_dir);
         let stored = self.db.get_provider_session(&conv.id, &req.agent)?;
-        // Revisión Duo (1.0.14): sesión nueva, sin el contexto acumulado de la planificación.
-        let fresh = req.duo.as_ref().is_some_and(|d| d.fresh_session);
-        let session = stored.clone().filter(|s| s.account_id == account_id && !fresh);
+        let session = isolated_provider_session(stored.clone(), &req.agent, account_id.as_deref());
         // Bifurcación o importación pendiente (fase 3): la conversación aún no tiene sesión propia de este
         // agente y su origen permite bifurcar la sesión nativa de la que procede, con la misma cuenta.
-        let fork = if stored.is_none() && !fresh { pending_fork(&conv.origin["native"][&req.agent], account_id.as_deref()) } else { None };
+        let fork = if stored.is_none() { pending_fork(&conv.origin["native"][&req.agent], account_id.as_deref()) } else { None };
         if stored.is_none() && fork.is_none() && conv.origin["native"][&req.agent]["state"] == "pending" {
             // Otra cuenta: nunca se cambia de cuenta para bifurcar; se reconstruye el contexto.
             let _ = self.db.resolve_native_origin(&conv.id, &req.agent, "rebuilt", None, Some("otherAccount"));
@@ -752,12 +829,6 @@ impl Studio {
         let fresh_text;
         (user_text, fresh_text) = interact::plan_texts(user_text, approved.as_ref(), &req.agent, session.as_ref().map(|s| s.session_id.as_str()));
 
-        // Fases Duo (1.0.14): la transferencia ya contiene la solicitud, el plan, el informe y las
-        // evidencias. Los mensajes de la propia ejecución no se reenvían como historial compartido.
-        let shared_history = match &req.duo {
-            Some(duo) => crate::duo::without_run(&history, &duo.duo_id),
-            None => history.clone(),
-        };
         let (resume_plan, fresh_plan) = if resume_only {
             let plain = || context::ContextPlan {
                 prompt: req.text.clone(), note: json!({ "mode": "none" }),
@@ -765,7 +836,7 @@ impl Studio {
             };
             (Some(plain()), plain())
         } else {
-            self.context_plans(&conv, &req.agent, &shared_history, plan_session.as_ref(), &user_text, &fresh_text, &root)?
+            self.context_plans(&conv, &req.agent, &history, plan_session.as_ref(), &user_text, &fresh_text, &root)?
         };
         let mut provisional_note = resume_plan.as_ref().map(|p| p.note.clone()).unwrap_or(fresh_plan.note.clone());
         if let Some(purpose) = &req.purpose {
@@ -783,9 +854,6 @@ impl Studio {
         if let Some(plan) = &approved {
             provisional_note["approvedPlan"] = json!({ "id": plan.id, "version": plan.version, "agent": plan.agent });
         }
-        if let Some(duo) = &req.duo {
-            provisional_note["duo"] = json!({ "duoId": duo.duo_id, "phaseId": duo.phase_id, "kind": duo.kind, "display": duo.display });
-        }
 
         let Some((user_msg, assistant)) = self.db.start_messages(&req, head, &provisional_note, &attachments)? else {
             return Ok(None);
@@ -794,9 +862,7 @@ impl Studio {
             let _ = self.db.set_conversation_prefs(&conv.id, &req.agent, &req.model, req.effort.as_deref());
         }
         let _ = self.db.touch_conversation(&conv.id);
-        let title_source = if let Some(duo) = req.duo.as_ref() {
-            duo.display.as_str()
-        } else if req.text.trim().is_empty() {
+        let title_source = if req.text.trim().is_empty() {
             attachments.first().and_then(|file| file["name"].as_str()).unwrap_or_default()
         } else {
             &req.text
@@ -820,7 +886,6 @@ impl Studio {
             plan_mode: req.plans(),
             review: req.review.clone(),
             raw_prompt: req.provider_command.then(|| req.text.trim().to_owned()),
-            duo: req.duo.clone(),
             state: Mutex::new(RunState::default()),
             delivery: Mutex::new(shared_context::DeliveryTrack::new(&user_msg, resume_plan.as_ref(), &fresh_plan)),
             control: Mutex::new(Control::None),
@@ -844,7 +909,6 @@ impl Studio {
             "catalogResolved": capabilities::catalog_resolution(self, &run.agent, run.config_dir.as_deref(), &run.model),
             "requestedSpeed": run.speed, "requestedPermissions": run.permissions,
             "workMode": if run.plan_mode { "plan" } else { "build" },
-            "duo": run.duo.as_ref().map(|d| json!({ "duoId": d.duo_id, "phaseId": d.phase_id, "kind": d.kind })),
         }));
         self.runs.lock().insert(run.id.clone(), run.clone());
         self.conv_runs.lock().insert(conv.id.clone(), run.id.clone());
@@ -886,8 +950,8 @@ impl Studio {
             "runId": run.id, "conversationId": conv.id, "userMessage": user_msg,
             "assistantMessage": assistant, "renamedTitle": renamed,
         });
-        // Los encargos de la cola y las fases Duo no los inicia la interfaz: se anuncian como evento.
-        if head.is_some() || run.duo.is_some() {
+        // Los encargos de la cola no los inicia la interfaz: se anuncian como evento.
+        if head.is_some() {
             let mut event = started.clone();
             event["type"] = json!("started");
             self.emit(event);
@@ -1002,15 +1066,19 @@ impl Studio {
     }
 
     pub fn set_usage(&self, run: &Run, usage: Value) {
-        {
+        let compacted = run.delivery.lock().compacted;
+        let merged = {
             let mut state = run.state.lock();
-            if run.is_finished() || state.usage == usage { return; }
-            state.usage = usage.clone();
-            if let Err(err) = self.db.checkpoint_metrics(&run.message_id, &usage) {
+            if run.is_finished() { return; }
+            let merged = merge_live_usage(&state.usage, usage, compacted);
+            if state.usage == merged { return; }
+            state.usage = merged.clone();
+            if let Err(err) = self.db.checkpoint_metrics(&run.message_id, &merged) {
                 eprintln!("No se pudo guardar el uso de la ejecución: {err}");
             }
-        }
-        self.emit(json!({ "type": "usage", "runId": run.id, "conversationId": run.conversation_id, "usage": usage }));
+            merged
+        };
+        self.emit(json!({ "type": "usage", "runId": run.id, "conversationId": run.conversation_id, "usage": merged }));
         self.insights_changed(run);
     }
 
@@ -1347,10 +1415,7 @@ impl Studio {
             "status": status, "message": msg,
         }));
         self.queue_changed(&run.conversation_id);
-        if let Some(binding) = run.duo.clone() {
-            // El coordinador avanza fuera de lifecycle (lo necesitará para iniciar la fase siguiente).
-            crate::duo::phase_finished(self.clone(), binding, run.message_id.clone(), status.to_owned());
-        } else if status == "done" {
+        if status == "done" {
             let context_tokens = msg.usage["contextTokens"].as_i64().filter(|n| *n > 0);
             if self.should_auto_compact_after_turn(
                 &run.conversation_id,
@@ -1374,39 +1439,6 @@ impl Studio {
             }
         }
         true
-    }
-
-    // ---------- Duo Mode (1.0.13) ----------
-
-    /// Inicia el turno de una fase Duo con la cuenta congelada al empezar la ejecución.
-    pub(crate) fn start_duo_run(self: &Arc<Self>, req: SendRequest, target: queue::ProviderTarget) -> Result<Value> {
-        if req.duo.is_none() {
-            bail!("Solo una fase Duo usa este inicio.");
-        }
-        let _gate = self.lifecycle.lock();
-        self.start_run_for(req, None, None, target)?.ok_or_else(|| anyhow!("No se pudo iniciar la fase."))
-    }
-
-    /// Una ejecución Duo nueva (o una revisión repetida) necesita la conversación libre: sin turnos,
-    /// preparaciones, intervenciones, compactaciones ni encargos en la cola.
-    pub(crate) fn duo_conversation_ready(&self, cid: &str) -> Result<()> {
-        let _gate = self.lifecycle.lock();
-        self.ensure_workspace_available(&self.db.get_conversation(cid)?.project_id)?;
-        if self.conv_runs.lock().contains_key(cid) || self.preparing.lock().contains(cid) || self.steering.lock().contains(cid) || self.compacting(cid) {
-            bail!("Hay un agente trabajando en esta conversación. Espera a que termine o detenlo.");
-        }
-        let queue = self.db.queue(cid)?;
-        if !queue.entries.is_empty() {
-            bail!("La conversación tiene encargos en la cola. Envíalos o retíralos antes de usar Duo Mode.");
-        }
-        Ok(())
-    }
-
-    /// La ejecución Duo terminó: la cola de la conversación puede continuar.
-    pub(crate) fn duo_released(self: &Arc<Self>, cid: &str) {
-        let _gate = self.lifecycle.lock();
-        self.queue_changed(cid);
-        self.kick_queue(cid);
     }
 
     pub fn shutdown(&self) {
@@ -1594,6 +1626,45 @@ pub struct NativeFork {
     pub last_seq: i64,
 }
 
+/// Evita que eventos intermedios con `0`, `null` o deltas parciales reduzcan el medidor de ventana
+/// de contexto o borren `contextWindow`/`sessionId` dentro del mismo turno no compactado.
+pub(crate) fn merge_live_usage(prev: &Value, mut next: Value, compacted: bool) -> Value {
+    if !next.is_object() || !prev.is_object() {
+        return next;
+    }
+    if !compacted {
+        let prev_ctx = insights::number(&prev["contextTokens"]).filter(|n| *n > 0);
+        let next_ctx = insights::number(&next["contextTokens"]).filter(|n| *n > 0);
+        if let Some(p) = prev_ctx {
+            if next_ctx.is_none_or(|n| n < p) {
+                next["contextTokens"] = json!(p);
+            }
+        }
+    }
+    if insights::number(&next["contextWindow"]).filter(|n| *n > 0).is_none() {
+        if let Some(w) = insights::number(&prev["contextWindow"]).filter(|n| *n > 0) {
+            next["contextWindow"] = json!(w);
+        }
+    }
+    if insights::number(&next["maxOutputTokens"]).filter(|n| *n > 0).is_none() && !prev["maxOutputTokens"].is_null() {
+        next["maxOutputTokens"] = prev["maxOutputTokens"].clone();
+    }
+    if next["sessionId"].as_str().is_none_or(|s| s.is_empty()) && prev["sessionId"].as_str().is_some_and(|s| !s.is_empty()) {
+        next["sessionId"] = prev["sessionId"].clone();
+    }
+    next
+}
+
+/// Garantiza que la sesión nativa recuperada pertenece exclusivamente al proveedor solicitado
+/// y a su cuenta activa, evitando enviar un `session_id` nativo a otro CLI distinto.
+pub fn isolated_provider_session(
+    stored: Option<crate::db::ProviderSession>,
+    agent: &str,
+    account_id: Option<&str>,
+) -> Option<crate::db::ProviderSession> {
+    stored.filter(|s| s.agent == agent && s.account_id.as_deref() == account_id && !s.session_id.trim().is_empty())
+}
+
 /// Lee `origin.native.<agente>`: solo una bifurcación pendiente con la misma cuenta.
 pub fn pending_fork(plan: &Value, account_id: Option<&str>) -> Option<NativeFork> {
     if plan["state"] != "pending" || plan["accountId"].as_str() != account_id {
@@ -1698,7 +1769,7 @@ mod tests {
         SendRequest {
             conversation_id: "c".into(), agent: agent.into(), model: "m".into(), effort: None, text: "/review".into(),
             attachments: vec![], speed: None, permissions: None, purpose: None, work_mode: None, approved_plan: None,
-            review: None, provider_command: false, ahead_of_queue: false, duo: None,
+            review: None, provider_command: false, ahead_of_queue: false,
         }
     }
 
@@ -1859,5 +1930,70 @@ mod tests {
         assert!(matches!(analytics_model("google", "partner-custom-1"), AnalyticsModel::GoogleOther));
         assert!(is_quota_error_text("HTTP 429: usageLimitExceeded"));
         assert!(!is_quota_error_text("Connection reset by peer"));
+    }
+
+    #[test]
+    fn aislamiento_estricto_de_sesion_nativa_por_proveedor() {
+        let claude_sess = crate::db::ProviderSession {
+            conversation_id: "conv-1".into(),
+            agent: "claude".into(),
+            session_id: "sess-claude-1".into(),
+            last_seq: 4,
+            account_id: Some("acct-1".into()),
+            uncertain_seq: None,
+            native_context: json!({}),
+        };
+        assert!(isolated_provider_session(Some(claude_sess.clone()), "codex", Some("acct-1")).is_none());
+        assert!(isolated_provider_session(Some(claude_sess.clone()), "google", Some("acct-1")).is_none());
+        assert!(isolated_provider_session(Some(claude_sess.clone()), "claude", Some("acct-2")).is_none());
+
+        let blank_sess = crate::db::ProviderSession { session_id: "   ".into(), ..claude_sess.clone() };
+        assert!(isolated_provider_session(Some(blank_sess), "claude", Some("acct-1")).is_none());
+
+        let matched = isolated_provider_session(Some(claude_sess), "claude", Some("acct-1"));
+        assert_eq!(matched.map(|s| s.session_id), Some("sess-claude-1".into()));
+    }
+
+    #[test]
+    fn merge_live_usage_evita_sobrescrituras_a_la_baja_en_streaming() {
+        let prev = json!({
+            "contextTokens": 48_000,
+            "contextWindow": 200_000,
+            "maxOutputTokens": 16_000,
+            "sessionId": "s-1"
+        });
+        // Evento parcial con 0 y sin contextWindow/sessionId: conserva valores anteriores
+        let drop_zero = merge_live_usage(&prev, json!({ "contextTokens": 0, "outputTokens": 120 }), false);
+        assert_eq!(drop_zero["contextTokens"], 48_000);
+        assert_eq!(drop_zero["contextWindow"], 200_000);
+        assert_eq!(drop_zero["sessionId"], "s-1");
+
+        // Evento con valor inferior: no retrocede salvo compactación
+        let lower = merge_live_usage(&prev, json!({ "contextTokens": 1_200 }), false);
+        assert_eq!(lower["contextTokens"], 48_000);
+
+        // Con compactación explícita sí puede descender
+        let compacted = merge_live_usage(&prev, json!({ "contextTokens": 12_000 }), true);
+        assert_eq!(compacted["contextTokens"], 12_000);
+    }
+
+    #[tokio::test]
+    async fn cuotas_en_paralelo_no_bloquean_proveedores_rapidos() {
+        let t0 = Instant::now();
+        let (c, x, g) = refresh_providers_parallel(
+            Duration::from_millis(120),
+            async { Ok(json!({ "ok": "claude" })) },
+            async {
+                tokio::time::sleep(Duration::from_millis(500)).await;
+                Ok(json!({ "ok": "codex" }))
+            },
+            async { Ok(json!({ "ok": "google" })) },
+        )
+        .await;
+        let elapsed = t0.elapsed();
+        assert!(elapsed < Duration::from_millis(320), "tardó demasiado: {elapsed:?}");
+        assert_eq!(c.unwrap()["ok"], "claude");
+        assert!(x.is_err(), "el proveedor lento debe expirar por timeout");
+        assert_eq!(g.unwrap()["ok"], "google");
     }
 }

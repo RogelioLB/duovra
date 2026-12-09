@@ -374,12 +374,7 @@ fn setting_allowed(key: &str, value: &Value) -> bool {
         "appearance.intensity" | "appearance.hue" | "appearance.backdrop" |
         // Preferencias visuales de Ajustes → Apariencia (el recorrido nativo usa el grupo de densidad).
         "ui.density" | "ui.contrast" | "ui.readingSize" | "appearance.mascots" |
-        "composer.fast" => value.is_null() || value.is_string() || value.is_boolean() || value.is_number(),
-        // Duo Mode (1.0.13): solo la forma que escribe Ajustes → Duo Mode. Los modelos se validan
-        // después contra el catálogo de los fixtures; ninguna clave toca rutas, cuentas ni permisos.
-        "duo.modality" | "duo.approval" => value.is_null() || value.is_string(),
-        "duo.maxCycles" | "duo.maxMinutes" | "duo.maxRetries" | "duo.tokenBudget" => value.is_null() || value.is_number(),
-        "experimental.duo" => value.is_null() || value.is_boolean(),
+        "links.openInWorkbench" | "composer.fast" => value.is_null() || value.is_string() || value.is_boolean() || value.is_number(),
         // Live Preview recuerda dirección y recientes por espacio: solo el servidor loopback del
         // lanzador y nunca un comando de desarrollo (en QA no se ejecuta ninguno).
         "ui.livePreview" => value.is_null() || value.as_object().is_some_and(|spaces| spaces.len() <= 8 && spaces.values().all(lp_space)),
@@ -389,9 +384,6 @@ fn setting_allowed(key: &str, value: &Value) -> bool {
             "attempted" => v.is_boolean(),
             _ => false,
         })),
-        "duo.architect" | "duo.builder" | "duo.reviewer" => value.is_null() || duo_role(value),
-        "duo.fallback" => value.is_null() || value.as_object().is_some_and(|o| o.iter()
-            .all(|(k, v)| matches!(k.as_str(), "architect" | "builder" | "reviewer") && (v.is_null() || duo_role(v)))),
         _ => false,
     }
 }
@@ -407,24 +399,10 @@ fn lp_space(value: &Value) -> bool {
     }))
 }
 
-/// Papel de Duo: proveedor conocido y modelo/esfuerzo cortos, sin rutas ni permisos.
-fn duo_role(value: &Value) -> bool {
-    duo_role_fields(value, true)
-}
-fn duo_role_fields(value: &Value, providers: bool) -> bool {
-    let short = |v: &Value| v.as_str().is_some_and(|s| !s.is_empty() && s.len() <= 80);
-    value.as_object().is_some_and(|o| o.keys().all(|k| matches!(k.as_str(), "model" | "effort" | "agent" | "fallback") || providers && k == "providers")
-        && o.get("model").is_some_and(|m| m.as_str().is_some_and(|s| s.len() <= 80))
-        && o.get("agent").is_none_or(|a| a.is_null() || matches!(a.as_str(),Some("claude" | "codex")))
-        && o.get("effort").is_none_or(|e| e.is_null() || short(e))
-        && o.get("fallback").is_none_or(|f| f.is_null() || f.as_object().is_some_and(|fields| !fields.contains_key("fallback") && !fields.contains_key("providers")) && duo_role_fields(f, false))
-        && o.get("providers").is_none_or(|p| providers && p.as_object().is_some_and(|profiles| profiles.iter().all(|(agent,cfg)| matches!(agent.as_str(),"claude" | "codex") && duo_role_fields(cfg, false)))))
-}
-
 fn allowed(command: &str) -> bool {
     matches!(command,
         "qa_attestation" | "qa_ready" | "qa_activate" | "bootstrap" | "distribution_info" | "detect_agents" |
-        "agent_models" | "agent_capabilities" | "agent_account" | "codex_rate_limits" | "claude_quota_refresh" | "tool_artifact_read" |
+        "agent_models" | "agent_capabilities" | "stats_overview" | "agent_account" | "codex_rate_limits" | "claude_quota_refresh" | "tool_artifact_read" |
         "create_conversation" | "rename_conversation" | "delete_conversation" |
         "list_messages" | "search_conversations" | "set_draft" | "set_draft_attachments" |
         "set_conversation_prefs" | "set_conversation_permissions" | "set_conversation_work_mode" |
@@ -441,8 +419,7 @@ fn allowed(command: &str) -> bool {
         "live_preview_open" | "live_preview_bounds" | "live_preview_action" | "live_preview_close" |
         "live_preview_clear" | "live_preview_inspect" | "live_preview_select_relative" |
         "live_preview_port_open" | "live_preview_focus_main" | "live_preview_capture" |
-        "workspace_list" | "workspace_catalog" | "workspace_read" | "workspace_git_status" | "workspace_git_diff" |
-        "duo_start" | "duo_action" | "duo_list" | "duo_recent" | "set_conversation_duo")
+        "workspace_list" | "workspace_catalog" | "workspace_read" | "workspace_git_status" | "workspace_git_diff")
 }
 
 /// Dirección de Live Preview admitida en la QA aislada: `http://127.0.0.1:<puerto>`, sin credenciales.
@@ -776,11 +753,9 @@ mod tests {
         assert!(setting_allowed("accounts.active.codex", &Value::Null));
         assert!(!setting_allowed("accounts.active.codex", &json!("qa-claude-a")));
         assert!(!setting_allowed("agents.codex.path", &json!("personal.exe")));
-        // Duo Mode: comandos propios y ajustes con su forma exacta; nada más.
-        for cmd in ["duo_start", "duo_action", "duo_list", "duo_recent", "set_conversation_duo"] { assert!(allowed(cmd), "{cmd}"); }
-        assert!(setting_allowed("duo.architect", &json!({ "model": "haiku", "effort": "medium" })));
-        assert!(setting_allowed("duo.builder", &json!({ "model": "gpt-6-luna", "effort": null })));
-        assert!(setting_allowed("duo.fallback", &json!({ "reviewer": { "model": "haiku" } })));
+        // Duo Mode se retiró en 1.0.20: ni sus comandos ni sus ajustes pasan el aislamiento.
+        for cmd in ["duo_start", "duo_action", "duo_list", "duo_recent", "set_conversation_duo"] { assert!(!allowed(cmd), "{cmd}"); }
+        for key in ["duo.architect", "duo.maxCycles", "experimental.duo"] { assert!(!setting_allowed(key, &json!(null)), "{key}"); }
         assert!(setting_allowed("ui.density", &json!("compact")) && !setting_allowed("ui.density", &json!({ "x": 1 })));
         let lp = |url: &str, command: &str| json!({ "qa-project": { "url": url, "command": command,
             "viewport": { "mode": "fill", "device": "desktop", "width": 1440, "height": 900, "landscape": false, "scale": "fit" }, "recent": [url] } });
@@ -791,14 +766,6 @@ mod tests {
         assert!(setting_allowed("report.draft", &json!({ "title": "t", "description": "", "steps": "", "expected": "", "category": "funcional", "id": "x", "attempted": false })));
         assert!(!setting_allowed("report.draft", &json!({ "title": "t", "consent": true })));
         assert!(!setting_allowed("report.draft", &json!({ "title": { "x": 1 } })));
-        assert!(setting_allowed("duo.maxCycles", &json!(3)) && setting_allowed("duo.modality", &json!("autonomous")));
-        assert!(setting_allowed("experimental.duo", &json!(true)) && setting_allowed("experimental.duo", &json!(false)));
-        assert!(!setting_allowed("experimental.duo", &json!("true")));
-        for (key, value) in [("duo.architect", json!({ "model": "haiku", "path": "x.exe" })), ("duo.architect", json!("haiku")),
-            ("duo.builder", json!({ "effort": "high" })), ("duo.fallback", json!({ "other": { "model": "x" } })),
-            ("duo.maxCycles", json!("3")), ("duo.unknown", json!(1))] {
-            assert!(!setting_allowed(key, &value), "{key} {value}");
-        }
         for cmd in ["bootstrap", "set_setting", "submit_message", "detect_agents"] {
             assert!(!before_activation(cmd));
         }
