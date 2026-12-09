@@ -2,6 +2,24 @@
 
 All notable changes to Duovra are documented here. Older entries keep their original language.
 
+## 1.0.21
+
+**Clarity**
+
+### Español
+
+- **Cuotas automáticas.** Las cuotas se actualizan solas al terminar o detener un turno, al volver a la ventana si la lectura tiene más de 15 segundos y cada 45 segundos mientras la ventana está visible. Cada proveedor se consulta en paralelo y por separado: si una lectura automática falla, se conserva el último valor válido y se reintenta en silencio. Un clic en el orbe fuerza una lectura nueva y el tooltip indica la antigüedad del dato.
+- **Cuotas más ligeras.** Cada proveedor tiene un límite de 4,5 segundos y las lecturas de menos de 10 segundos se reutilizan sin volver a arrancar `claude` ni `agy`. Codex muestra al instante su última cuota guardada.
+- **Estadísticas rediseñadas.** Estadísticas ocupa todo el ancho de la ventana. El importe principal es el coste real con caché y el ahorro aparece como dato secundario. Incluye indicadores con minigráfica, barras diarias con eje en dólares, leyenda interactiva y detalle por día, un gráfico circular por proveedor y una tabla por modelo con su tasa de éxito.
+- **Ajustes en nueve bloques.** Los Ajustes se organizan en nueve bloques temáticos con un índice agrupado. Los enlaces a las secciones anteriores siguen llevando a su nuevo lugar.
+
+### English
+
+- **Automatic quotas.** Quotas now refresh on their own when a turn finishes or is stopped, when you return to the window and the reading is older than 15 seconds, and every 45 seconds while the window is visible. Each provider is queried in parallel and independently: if an automatic reading fails, the last valid value is kept and retried silently. Clicking the orb forces a fresh reading and the tooltip shows how old the data is.
+- **Lighter quotas.** Each provider has a 4.5-second limit and readings under 10 seconds old are reused without launching `claude` or `agy` again. Codex shows its last saved quota instantly.
+- **Redesigned Statistics.** Statistics now spans the full window width. The headline figure is the real cost including cache, with savings shown as a secondary figure. It adds KPIs with sparklines, daily bars with a dollar axis, an interactive legend and per-day details, a donut chart by provider and a per-model table with its success rate.
+- **Settings in nine groups.** Settings are organized into nine themed groups with a grouped index. Links to the previous sections still lead to their new place.
+
 ## 1.0.20
 
 **Continuity**

@@ -43,8 +43,8 @@ const VERSION: &str = env!("CARGO_PKG_VERSION");
 // Las versiones publicadas cuyos datos pueden seguir en el equipo al actualizar, y la actual.
 // Sin 1.0.13 aquí, la migración del esquema 2 (que etiqueta desde el 01/12 como 1.0.13) los borraría;
 // sin 1.0.14, la purga del arranque de 1.0.15 borraría lo que 1.0.14 dejó pendiente de enviar; y lo
-// mismo ocurre con 1.0.15 a 1.0.18 al actualizar a 1.0.19, y con 1.0.19 al actualizar a 1.0.20.
-const ACCEPTED_VERSIONS: [&str; 9] = ["1.0.12", "1.0.13", "1.0.14", "1.0.15", "1.0.16", "1.0.17", "1.0.18", "1.0.19", "1.0.20"];
+// mismo ocurre con 1.0.15 a 1.0.18 al actualizar a 1.0.19, con 1.0.19 al actualizar a 1.0.20 y con 1.0.20 al actualizar a 1.0.21.
+const ACCEPTED_VERSIONS: [&str; 10] = ["1.0.12", "1.0.13", "1.0.14", "1.0.15", "1.0.16", "1.0.17", "1.0.18", "1.0.19", "1.0.20", "1.0.21"];
 // El esquema v2 no registraba la versión por fila. Conservamos las aportaciones con este
 // corte por día UTC, que aproxima la versión desde la publicación de 1.0.13.
 const LEGACY_V2_SPLIT_DAY: &str = "2026-12-01";
@@ -605,9 +605,9 @@ impl Store {
     }
     fn prune_aggregates(db: &Connection) -> Result<()> {
         // Incluso con cambios arbitrarios del reloj, la cola mantiene una cota absoluta.
-        let [v12, v13, v14, v15, v16, v17, v18, v19, v20] = ACCEPTED_VERSIONS;
-        db.execute("DELETE FROM aggregates WHERE day<?1 OR day>?2 OR version NOT IN (?3,?4,?5,?6,?7,?8,?9,?10,?11,?12)",
-            params![utc_day(1-LIVE_DAYS), utc_day(0), v12, v13, v14, v15, v16, v17, v18, v19, v20, VERSION])?;
+        let [v12, v13, v14, v15, v16, v17, v18, v19, v20, v21] = ACCEPTED_VERSIONS;
+        db.execute("DELETE FROM aggregates WHERE day<?1 OR day>?2 OR version NOT IN (?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13)",
+            params![utc_day(1-LIVE_DAYS), utc_day(0), v12, v13, v14, v15, v16, v17, v18, v19, v20, v21, VERSION])?;
         Ok(())
     }
     #[cfg_attr(not(test), allow(dead_code))]

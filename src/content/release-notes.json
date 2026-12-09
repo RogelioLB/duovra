@@ -2,6 +2,55 @@
   "$comment": "Fuente única de las notas de versión (es/en). Genera CHANGELOG.md con scripts/release/release-notes.mjs write.",
   "releases": [
     {
+      "version": "1.0.21",
+      "title": {
+        "es": "Clarity",
+        "en": "Clarity"
+      },
+      "items": [
+        {
+          "title": {
+            "es": "Cuotas automáticas.",
+            "en": "Automatic quotas."
+          },
+          "body": {
+            "es": "Las cuotas se actualizan solas al terminar o detener un turno, al volver a la ventana si la lectura tiene más de 15 segundos y cada 45 segundos mientras la ventana está visible. Cada proveedor se consulta en paralelo y por separado: si una lectura automática falla, se conserva el último valor válido y se reintenta en silencio. Un clic en el orbe fuerza una lectura nueva y el tooltip indica la antigüedad del dato.",
+            "en": "Quotas now refresh on their own when a turn finishes or is stopped, when you return to the window and the reading is older than 15 seconds, and every 45 seconds while the window is visible. Each provider is queried in parallel and independently: if an automatic reading fails, the last valid value is kept and retried silently. Clicking the orb forces a fresh reading and the tooltip shows how old the data is."
+          }
+        },
+        {
+          "title": {
+            "es": "Cuotas más ligeras.",
+            "en": "Lighter quotas."
+          },
+          "body": {
+            "es": "Cada proveedor tiene un límite de 4,5 segundos y las lecturas de menos de 10 segundos se reutilizan sin volver a arrancar `claude` ni `agy`. Codex muestra al instante su última cuota guardada.",
+            "en": "Each provider has a 4.5-second limit and readings under 10 seconds old are reused without launching `claude` or `agy` again. Codex shows its last saved quota instantly."
+          }
+        },
+        {
+          "title": {
+            "es": "Estadísticas rediseñadas.",
+            "en": "Redesigned Statistics."
+          },
+          "body": {
+            "es": "Estadísticas ocupa todo el ancho de la ventana. El importe principal es el coste real con caché y el ahorro aparece como dato secundario. Incluye indicadores con minigráfica, barras diarias con eje en dólares, leyenda interactiva y detalle por día, un gráfico circular por proveedor y una tabla por modelo con su tasa de éxito.",
+            "en": "Statistics now spans the full window width. The headline figure is the real cost including cache, with savings shown as a secondary figure. It adds KPIs with sparklines, daily bars with a dollar axis, an interactive legend and per-day details, a donut chart by provider and a per-model table with its success rate."
+          }
+        },
+        {
+          "title": {
+            "es": "Ajustes en nueve bloques.",
+            "en": "Settings in nine groups."
+          },
+          "body": {
+            "es": "Los Ajustes se organizan en nueve bloques temáticos con un índice agrupado. Los enlaces a las secciones anteriores siguen llevando a su nuevo lugar.",
+            "en": "Settings are organized into nine themed groups with a grouped index. Links to the previous sections still lead to their new place."
+          }
+        }
+      ]
+    },
+    {
       "version": "1.0.20",
       "title": {
         "es": "Continuity",
