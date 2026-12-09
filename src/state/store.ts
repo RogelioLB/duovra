@@ -161,8 +161,9 @@ interface State {
   /** Estado de Git de cada worktree, leído bajo demanda. */
   worktreeStatus: Record<string, WorktreeStatus>;
   /** Texto preparado para el compositor de una conversación (p. ej. la integración de un worktree). */
-  composerInject: { conversationId: string; text: string; nonce: number } | null;
-  injectDraft: (conversationId: string, text: string) => void;
+  composerInject: { conversationId: string; text: string; nonce: number; inline?: boolean } | null;
+  /** `inline`: se añade en la misma línea (menciones `@ruta`), sin párrafo nuevo. */
+  injectDraft: (conversationId: string, text: string, inline?: boolean) => void;
   /** Petición a la interfaz del compositor (fase 5): abrir un selector o un panel desde un comando o un error. */
   composerRequest: { conversationId: string; kind: ComposerRequestKind; nonce: number } | null;
   requestComposer: (conversationId: string, kind: ComposerRequestKind) => void;
@@ -561,8 +562,8 @@ export const useStore = create<State>((set, get) => ({
   gitProjects: [],
   worktreeStatus: {},
   composerInject: null,
-  injectDraft(conversationId, text) {
-    set((s) => ({ composerInject: { conversationId, text, nonce: (s.composerInject?.nonce ?? 0) + 1 } }));
+  injectDraft(conversationId, text, inline) {
+    set((s) => ({ composerInject: { conversationId, text, inline, nonce: (s.composerInject?.nonce ?? 0) + 1 } }));
   },
   composerRequest: null,
   requestComposer(conversationId, kind) {

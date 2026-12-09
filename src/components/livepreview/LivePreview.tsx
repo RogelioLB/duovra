@@ -1,21 +1,23 @@
 import {
-  Activity, ArrowLeft, ArrowRight, Camera, ExternalLink, Globe, Images, Laptop, Maximize2, Minimize2, Monitor,
-  MousePointerClick, Network, PictureInPicture2, Play, RotateCcw, RotateCw, ScrollText, Server, ShieldCheck,
-  Smartphone, Tablet, TriangleAlert, X,
+  Activity, ArrowLeft, ArrowRight, Bug, Camera, ExternalLink, Images, Laptop, Maximize2, Minimize2, Monitor,
+  MousePointerClick, Network, PictureInPicture2, RefreshCcwDot, RotateCcw, RotateCw, ScrollText, Server,
+  SlidersHorizontal, Smartphone, Tablet, TriangleAlert, X,
 } from 'lucide-react';
-import { lazy, Suspense, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from 'react';
+import { lazy, Suspense, useEffect, useLayoutEffect, useRef, useState, type ReactNode, type RefObject } from 'react';
 import { createPortal } from 'react-dom';
 import { useStore } from '../../state/store';
 import { useLivePreview, type Drawer } from '../../state/livePreview';
-import { spaceOf } from '../../lib/worktrees';
 import { errorText } from '../../lib/ipc';
 import {
-  DEVICES, detectedUrls, fitViewport, isLocalUrl, loadErrorText, lpApi, normalizeAddress, portOf, shortUrl,
+  DEVICES, fitViewport, isLocalUrl, loadErrorText, lpApi, portOf, resolveAddress, shortUrl,
   type Bounds, type LpNotice, type Viewport,
 } from '../../lib/livePreview';
+import { openFileTab } from '../chat/Markdown';
+import { Omnibox } from './Omnibox';
+import { PreviewStart } from './PreviewStart';
+import { useAutoReload } from './autoReload';
 import { confirmDialog } from '../ui/Dialog';
 import { ensurePreviewEvents } from './previewEvents';
-import { serverCandidates } from './serverCandidates';
 import { isolatePreviewFocus } from './previewFocus';
 import { getLocale, tr, useTr } from '../../i18n';
 import '../../styles/live-preview.css';
@@ -81,7 +83,7 @@ function PreviewSurface({ space, expanded }: { space: string; expanded: boolean 
   const frame = useRef<HTMLDivElement>(null);
   const stage = useRef<HTMLDivElement>(null);
   const [room, setRoom] = useState({ width: 0, height: 0 });
-  const [responsive, setResponsive] = useState(config.viewport.mode === 'device');
+  const [responsive, setResponsive] = useState(false);
   const [busy, setBusy] = useState(false);
   const [failure, setFailure] = useState<string | null>(null);
   // Solo cuenta el último intento de apertura: uno anterior que termina tarde no pisa su estado.
@@ -122,6 +124,7 @@ function PreviewSurface({ space, expanded }: { space: string; expanded: boolean 
   }, [device]);
 
   useNativeView(space, frame, open && !detached && !loadError && !retrying, device, fitted.scale, expanded);
+  useAutoReload(space, open && !!config.autoReload);
 
   // Esc sale del inspector o de la vista ampliada antes de cerrar Workbench.
   useEffect(() => {
@@ -146,11 +149,17 @@ function PreviewSurface({ space, expanded }: { space: string; expanded: boolean 
 
   /** Abre o navega. Devuelve si la orden se aceptó (la carga sigue en la página). */
   const navigate = async (raw: string, external = false): Promise<boolean> => {
-    const url = normalizeAddress(raw);
-    if (!url) {
-      toast(tr('Escribe una dirección completa, por ejemplo localhost:5173.'), 'error');
+    const intent = resolveAddress(raw);
+    if (!intent) {
+      toast(tr('Live Preview solo abre direcciones http o https, puertos locales y archivos .html del proyecto.'), 'error');
       return false;
     }
+    if (intent.kind === 'file') {
+      // Un .html del proyecto se abre en su vista renderizada aislada de Workbench (sin servidor).
+      openFileTab(intent.path, undefined, true);
+      return true;
+    }
+    const url = intent.url;
     const b = bounds();
     if (!b) return false;
     const mine = ++attempt.current;
@@ -213,9 +222,10 @@ function PreviewSurface({ space, expanded }: { space: string; expanded: boolean 
 
   return (
     <div className="lp-root" data-expanded={expanded || undefined}>
-      <NavBar space={space} url={config.url} recent={config.recent} open={open} busy={busy} navigate={navigate} close={close} />
-      {open && <ToolStrip space={space} drawer={drawer} toggleDrawer={toggleDrawer} responsive={responsive}
-        setResponsive={(on) => { setResponsive(on); setViewport({ mode: on ? 'device' : 'fill' }); }} />}
+      <NavBar space={space} url={config.url} open={open} busy={busy} navigate={navigate} close={close} />
+      {open && <ToolStrip space={space} drawer={drawer} toggleDrawer={toggleDrawer} responsive={responsive} viewport={viewport}
+        room={room} fitted={fitted} setViewport={setViewport} autoReload={!!config.autoReload}
+        setResponsive={(on) => setResponsive(on)} />}
       {open && responsive && <ResponsiveBar viewport={viewport} fitted={fitted} set={setViewport}
         mobile={!!live?.mobile} setMobile={(on) => void lpApi.emulate(space, on).catch((e) => toast(errorText(e), 'error'))} />}
       <Notices space={space} notices={live?.notices ?? []} />
@@ -223,7 +233,7 @@ function PreviewSurface({ space, expanded }: { space: string; expanded: boolean 
         <div ref={frame} className="lp-frame"
           style={device ? { width: Math.round(fitted.width * fitted.scale), height: Math.round(fitted.height * fitted.scale) } : undefined}>
           {detached ? <DetachedNote space={space} />
-            : !open ? <EmptyState space={space} url={config.url} recent={config.recent} navigate={navigate} failure={failure} busy={busy} />
+            : !open ? <PreviewStart space={space} navigate={navigate} failure={failure} busy={busy} />
               : (loadError || retrying) && <LoadError space={space} code={loadError} url={live?.nav?.url || config.url} retrying={retrying}
                 retry={() => {
                   setRetrySeq(live?.seq ?? 0);
@@ -336,12 +346,11 @@ function placeToasts(b: Bounds | null) {
   }
 }
 
-function NavBar({ space, url, recent, open, busy, navigate, close }: {
-  space: string; url: string; recent: string[]; open: boolean; busy: boolean;
+function NavBar({ space, url, open, busy, navigate, close }: {
+  space: string; url: string; open: boolean; busy: boolean;
   navigate: (url: string) => Promise<boolean>; close: () => Promise<void>;
 }) {
   const nav = useLivePreview((s) => s.live[space]?.nav);
-  const input = useRef<HTMLInputElement>(null);
   const expanded = useLivePreview((s) => s.expanded);
   const setExpanded = useLivePreview((s) => s.setExpanded);
   const toast = useStore((s) => s.toast);
@@ -349,11 +358,11 @@ function NavBar({ space, url, recent, open, busy, navigate, close }: {
   const [draft, setDraft] = useState(current);
   const [editing, setEditing] = useState(false);
   if (!editing && draft !== current && current !== 'about:blank') setDraft(current);
-  const listId = `lp-recent-${space}`;
   const act = (action: 'back' | 'forward' | 'reload' | 'stop') => void lpApi.action(space, action).catch((e) => toast(errorText(e), 'error'));
   const local = current ? isLocalUrl(current) : true;
   return (
-    <div className="lp-navbar" role="group" aria-label={tr('Navegación')}>
+    <div className="lp-navbar" role="group" aria-label={tr('Navegación')}
+      onFocusCapture={() => setEditing(true)} onBlurCapture={() => setEditing(false)}>
       <div className="lp-nav-group">
         <IconButton label={tr('Atrás')} disabled={!open || !nav?.canGoBack} onClick={() => act('back')}><ArrowLeft size={14} /></IconButton>
         <IconButton label={tr('Adelante')} disabled={!open || !nav?.canGoForward} onClick={() => act('forward')}><ArrowRight size={14} /></IconButton>
@@ -363,22 +372,7 @@ function NavBar({ space, url, recent, open, busy, navigate, close }: {
       </div>
       {/* Lo escrito se conserva si la dirección no es válida o la apertura falla; al aceptarse,
           la barra vuelve a mostrar la dirección real de la página. */}
-      <form className="lp-address" data-local={local || undefined} aria-busy={busy || undefined} onSubmit={(e) => {
-        e.preventDefault();
-        if (busy) return;
-        void navigate(draft).then((ok) => { if (ok) input.current?.blur(); });
-      }}>
-        <span className="lp-address-icon" data-tip={local ? tr('Servidor local') : tr('Sitio externo · aislado')}>
-          {local ? <ShieldCheck size={12} aria-hidden /> : <Globe size={12} aria-hidden />}
-        </span>
-        <input id={`lp-address-${space}`} ref={input} className="selectable" value={draft} list={listId} spellCheck={false}
-          aria-label={tr('Dirección de la página')} placeholder="http://localhost:5173"
-          onFocus={(e) => { setEditing(true); e.currentTarget.select(); }}
-          onBlur={() => setEditing(false)}
-          onChange={(e) => setDraft(e.target.value)}
-          onKeyDown={(e) => { if (e.key === 'Escape') { setDraft(current); e.currentTarget.blur(); } }} />
-        <datalist id={listId}>{recent.map((u) => <option key={u} value={u} />)}</datalist>
-      </form>
+      <Omnibox space={space} inputId={`lp-address-${space}`} value={draft} setValue={setDraft} current={current} local={local} busy={busy} submit={navigate} />
       <div className="lp-nav-group">
         <IconButton label={tr('Abrir en el navegador')} disabled={!current} onClick={() => void lpApi.openExternal(current).catch((e) => toast(errorText(e), 'error'))}><ExternalLink size={13} /></IconButton>
         <IconButton expandControl label={expanded ? tr('Reducir') : tr('Ampliar')} disabled={!open} onClick={() => setExpanded(!expanded)}>
@@ -394,8 +388,16 @@ function NavBar({ space, url, recent, open, busy, navigate, close }: {
   );
 }
 
-function ToolStrip({ space, drawer, toggleDrawer, responsive, setResponsive }: {
+const QUICK_SIZES = [
+  { id: 'desktop', label: () => tr('Escritorio'), Icon: Monitor },
+  { id: 'tablet', label: () => tr('Tablet'), Icon: Tablet, width: 768, height: 1024 },
+  { id: 'mobile', label: () => tr('Móvil'), Icon: Smartphone, width: 390, height: 844 },
+] as const;
+
+function ToolStrip({ space, drawer, toggleDrawer, responsive, setResponsive, viewport, room, fitted, setViewport, autoReload }: {
   space: string; drawer: Drawer; toggleDrawer: (d: Drawer) => void; responsive: boolean; setResponsive: (on: boolean) => void;
+  viewport: Viewport; room: { width: number; height: number }; fitted: { width: number; height: number; scale: number };
+  setViewport: (patch: Partial<Viewport>) => void; autoReload: boolean;
 }) {
   const live = useLivePreview((s) => s.live[space]);
   const selected = useLivePreview((s) => s.selection);
@@ -403,36 +405,72 @@ function ToolStrip({ space, drawer, toggleDrawer, responsive, setResponsive }: {
   const conversationId = useStore((s) => s.activeConversationId);
   const captures = useLivePreview((s) => s.captures[space]?.length ?? 0);
   const addCapture = useLivePreview((s) => s.addCapture);
-  const setDrawer = useLivePreview((s) => s.setDrawer);
   const toast = useStore((s) => s.toast);
   const inspecting = !!live?.inspecting;
   const counts = live?.counts;
   const server = live?.server;
   const [diagnostics, setDiagnostics] = useState(false);
+  const page = live?.nav?.url ?? '';
+  // Captura rápida: se guarda en Capturas y se adjunta al compositor de la conversación activa.
   const shoot = async () => {
     try {
-      addCapture(space, await lpApi.capture(space, 'viewport'));
-      setDrawer(space, 'captures');
+      const capture = await lpApi.capture(space, 'viewport');
+      addCapture(space, capture);
+      if (useLivePreview.getState().addRef({ space, kind: 'capture', capture, page })) toast(tr('Captura añadida al chat. Escribe tu instrucción y elige el agente.'), 'info');
     } catch (e) {
       toast(errorText(e), 'error');
     }
   };
+  const sendErrors = async () => {
+    try {
+      const entries = (await lpApi.console(space)).filter((entry) => entry.level === 'error').slice(-3);
+      if (!entries.length) { toast(tr('No hay errores en la consola.'), 'info'); return; }
+      let added = 0;
+      for (const entry of entries) if (useLivePreview.getState().addRef({ space, kind: 'console', entry, page })) added++;
+      toast(added ? tr('{n} errores añadidos al chat con la URL actual.', { n: added }) : tr('Esos errores ya están en el chat.'), 'info');
+    } catch (e) {
+      toast(errorText(e), 'error');
+    }
+  };
+  const quick = viewport.mode === 'fill' ? 'desktop' : QUICK_SIZES.find((q) => 'width' in q && q.width === viewport.width && q.height === viewport.height && !viewport.landscape)?.id ?? 'custom';
+  const dims = viewport.mode === 'fill' ? `${Math.max(0, Math.round(room.width))}×${Math.max(0, Math.round(room.height))}` : `${fitted.width}×${fitted.height}${fitted.scale < 1 ? ` · ${Math.round(fitted.scale * 100)} %` : ''}`;
+  const errors = counts?.errors ?? 0;
   return (
     <div className="lp-tools" role="toolbar" aria-label={tr('Herramientas de Live Preview')}>
+      <div className="lp-seg lp-sizes" role="radiogroup" aria-label={tr('Tamaño de la vista')}>
+        {QUICK_SIZES.map((q) => <button key={q.id} type="button" role="radio" aria-checked={quick === q.id}
+          data-tip={'width' in q ? `${q.label()} · ${q.width}px` : `${q.label()} · 100 %`}
+          onClick={() => setViewport('width' in q ? { mode: 'device', device: 'custom', width: q.width, height: q.height, landscape: false, scale: 'fit' } : { mode: 'fill' })}>
+          <q.Icon size={13} aria-hidden /><span className="sr-only">{q.label()}</span>
+        </button>)}
+        <button type="button" role="radio" aria-checked={quick === 'custom' || responsive} aria-label={tr('Más tamaños')} data-tip={tr('Más tamaños y escala')}
+          onClick={() => { if (!responsive && viewport.mode === 'fill') setViewport({ mode: 'device' }); setResponsive(!responsive); }}>
+          <SlidersHorizontal size={12} aria-hidden />
+        </button>
+      </div>
+      <span className="lp-size-chip" aria-live="polite" data-tip={tr('Dimensiones actuales de la página')}>{dims}</span>
+      <span className="lp-tools-sep" aria-hidden />
       <div className="lp-tool-group" role="group" aria-label={tr('Inspección')}>
       <ToolButton on={inspecting} label={inspecting ? tr('Salir de la selección (Esc)') : tr('Seleccionar un elemento de la página')}
         onClick={() => { const state = useLivePreview.getState(); state.cancelNote(); state.setElement(space, null); void lpApi.inspect(space, !inspecting).catch((e) => toast(errorText(e), 'error')); }}>
         <MousePointerClick size={13} /><span>{inspecting ? tr('Seleccionando…') : tr('Señalar')}</span>
       </ToolButton>
-      <ToolButton label={tr('Capturar el área visible')} onClick={() => void shoot()}><Camera size={13} /></ToolButton>
-      <ToolButton on={responsive} label={tr('Tamaños de pantalla')} onClick={() => setResponsive(!responsive)}><Smartphone size={13} /></ToolButton>
+      <ToolButton label={tr('Enviar captura al chat')} onClick={() => void shoot()}><Camera size={13} /></ToolButton>
       <ToolButton on={drawer === 'captures'} label={tr('Capturas')} onClick={() => toggleDrawer('captures')}>
         <Images size={13} />{!!captures && <Badge>{captures}</Badge>}
+      </ToolButton>
+      <ToolButton on={autoReload} label={autoReload ? tr('Auto-recarga activada: recarga cuando un agente edita archivos') : tr('Auto-recarga al terminar las ediciones del agente')}
+        onClick={() => useLivePreview.getState().setConfig(space, { autoReload: !autoReload })}>
+        <RefreshCcwDot size={13} />
       </ToolButton>
       {drawer !== 'element' && selected?.space === space && selected.conversationId === conversationId && element && (
         <ToolButton label={tr('Elemento seleccionado')} onClick={() => { const state = useLivePreview.getState(); const selected = state.selection; if (selected && selected.conversationId === useStore.getState().activeConversationId && selected.instance === live?.instance && selected.document === live.document) { state.setExpanded(false); useStore.getState().closePanel(); } }}><MousePointerClick size={13} /><span>{tr('Elemento')}</span></ToolButton>
       )}
       </div>
+      {errors > 0 && <button type="button" className="lp-errors" onClick={() => void sendErrors()}
+        aria-label={tr('Enviar {n} errores de consola al agente', { n: errors })} data-tip={tr('Enviar el error y la URL actual al chat activo')}>
+        <Bug size={12} aria-hidden /><b>{errors > 99 ? '99+' : errors}</b><span>{tr('Enviar error al agente')}</span>
+      </button>}
       <div className="lp-tool-group lp-diagnostics" role="group" aria-label={tr('Diagnóstico')}>
         <ToolButton on={diagnostics} label={tr('Diagnóstico')} onClick={() => setDiagnostics(!diagnostics)}><Activity size={13} /><span>{tr('Diagnóstico')}</span>{!!((counts?.errors ?? 0) + (counts?.failed ?? 0) + (counts?.warnings ?? 0)) && <Badge tone="warn">{(counts?.errors ?? 0) + (counts?.failed ?? 0) + (counts?.warnings ?? 0)}</Badge>}</ToolButton>
         {diagnostics && <div className="lp-diagnostic-actions">
@@ -524,77 +562,19 @@ function Notices({ space, notices }: { space: string; notices: LpNotice[] }) {
   );
 }
 
-function EmptyState({ space, url, recent, navigate, failure, busy }: {
-  space: string; url: string; recent: string[]; navigate: (url: string) => Promise<boolean>; failure: string | null; busy: boolean;
-}) {
-  const conversationId = useStore((s) => s.activeConversationId);
-  const messages = useStore((s) => (conversationId ? s.messages[conversationId] : undefined));
-  const sameSpace = useStore((s) => s.conversations.some((c) => c.id === conversationId && spaceOf(c) === space));
-  const server = useLivePreview((s) => s.live[space]?.server);
-  const announced = server?.urls ?? NONE;
-  const detected = useMemo(() => {
-    const fromAgents = sameSpace ? detectedUrls(messages) : [];
-    return serverCandidates(announced, fromAgents);
-  }, [messages, sameSpace, announced]);
-  const [ports, setPorts] = useState<{ key: string; values: Record<string, boolean | null> }>();
-  const [revision, setRevision] = useState(0);
-  const key = JSON.stringify([space, detected, server?.running, server?.revision, revision]);
-  useEffect(() => {
-    if (!native || !detected.length) return;
-    let alive = true;
-    // Una comprobación TCP acotada por dirección al cambiar la detección; sin polling ni navegación.
-    void Promise.all(detected.map(async (address) => {
-      try { return [address, await lpApi.portOpen(address)] as const; }
-      catch { return [address, null] as const; }
-    })).then((entries) => { if (alive) setPorts({ key, values: Object.fromEntries(entries) }); });
-    return () => { alive = false; };
-  }, [key]);
-  const ready = ports?.key === key;
-  const available = ready ? detected.filter((address) => ports.values[address] === true) : [];
-  const [selected, setSelected] = useState('');
-  const primary = available.includes(selected) ? selected : available[0];
-  if (!native) return <div className="lp-empty"><p className="workspace-note">{tr('Live Preview necesita la aplicación de escritorio.')}</p></div>;
-  const others = recent.filter((u) => u !== url && !detected.includes(u)).slice(0, 3);
-  return (
-    <div className="lp-empty">
-      <Globe size={22} aria-hidden className="lp-empty-icon" />
-      <h3>Live Preview</h3>
-      {primary ? <div className="lp-detected">
-        <p><Server size={13} aria-hidden />{tr('Servidor detectado')}</p>
-        <p className="lp-hint">{tr('Puerto disponible. La carga de la página se comprueba al abrirla.')}</p>
-        {available.length > 1 ? <select className="lp-select" aria-label={tr('Servidor local')} value={primary} onChange={(e) => setSelected(e.target.value)}>
-          {available.map((address) => <option key={address} value={address}>{address}</option>)}
-        </select> : <code className="selectable">{primary}</code>}
-        <button type="button" className="lp-primary" disabled={busy} onClick={() => void navigate(primary)}><Play size={12} aria-hidden />{tr('Abrir vista previa')}</button>
-      </div> : <>
-        <p>{tr('Abre tu servidor de desarrollo para verlo, inspeccionarlo y enviar elementos al agente.')}</p>
-        {url && <button type="button" className="lp-primary" disabled={busy} onClick={() => void navigate(url)}><Play size={12} aria-hidden />{tr('Abrir {url}', { url: shortUrl(url, 40) })}</button>}
-      </>}
-      {detected.length > 0 && !ready && <p className="lp-hint" role="status">{tr('Comprobando servidores detectados…')}</p>}
-      {ready && detected.filter((address) => !available.includes(address)).map((address) => <p key={address} className="lp-hint">
-        <code>{shortUrl(address, 48)}</code> · {ports.values[address] === false ? tr('Sin proceso en el puerto') : tr('Disponibilidad no comprobada')}
-      </p>)}
-      {detected.length > 0 && <button type="button" className="lp-link" disabled={!ready} onClick={() => setRevision((value) => value + 1)}>{tr('Comprobar servidores')}</button>}
-      <button type="button" className="lp-link" onClick={() => document.getElementById(`lp-address-${space}`)?.focus()}>{tr('Introducir otra dirección')}</button>
-      {others.length > 0 && <div className="lp-suggest">
-        <span>{tr('Recientes')}</span>
-        {others.map((u) => <button key={u} type="button" className="lp-chip" disabled={busy} onClick={() => void navigate(u)}>{shortUrl(u, 36)}</button>)}
-      </div>}
-      {failure && <p className="lp-error" role="alert">{tr('No se pudo abrir la página.')} {failure}</p>}
-      {url && !detected.includes(url) && <PortHint url={url} />}
-    </div>
-  );
-}
-
 /** Indica (sin peticiones HTTP) si algo escucha ya en el puerto configurado. */
 function PortHint({ url }: { url: string }) {
   const [state, setState] = useState<boolean | null>(null);
+  const local = isLocalUrl(url);
   useEffect(() => {
+    // 1.0.22: solo se comprueban puertos de servidores locales; un dominio externo (https://brave.com)
+    // nunca se compara con el puerto 443 de esta máquina.
+    if (!local) return;
     let alive = true;
     lpApi.portOpen(url).then((v) => alive && setState(v), () => undefined);
     return () => { alive = false; };
-  }, [url]);
-  if (state === null) return null;
+  }, [url, local]);
+  if (!local || state === null) return null;
   return <p className="lp-hint">{state ? tr('Hay un proceso escuchando en el puerto {port}.', { port: portOf(url) ?? '' })
     : tr('Nada escucha en el puerto {port}. Inicia tu servidor o configúralo en Servidor.', { port: portOf(url) ?? '' })}</p>;
 }
@@ -639,7 +619,6 @@ function DetachedNote({ space }: { space: string }) {
   );
 }
 
-const NONE: string[] = [];
 
 export function IconButton({ label, onClick, disabled, children, expandControl }: { label: string; onClick: () => void; disabled?: boolean; children: ReactNode; expandControl?: boolean }) {
   return <button type="button" className="btn-icon lp-icon" aria-label={label} data-tip={label} data-lp-expand={expandControl || undefined} disabled={disabled} onClick={onClick}>{children}</button>;

@@ -373,7 +373,9 @@ export const Composer = memo(function Composer({ conv, attachments, setAttachmen
     if (!inject) return;
     useStore.setState({ composerInject: null });
     const current = draftOf(useStore.getState().conversations.find((c) => c.id === conv.id) ?? conv);
-    updateText(current.trim() ? `${current.trimEnd()}\n\n${inject.text}` : inject.text);
+    updateText(!current.trim() ? inject.text + (inject.inline ? ' ' : '')
+      : inject.inline ? `${current.replace(/[ \t]+$/, '')}${/\n$/.test(current.replace(/[ \t]+$/, '')) ? '' : ' '}${inject.text} `
+        : `${current.trimEnd()}\n\n${inject.text}`);
     requestAnimationFrame(() => ta.current?.focus({ preventScroll: true }));
   }, [inject?.nonce]);
 
@@ -629,7 +631,6 @@ export const Composer = memo(function Composer({ conv, attachments, setAttachmen
               type="button"
               className="perm-btn composer-picker composer-icon-picker"
               data-risk={shield.risk}
-              data-habitual={suggested ? shieldFor(agent, suggested).risk : undefined}
               data-restricted={shield.restricted || undefined}
               onClick={() => setPicker(picker === 'perm' ? null : 'perm')}
               aria-label={tr('Permisos: {summary}', { summary: permissionSummary(agent, permissions) })}
@@ -643,7 +644,7 @@ export const Composer = memo(function Composer({ conv, attachments, setAttachmen
             </button>
             <Popover composerMotion open={picker === 'perm'} onClose={() => setPicker(null)} anchor={permBtn.current}
               placement="top-end" width={318} menuId={permMenuId} role="menu" ariaLabel={tr('Permisos')} className="composer-popup">
-              <PermissionMenu key={agent} open={picker === 'perm'} agent={agent} value={permissions} suggested={suggested} busy={busy} onChange={(next) => {
+              <PermissionMenu key={agent} open={picker === 'perm'} agent={agent} value={permissions} busy={busy} onChange={(next) => {
                 if (!samePermissions(next, permissions)) setPermissions(conv.id, agent, next);
                 setPicker(null);
                 permBtn.current?.focus({ preventScroll: true });

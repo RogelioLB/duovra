@@ -480,7 +480,7 @@ pub async fn decide_plan(
 
 // ---------- Archivos (panel de consulta) ----------
 
-use crate::workspace::{DiffScope, Document, GitDiff, GitStatus, Listing, Workspace};
+use crate::workspace::{DiffScope, Document, GitAction, GitDiff, GitStatus, Listing, Workspace};
 
 /// Raíz de un espacio de Workbench: el id de un proyecto (directorio principal) o de un worktree.
 fn project_path(studio: &Studio, space_id: &str) -> Res<String> {
@@ -509,6 +509,12 @@ pub async fn workspace_read(studio: S<'_>, project_id: String, path: String, rev
 pub async fn workspace_git_status(studio: S<'_>, project_id: String, untracked: Option<bool>, status_paths: Option<Vec<String>>) -> Res<GitStatus> {
     let root = project_path(&studio, &project_id)?;
     Workspace::open(&root).map_err(e)?.git_status_paths(untracked, status_paths.as_deref().unwrap_or_default()).await.map_err(e)
+}
+
+#[tauri::command]
+pub async fn workspace_git_apply(studio: S<'_>, project_id: String, action: GitAction, paths: Vec<String>) -> Res<()> {
+    let root = project_path(&studio, &project_id)?;
+    Workspace::open(&root).map_err(e)?.git_apply(action, &paths).await.map_err(e)
 }
 
 #[tauri::command]

@@ -263,6 +263,7 @@ pub fn run() {
             commands::workspace_read,
             commands::workspace_git_status,
             commands::workspace_git_diff,
+            commands::workspace_git_apply,
             commands::inspect_attachments,
             commands::pick_attachments,
             export::export_conversation,

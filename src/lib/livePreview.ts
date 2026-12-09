@@ -115,27 +115,82 @@ export function isLocalUrl(raw: string): boolean {
   }
 }
 
+/** IP privada o de enlace local (LAN): se trata como servidor de desarrollo, con `http://`. */
+export function isPrivateHost(host: string): boolean {
+  const h = host.replace(/^\[|\]$/g, '').toLowerCase();
+  if (h === 'localhost' || h.endsWith('.localhost') || h === '::1' || h === '0.0.0.0') return true;
+  const ip = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(h);
+  if (!ip) return h.endsWith('.local') || h.endsWith('.test');
+  const [a, b] = [Number(ip[1]), Number(ip[2])];
+  return a === 127 || a === 10 || (a === 192 && b === 168) || (a === 172 && b >= 16 && b <= 31) || (a === 169 && b === 254);
+}
+
+/** Lo que el usuario quiso decir en la barra de direcciones de Live Preview (1.0.22). */
+export type AddressIntent =
+  | { kind: 'url'; url: string; local: boolean }
+  /** Ruta a un archivo HTML del proyecto. */
+  | { kind: 'file'; path: string }
+  /** Texto libre sin punto ni puerto: se ofrece como búsqueda, nunca rompe la barra. */
+  | { kind: 'search'; query: string; url: string };
+
+const HTML_FILE = /\.(x?html?)$/i;
+
 /**
- * Dirección escrita por el usuario → URL http(s) normalizada, o null si no es válida.
- * Un número solo es un puerto local (`5173` → `http://localhost:5173/`). Un nombre sin punto ni
- * puerto (`jas`) no se toma por un sitio: casi siempre es una dirección incompleta.
+ * Interpreta lo escrito en la barra:
+ * - Solo un puerto (`5173`, `:3000`) → `http://localhost:5173/`.
+ * - `localhost/ruta`, `127.0.0.1:4000`, IP local o `nombre:puerto` → `http://`.
+ * - Dominio sin protocolo (`brave.com`) → `https://`.
+ * - Ruta a un `.html` (`index.html`, `public/demo.html`, `C:\…\a.html`) → archivo del proyecto.
+ * - Texto libre → búsqueda sugerida.
+ * Esquemas distintos de http(s) y los orígenes internos de Duovra se rechazan (null).
  */
-export function normalizeAddress(input: string): string | null {
+export function resolveAddress(input: string): AddressIntent | null {
   const raw = input.trim();
-  if (!raw) return null;
-  if (/^:?\d{2,5}(\/\S*)?$/.test(raw)) return normalizeAddress(`localhost:${raw.replace(/^:/, '')}`);
-  const withScheme = /^[a-z][a-z0-9+.-]*:\/\//i.test(raw) ? raw : `http://${raw}`;
+  if (!raw || raw.length > 2048) return null;
+  if (/^:?\d{2,5}(\/\S*)?$/.test(raw)) return resolveAddress(`localhost:${raw.replace(/^:/, '')}`);
+  const scheme = /^([a-z][a-z0-9+.-]*):\/\//i.exec(raw);
+  if (scheme) {
+    if (!/^https?$/i.test(scheme[1])) return null;
+    return asUrl(raw);
+  }
+  if (/^[a-z][a-z0-9+.-]*:(?!\d)/i.test(raw) && !/^[a-z]:[\\/]/i.test(raw)) return null;
+  if (!/\s/.test(raw) && HTML_FILE.test(raw.split(/[?#]/)[0]) && (/^[a-z]:[\\/]/i.test(raw) || /[\\/]/.test(raw) || !raw.includes('/'))) {
+    const host = raw.split(/[/\\]/)[0];
+    // `localhost/demo.html` o `ejemplo.com/a.html` siguen siendo direcciones.
+    if (!(raw.includes('/') && (isPrivateHost(host.split(':')[0]) || /:\d+$/.test(host) || /\.[a-z]{2,}$/i.test(host) && !HTML_FILE.test(host)))) {
+      return { kind: 'file', path: raw.replace(/\\/g, '/').replace(/^\.\//, '') };
+    }
+  }
+  if (/\s/.test(raw)) return search(raw);
+  const hostPart = raw.split(/[/?#]/)[0];
+  const host = hostPart.replace(/:\d+$/, '');
+  const port = /:\d+$/.test(hostPart);
+  if (isPrivateHost(host) || /^\[[0-9a-f:]+\]$/i.test(host)) return asUrl(`http://${raw}`);
+  if (port && /^[a-z0-9-]+$/i.test(host)) return asUrl(`http://${raw}`);
+  if (/^[a-z0-9-]+(\.[a-z0-9-]+)*\.[a-z][a-z0-9-]+$/i.test(host)) return asUrl(`https://${raw}`);
+  if (/^\d{1,3}(\.\d{1,3}){3}$/.test(host)) return asUrl(`http://${raw}`);
+  return search(raw);
+}
+
+function asUrl(text: string): AddressIntent | null {
   try {
-    const url = new URL(withScheme);
+    const url = new URL(text);
     if (url.protocol !== 'http:' && url.protocol !== 'https:') return null;
     if (INTERNAL.test(url.hostname)) return null;
-    const host = url.hostname.replace(/^\[|\]$/g, '');
-    const singleLabel = !host.includes('.') && !host.includes(':') && host !== 'localhost';
-    if (singleLabel && !url.port) return null;
-    return url.toString();
+    return { kind: 'url', url: url.toString(), local: isPrivateHost(url.hostname) };
   } catch {
     return null;
   }
+}
+
+function search(query: string): AddressIntent {
+  return { kind: 'search', query, url: `https://duckduckgo.com/?q=${encodeURIComponent(query)}` };
+}
+
+/** Dirección escrita → URL http(s) normalizada, o null si no es una dirección (archivo, búsqueda o inválida). */
+export function normalizeAddress(input: string): string | null {
+  const intent = resolveAddress(input);
+  return intent?.kind === 'url' ? intent.url : null;
 }
 
 /** Mensaje localizado para un fallo de carga de red (`net::ERR_…`) de la página. */

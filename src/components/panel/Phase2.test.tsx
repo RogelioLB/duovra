@@ -31,22 +31,22 @@ describe('C01–C06 · contratos de representación compartidos', () => {
     const entries = [...Array.from({ length: 4 }, (_, i) => ({ path: `tracked${i}`, index: i === 0 ? 'M' : '.', worktree: 'M' })), ...Array.from({ length: 996 }, (_, i) => ({ path: `new${i}`, index: '.', worktree: '?' }))];
     const text = html(<WorkspaceGit projectId="p" result={{ data: { repository: true, branch: 'qa', initial: false, limited: false, entries }, pending: false, untrackedPending: false }} refresh={() => {}} />);
     const plain = textOf(text);
-    expect(plain).toContain('Cambios en Git4'); expect(plain).toContain('Sin seguimiento996');
+    expect(plain).toContain('Estado de Git4'); expect(plain).toContain('Sin seguimiento996');
     expect(plain).not.toContain('1000');
     // Lo sin seguimiento no construye filas hasta desplegarlo; el preparado+modificado sale en ambos grupos.
     expect(text).toContain('aria-expanded="false"');
-    expect((text.match(/class="workspace-row"/g) ?? []).length).toBe(5);
+    expect((text.match(/class="workspace-row[ "]/g) ?? []).length).toBe(5);
   });
   it('C01 (1.0.18): nuevo preparado cuenta como seguido, limpio, limitado y nuevos aún en consulta', () => {
     const status = { repository: true, branch: 'qa', initial: false, limited: false, entries: [{ path: 'added', index: 'A', worktree: '.' }] };
     const render = (data = status, extra = {}) => textOf(html(<WorkspaceGit projectId="p" result={{ data, pending: false, untrackedPending: false, ...extra }} refresh={() => {}} />));
-    expect(render()).toContain('Cambios en Git1');
-    expect(render({ ...status, entries: [] })).toContain('Sin cambios en archivos seguidos.');
-    expect(render({ ...status, entries: [] })).not.toContain('Sin seguimiento');
+    expect(render()).toContain('Estado de Git1');
+    expect(render({ ...status, entries: [] })).toContain('Árbol de trabajo limpio: no hay cambios.');
+    expect(render({ ...status, entries: [] })).toContain('Sin seguimiento0');
     expect(render({ ...status, limited: true })).toContain('Al menos 1');
     // Una enumeración lenta de nuevos no retrasa ni oculta el recuento principal.
     const pending = render(status, { untrackedPending: true });
-    expect(pending).toContain('Cambios en Git1'); expect(pending).toContain('Sin seguimientoConsultando…');
+    expect(pending).toContain('Estado de Git1'); expect(pending).toContain('Sin seguimiento…');
     expect(render(status, { untrackedLimited: true, data: { ...status, entries: [...status.entries, { path: 'n', index: '.', worktree: '?' }] } })).toContain('Al menos 1');
   });
   it('C01 (1.0.18): recuentos por rutas únicas, nuevos preparados y repositorios anidados', () => {

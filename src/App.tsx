@@ -3,7 +3,7 @@ import { lazy, Suspense, useEffect, useState, type CSSProperties } from 'react';
 import { useStore, type View } from './state/store';
 import { subscribeNotificationOpen, subscribeRunEvents } from './lib/events';
 import { useAppearance } from './hooks/useAppearance';
-import { computeLayout, useLayout } from './hooks/useLayout';
+import { computeLayout, useLayout, usePanelSizing } from './hooks/useLayout';
 import { usePreferences } from './hooks/usePreferences';
 import { TitleBar } from './components/shell/TitleBar';
 import { Sidebar } from './components/sidebar/Sidebar';
@@ -47,6 +47,8 @@ export default function App() {
   const workbenchOpen = useStore((s) => s.panel.open);
   const preview = useStore((s) => s.panel.active === 'preview');
   const collapsed = useStore((s) => s.settings['ui.sidebarCollapsed'] === true);
+  const activitySizing = usePanelSizing(false);
+  const previewSizing = usePanelSizing(true);
   const activityOpen = useActivityCenter((s) => s.open);
   const { effective } = useAppearance();
   // Al cambiar de idioma se vuelve a pintar el árbol (los componentes memorizados se suscriben con useTr).
@@ -128,8 +130,8 @@ export default function App() {
     return () => window.removeEventListener('keydown', onKey);
   }, []);
 
-  const activityLayout = computeLayout(layout.vw, collapsed);
-  const previewLayout = computeLayout(layout.vw, collapsed, false, true);
+  const activityLayout = computeLayout(layout.vw, collapsed, false, false, activitySizing);
+  const previewLayout = computeLayout(layout.vw, collapsed, false, true, previewSizing);
   const vars = {
     '--sidebar-w': layout.sidebarW + 'px',
     '--activity-panel-width': activityLayout.inlinePanelW + 'px',
