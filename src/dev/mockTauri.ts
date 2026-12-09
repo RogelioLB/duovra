@@ -126,6 +126,11 @@ let settings: Record<string, unknown> = {
 // Emite los mismos `run-event` que el backend real, en un guion fijo. Solo sirve para revisar la
 // interfaz: no es una prueba de los proveedores.
 const STEP = Number(QS.get('step') ?? 1600);
+const mockGit: { path: string; index: string; worktree: string }[] = [
+  { path: 'math.js', index: '.', worktree: 'M' },
+  { path: 'src/App.tsx', index: 'M', worktree: '.' },
+  { path: 'notas.md', index: '.', worktree: '?' },
+];
 const extra: Record<string, unknown[]> = {};
 const projects = [
   { id: 'p1', name: 'Demo', path: P, createdAt: now, updatedAt: now },
@@ -594,6 +599,30 @@ export function install(native = false) {
           return (a.paths as string[]).map((p) => ({ path: p, exists: !p.includes('falta'), isDir: false, size: p.includes('grande') ? 7e6 : 2048 }));
         case 'workspace_read':
           return { path: `${P}\\math.js`, relative: 'math.js', revision: null, size: 120, truncated: false, binary: false, content: 'export function suma(a, b) {\n  return a + b;\n}\n\nexport function resta(a, b) {\n  return a - b;\n}\n' };
+        // 1.0.22: árbol y estado Git mínimos para revisar Archivos y Cambios del Workbench.
+        case 'workspace_list':
+        case 'workspace_catalog': {
+          const dir = (a.path as string | undefined) ?? '';
+          const all = cmd === 'workspace_catalog';
+          const files = ['src', 'src/App.tsx', 'src/main.ts', 'src/styles.css', 'math.js', 'package.json', 'README.md', 'index.html'];
+          const pick = all ? files : files.filter((f) => (dir ? f.startsWith(dir + '/') && !f.slice(dir.length + 1).includes('/') : !f.includes('/')));
+          return { entries: pick.map((f) => ({ path: f, name: f.split('/').pop()!, directory: f === 'src' })), limited: false };
+        }
+        case 'workspace_git_status':
+          return { repository: true, branch: 'feat/resta', initial: false, limited: false,
+            entries: a.untracked === false ? mockGit.filter((e) => e.worktree !== '?') : a.untracked === true ? mockGit.filter((e) => e.worktree === '?') : mockGit };
+        case 'workspace_git_diff':
+          return { diff: '@@ -1,3 +1,7 @@\n export function suma(a, b) {\n   return a + b;\n }\n+\n+export function resta(a, b) {\n+  return a - b;\n+}\n', limited: false };
+        case 'workspace_git_apply': {
+          for (const path of a.paths as string[]) {
+            const e = mockGit.find((x) => x.path === path);
+            if (!e) continue;
+            if (a.action === 'stage') { e.index = e.worktree === '?' ? 'A' : 'M'; e.worktree = '.'; }
+            else if (a.action === 'unstage') { e.worktree = e.index === 'A' ? '?' : 'M'; e.index = '.'; }
+            else mockGit.splice(mockGit.indexOf(e), 1);
+          }
+          return null;
+        }
         default:
           return null;
       }

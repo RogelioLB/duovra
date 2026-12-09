@@ -1,11 +1,10 @@
 import { Activity, AppWindow, FileCode2, FileDiff, FolderOpen, GitBranch, GitCompareArrows, Info, PanelsTopLeft, ScanEye, SquareTerminal, X, PanelTopClose } from 'lucide-react';
-import { Activity as Keep, lazy, memo, Suspense, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { Activity as Keep, lazy, Suspense, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { useShallow } from 'zustand/react/shallow';
 import { revealItemInDir } from '@tauri-apps/plugin-opener';
 import { activeRoot, activeSpace, useStore, type PanelTab } from '../../state/store';
 import { spaceOf } from '../../lib/worktrees';
 import { api, errorText, type GitScope, type GitStatus, type WorkspaceDocument } from '../../lib/ipc';
-import { highlight, escapeHtml } from '../../lib/highlight';
 import { asText, basename, displayCommand, langFromPath, relativeTo } from '../../lib/format';
 import { firstChangedLine, parseUnified, TURN_DIFF_PATH } from '../../lib/diff';
 import type { FileChange, TimelineItem } from '../../lib/types';
@@ -16,15 +15,17 @@ import { changeInfo, collectChanges, rawChangePatch, unifiedInfo } from '../../l
 import { ChangeStats, DiffNotice, turnDiffTitle } from './ChangeStats';
 
 import { gitBadge, RefreshButton, WorkspaceFiles, WorkspaceGit, useWorkspaceQuery } from './WorkspaceViews';
-import { DiffRows, InlineChanges, MAX_LINES } from './DiffParts';
+import { DiffRows } from './DiffParts';
+import { CodeLines } from './CodeLines';
 import { ActivityPanel } from './TurnInsights';
 import { visualFile } from '../../lib/visual/types';
 import { ExpandedVisualState } from '../visual/ExpandedVisual';
 import { useLivePreview } from '../../state/livePreview';
 import { WorkbenchTabs } from './WorkbenchTabs';
+import { PanelResizeHandle, PanelWidthToggle } from './PanelResize';
 import { fileIdentity } from './FileIdentity';
 import { tr } from '../../i18n';
-import { PROVIDERS } from '../../lib/providers';
+import { operationFailed, operationKind } from '../../lib/turnActivity';
 
 const VisualViewer = lazy(() => import('../visual/VisualViewer'));
 const WidgetViewer = lazy(() => import('../widgets/WidgetViewer'));
@@ -145,20 +146,25 @@ export function RightPanel({ mode }: { mode: 'inline' | 'overlay' }) {
     ...panel.tabs,
   ];
 
+  const previewErrors = useLivePreview((s) => projectId ? s.live[projectId]?.counts?.errors ?? 0 : 0);
+  const activityErrors = useActivityErrors();
   const contents = (
     <>
+      <PanelResizeHandle panel={dialog} preview={panel.active === 'preview'} />
       <div className="panel-head">
         <h2 id={id + '-title'} className="panel-title">Workbench</h2>
         <div className="flex items-center gap-1">
           {tab && <button className="btn-icon" aria-label={tr('Cerrar pestaña {title}', { title: tabLabel ?? tab.title })} data-tip={tr('Cerrar pestaña')} onClick={() => { closeTab(tab.id); focusActive(); }}>
             <PanelTopClose size={14} aria-hidden />
           </button>}
+          <PanelWidthToggle />
           <button ref={closeButton} className="btn-icon" aria-label={tr('Cerrar Workbench')} data-tip={`${tr('Cerrar Workbench')} (Esc)`} onClick={close}>
             <X size={16} aria-hidden />
           </button>
         </div>
       </div>
       <WorkbenchTabs baseId={id} active={panel.active} icons={ICON} changeCount={changeCount} listRef={tabList}
+        alerts={{ activity: activityErrors, preview: previewErrors }}
         select={setActive} close={closeTab} focusActive={focusActive}
         items={tabOptions.map((item) => ({
           id: item.id, title: item.title, kind: item.kind, opened: 'payload' in item,
@@ -266,6 +272,7 @@ function WorkspacePane({ projectId, active, latest, result, refresh }: {
 }) {
   const files = active === 'files';
   const git = active === 'git';
+  const root = useStore(activeRoot);
   const [visited, setVisited] = useState({ files, git });
   if (files && !visited.files || git && !visited.git) setVisited({ files: visited.files || files, git: visited.git || git });
   return <>
@@ -273,12 +280,25 @@ function WorkspacePane({ projectId, active, latest, result, refresh }: {
       <div className="workspace-pane"><WorkspaceFiles active={files} projectId={projectId} git={result.data} refreshGit={refresh} /></div>
     </Keep>}
     {visited.git && <Keep mode={git ? 'visible' : 'hidden'}>
-      <div className="workspace-pane"><WorkspaceGit projectId={projectId} result={result} refresh={refresh} agentChanges={<LatestChanges latest={latest} />} /></div>
+      <div className="workspace-pane"><WorkspaceGit projectId={projectId} result={result} refresh={refresh} latest={latest} root={root ?? undefined} /></div>
     </Keep>}
   </>;
 }
 
 const NO_ITEMS: TimelineItem[] = [];
+
+/** Operaciones fallidas o rechazadas del último turno de la conversación activa (insignia de Actividad). */
+function useActivityErrors() {
+  return useStore((s) => {
+    const id = s.activeConversationId;
+    if (!id) return 0;
+    const live = s.runs[id];
+    const items = live?.items ?? s.messages[id]?.findLast((m) => m.role === 'assistant' && !!m.agent)?.items ?? NO_ITEMS;
+    let n = 0;
+    for (const item of items) if (operationKind(item) && (item.status === 'declined' || operationFailed(item))) n++;
+    return n;
+  });
+}
 
 /** Cambios del último turno con modificaciones de la conversación activa (lo que hizo el agente). */
 function useLatestChanges() {
@@ -299,15 +319,6 @@ function useLatestChanges() {
     }
     return { changes, agent: live ? agent : history?.agent, live };
   }, [items, agent, live, history?.agent, root]);
-}
-
-function LatestChanges({ latest }: { latest: ReturnType<typeof useLatestChanges> }) {
-  const root = useStore(activeRoot);
-  if (!latest?.changes.length) return null;
-  return <section className="workspace-agent-changes" aria-label={tr('Cambios del agente')}>
-    <h4>{latest.live ? tr('Cambios del turno en curso') : tr('Cambios del último turno')}{latest.changes.some((c) => c.path !== TURN_DIFF_PATH) ? ` · ${latest.changes.filter((c) => c.path !== TURN_DIFF_PATH).length}` : ''}{latest.agent ? ` · ${PROVIDERS[latest.agent]?.name ?? latest.agent}` : ''}</h4>
-    <InlineChanges changes={latest.changes} root={root} />
-  </section>;
 }
 
 function hasChanges(item: TimelineItem) {
@@ -347,45 +358,6 @@ function Toolbar({ title, sub, children }: { title: string; sub?: string; childr
     </div>
   );
 }
-
-const CHUNK = 200;
-
-const CodeLines = memo(function CodeLines({ text, lang, mark }: { text: string; lang?: string; mark?: number }) {
-  const safeText = typeof text === 'string' ? text : '';
-  const body = useRef<HTMLDivElement>(null);
-  useLayoutEffect(() => {
-    if (!mark) return;
-    body.current?.querySelector('[data-line="' + mark + '"]')?.scrollIntoView({ block: 'center', behavior: 'instant' });
-  }, [mark]);
-  const lines = useMemo(() => safeText.replace(/\r\n/g, '\n').split('\n'), [safeText]);
-  const html = useMemo(
-    () => lines.slice(0, MAX_LINES).map((l) => (lines.length <= 4000 && l.length <= 4000 ? (highlight(l, lang) ?? escapeHtml(l)) : escapeHtml(l))),
-    [lines, lang],
-  );
-  const chunks = useMemo(() => {
-    const c: number[] = [];
-    for (let i = 0; i < Math.min(lines.length, MAX_LINES); i += CHUNK) c.push(i);
-    return c;
-  }, [lines]);
-  return (
-    <div ref={body} className="code-view selectable">
-      {lines.length > MAX_LINES && <p className="workspace-note">{tr('Se muestran las primeras {n} líneas.', { n: MAX_LINES })}</p>}
-      {chunks.map((start) => (
-        <div key={start} className="code-chunk" style={{ containIntrinsicSize: `auto ${Math.min(CHUNK, lines.length - start) * 19}px` }}>
-          {html.slice(start, start + CHUNK).map((h, i) => {
-            const n = start + i + 1;
-            return (
-              <div key={n} className="code-line" data-mark={mark && Math.abs(n - mark) <= 0 ? true : undefined} data-line={n}>
-                <span className="code-no">{n}</span>
-                <span className="code-text" dangerouslySetInnerHTML={{ __html: h || ' ' }} />
-              </div>
-            );
-          })}
-        </div>
-      ))}
-    </div>
-  );
-});
 
 function FileView({ path, projectId, line, initialPreview }: { path: string; projectId: string; line?: number; initialPreview?: boolean }) {
   const [state, setState] = useState<WorkspaceDocument | { error: string } | null>(null);

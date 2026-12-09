@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { contextText, detectedUrls, fitViewport, isLocalUrl, loadErrorText, localUrls, normalizeAddress, refAttachments, DEFAULT_VIEWPORT, type ElementInfo, type PreviewRef } from './livePreview';
+import { contextText, detectedUrls, fitViewport, isLocalUrl, loadErrorText, localUrls, normalizeAddress, resolveAddress, isPrivateHost, refAttachments, DEFAULT_VIEWPORT, type ElementInfo, type PreviewRef } from './livePreview';
 import type { Message } from './types';
 import { sanitizeElementInfo } from './livePreviewSanitize';
 
@@ -30,8 +30,30 @@ describe('Live Preview', () => {
     expect(normalizeAddress('jas')).toBeNull();
     expect(normalizeAddress('jas/')).toBeNull();
     expect(normalizeAddress('devbox:3000')).toBe('http://devbox:3000/');
-    expect(normalizeAddress('example.com')).toBe('http://example.com/');
+    expect(normalizeAddress('example.com')).toBe('https://example.com/');
     expect(normalizeAddress('[::1]:4000')).toBe('http://[::1]:4000/');
+  });
+
+  it('1.0.22 · omnibox flexible', () => {
+    expect(resolveAddress('5173')).toEqual({ kind: 'url', url: 'http://localhost:5173/', local: true });
+    expect(resolveAddress(':3000')).toMatchObject({ url: 'http://localhost:3000/' });
+    expect(resolveAddress('8080')).toMatchObject({ url: 'http://localhost:8080/' });
+    expect(resolveAddress('localhost/ruta')).toMatchObject({ url: 'http://localhost/ruta', local: true });
+    expect(resolveAddress('127.0.0.1:4000')).toMatchObject({ url: 'http://127.0.0.1:4000/', local: true });
+    expect(resolveAddress('192.168.1.20:5173')).toMatchObject({ url: 'http://192.168.1.20:5173/', local: true });
+    expect(resolveAddress('brave.com')).toEqual({ kind: 'url', url: 'https://brave.com/', local: false });
+    expect(resolveAddress('duovra.dev/docs')).toMatchObject({ url: 'https://duovra.dev/docs', local: false });
+    expect(resolveAddress('https://brave.com/')).toMatchObject({ url: 'https://brave.com/', local: false });
+    expect(resolveAddress('index.html')).toEqual({ kind: 'file', path: 'index.html' });
+    expect(resolveAddress('public\\demo.html')).toEqual({ kind: 'file', path: 'public/demo.html' });
+    expect(resolveAddress('./site/a.htm')).toEqual({ kind: 'file', path: 'site/a.htm' });
+    expect(resolveAddress('localhost:5173/demo.html')).toMatchObject({ kind: 'url', url: 'http://localhost:5173/demo.html' });
+    expect(resolveAddress('react hooks')).toMatchObject({ kind: 'search', query: 'react hooks' });
+    expect(resolveAddress('jas')).toMatchObject({ kind: 'search' });
+    expect(resolveAddress('file:///C:/a.html')).toBeNull();
+    expect(resolveAddress('javascript:alert(1)')).toBeNull();
+    expect(isPrivateHost('brave.com')).toBe(false);
+    expect(isPrivateHost('10.0.0.4')).toBe(true);
   });
 
   it('explica los fallos de carga sin exponer el código como único mensaje', () => {

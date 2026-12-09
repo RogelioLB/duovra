@@ -190,7 +190,7 @@ export const ChatView = memo(function ChatView({ intensity }: { intensity: Inten
 
       <Composer key={conv.id} conv={conv} attachments={attachments} setAttachments={setAttachments} activity={activity} inputRef={composerInput}
         notice={quotaNotice} />
-      <MascotHost key={'mascot:' + conv.id} view={activity} agent={composerAgent ?? conv.lastAgent ?? 'codex'} empty={empty} stage={stageRef} input={composerInput} />
+      <MascotHost key={'mascot:' + conv.id} view={activity} agent={composerAgent ?? conv.lastAgent ?? 'codex'} empty={empty} ready={messages !== undefined} stage={stageRef} input={composerInput} />
 
       <AnimatePresence>
         {dragging && (

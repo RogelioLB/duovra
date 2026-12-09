@@ -26,10 +26,12 @@ const FEET = .905;
  * La posición y el escalado se escriben en el DOM con transformaciones GPU (sin renders de React ni
  * animaciones de geometría) y viajan con un muelle CSS.
  */
-export const MascotHost = memo(function MascotHost({ view, agent, empty, stage, input }: {
+export const MascotHost = memo(function MascotHost({ view, agent, empty, ready = true, stage, input }: {
   view: ActivityView;
   agent: AgentId;
   empty: boolean;
+  /** Falso mientras el historial de la conversación aún carga: la mascota no se muestra todavía. */
+  ready?: boolean;
   stage: RefObject<HTMLElement | null>;
   input: RefObject<HTMLTextAreaElement | null>;
 }) {
@@ -78,25 +80,33 @@ export const MascotHost = memo(function MascotHost({ view, agent, empty, stage, 
     return () => window.clearTimeout(timer);
   }, [agent]);
 
-  // Colocación (solo transformaciones GPU; sin reflow ni remontaje)
+  // Colocación (solo transformaciones GPU; sin reflow ni remontaje). 1.0.22: la mascota permanece
+  // oculta hasta la primera medición válida (historial cargado, compositor y ancla con tamaño), y esa
+  // primera colocación no lleva transición: nunca asoma en la esquina izquierda (x = 0) ni viaja
+  // desde el centro al abrir un chat. Las transiciones solo animan los cambios posteriores.
   const placed = useRef(false);
   useLayoutEffect(() => {
     const root = stage.current;
-    if (!root) return;
+    const host = layer.current;
+    if (!root || !host) return;
+    if (!placed.current) host.style.visibility = 'hidden';
     let frame = 0;
     let restore = 0;
     const place = () => {
       frame = 0;
-      if (!usableViewport()) return;
+      if (!ready || !usableViewport()) return;
       const el = actor.current, fl = floor.current, bb = bubble.current;
       const composer = root.querySelector<HTMLElement>('.composer');
       if (!el || !fl || !bb || !composer) return;
       const sr = root.getBoundingClientRect();
       const cr = composer.getBoundingClientRect();
+      if (sr.width <= 0 || cr.width <= 0) return;
       const anchor = empty ? root.querySelector<HTMLElement>('[data-mascot-anchor]') : null;
+      if (empty && !anchor) return;
       let s: number, x: number, y: number, ground = true;
       if (anchor) {
         const ar = anchor.getBoundingClientRect();
+        if (ar.width <= 0 || ar.height <= 0) return;
         s = HERO_SIZE;
         x = ar.left - sr.left + (ar.width - s) / 2;
         y = ar.top - sr.top + (ar.height - s) / 2;
@@ -122,20 +132,21 @@ export const MascotHost = memo(function MascotHost({ view, agent, empty, stage, 
       fl.hidden = !ground;
       fl.style.transform = `translate3d(${Math.round(x + s / 2 - s * .85)}px, ${Math.round(y + s * FEET - 13)}px, 0) scaleX(${((s * 1.7) / FLOOR_BASE).toFixed(4)})`;
       bb.style.translate = `${-Math.round(sr.width - (x + s * .3))}px calc(${Math.round(y + s * .12)}px - 100%)`;
+      if (!placed.current) reveal(el, fl, bb);
+    };
+    // Primera colocación válida: sin viaje. Se fija la posición con las transiciones anuladas, se
+    // fuerza el estilo y solo entonces se muestra; las transiciones vuelven dos fotogramas después.
+    const reveal = (...els: HTMLElement[]) => {
+      placed.current = true;
+      for (const e of els) e.style.transition = 'none';
+      void host.offsetWidth;
+      host.style.visibility = '';
+      restore = requestAnimationFrame(() => {
+        restore = requestAnimationFrame(() => { for (const e of els) e.style.transition = ''; });
+      });
     };
     const schedule = () => { if (!frame) frame = requestAnimationFrame(place); };
-    const els = [actor.current, floor.current, bubble.current];
-    if (!placed.current) {
-      // Primera colocación sin viaje: la mascota aparece en su sitio, no cruza desde la esquina.
-      for (const e of els) if (e) e.style.transition = 'none';
-    }
     place();
-    if (!placed.current) {
-      placed.current = true;
-      restore = requestAnimationFrame(() => {
-        restore = requestAnimationFrame(() => { for (const e of els) if (e) e.style.transition = ''; });
-      });
-    }
     const ro = new ResizeObserver(schedule);
     ro.observe(root);
     window.addEventListener('resize', schedule);
@@ -147,7 +158,7 @@ export const MascotHost = memo(function MascotHost({ view, agent, empty, stage, 
     const scroller = empty ? root.querySelector('.chat-scroll') : null;
     scroller?.addEventListener('scroll', schedule, { passive: true });
     return () => { ro.disconnect(); window.removeEventListener('resize', schedule); scroller?.removeEventListener('scroll', schedule); cancelAnimationFrame(frame); cancelAnimationFrame(restore); };
-  }, [stage, empty]);
+  }, [stage, empty, ready]);
 
   return (
     <div ref={layer} className="mascot-host" data-agent={who} data-tone={tone} data-empty={empty || undefined} aria-hidden>

@@ -419,7 +419,7 @@ fn allowed(command: &str) -> bool {
         "live_preview_open" | "live_preview_bounds" | "live_preview_action" | "live_preview_close" |
         "live_preview_clear" | "live_preview_inspect" | "live_preview_select_relative" |
         "live_preview_port_open" | "live_preview_focus_main" | "live_preview_capture" |
-        "workspace_list" | "workspace_catalog" | "workspace_read" | "workspace_git_status" | "workspace_git_diff")
+        "workspace_list" | "workspace_catalog" | "workspace_read" | "workspace_git_status" | "workspace_git_diff" | "workspace_git_apply")
 }
 
 /// Dirección de Live Preview admitida en la QA aislada: `http://127.0.0.1:<puerto>`, sin credenciales.

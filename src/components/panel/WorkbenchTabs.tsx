@@ -23,6 +23,8 @@ interface Props {
   icons: Record<string, LucideIcon>;
   /** Rutas seguidas con cambios; `limited` cuando es un mínimo por límite de consulta. */
   changeCount?: { count: number; limited: boolean };
+  /** 1.0.22: incidencias por vista fija (errores de Actividad, errores de consola de Live Preview). */
+  alerts?: { activity?: number; preview?: number };
   listRef: RefObject<HTMLDivElement | null>;
   select: (id: string | null) => void;
   close: (id: string) => void;
@@ -35,7 +37,7 @@ const FULL: TabFit = { compact: 'none', shown: [], hidden: [] };
  * Barra de pestañas de Workbench. Mide el ancho natural de cada pestaña en una fila invisible y
  * decide cómo mostrarlas (ver `fitTabs`): nunca hay desplazamiento horizontal ni pestañas cortadas.
  */
-export function WorkbenchTabs({ baseId, items, active, icons, changeCount, listRef, select, close, focusActive }: Props) {
+export function WorkbenchTabs({ baseId, items, active, icons, changeCount, alerts, listRef, select, close, focusActive }: Props) {
   const bar = useRef<HTMLDivElement>(null);
   const measure = useRef<HTMLDivElement>(null);
   const overflowButton = useRef<HTMLButtonElement>(null);
@@ -46,7 +48,7 @@ export function WorkbenchTabs({ baseId, items, active, icons, changeCount, listR
   const activeIndex = items.findIndex((i) => i.id === active);
   const filePaths = items.flatMap((item) => item.path ? [item.path] : []);
   const label = (item: WorkbenchTabItem) => item.path ? fileIdentity(item.path, filePaths).label : item.title;
-  const key = `${items.map((i) => `${i.id}:${label(i)}`).join('|')}#${changeCount?.count}${changeCount?.limited ? '+' : ''}#${getLocale()}`;
+  const key = `${items.map((i) => `${i.id}:${label(i)}`).join('|')}#${changeCount?.count}${changeCount?.limited ? '+' : ''}#${alerts?.activity ?? 0}:${alerts?.preview ?? 0}#${getLocale()}`;
 
   useLayoutEffect(() => {
     const host = bar.current;
@@ -82,8 +84,11 @@ export function WorkbenchTabs({ baseId, items, active, icons, changeCount, listR
     const on = !measuring && item.id === active;
     const compact = !measuring && compactFixed(item);
     const gitLabel = changeCount && (changeCount.limited ? tr('Git · al menos {n} archivos con cambios', { n: changeCount.count }) : tr('Git · {n} archivos con cambios', { n: changeCount.count }));
-    const badge = item.id === 'git' && changeCount && changeCount.count > 0 && <span className="panel-tab-badge"
-      aria-label={gitLabel || undefined}>{changeCount.count}{changeCount.limited ? '+' : ''}</span>;
+    const alert = item.id === null ? alerts?.activity ?? 0 : item.id === 'preview' ? alerts?.preview ?? 0 : 0;
+    const alertLabel = item.id === null ? tr('{n} operaciones con error', { n: alert }) : tr('{n} errores de consola', { n: alert });
+    const badge = item.id === 'git' && changeCount && changeCount.count > 0 ? <span className="panel-tab-badge"
+      aria-label={gitLabel || undefined}>{changeCount.count}{changeCount.limited ? '+' : ''}</span>
+      : alert > 0 ? <span className="panel-tab-badge" data-tone="error" aria-label={alertLabel}>{alert > 99 ? '99+' : alert}</span> : null;
     if (measuring) {
       return <span key={item.id ?? 'overview'} className="panel-tab" data-opened={item.opened || undefined}>
         <Icon size={13} aria-hidden /><span className="panel-tab-label">{label(item)}</span>{badge}
@@ -97,7 +102,7 @@ export function WorkbenchTabs({ baseId, items, active, icons, changeCount, listR
         role="tab"
         tabIndex={on ? 0 : -1}
         aria-selected={on}
-        aria-label={item.id === 'git' && gitLabel ? gitLabel : label(item)}
+        aria-label={item.id === 'git' && gitLabel ? gitLabel : alert > 0 ? `${label(item)} · ${alertLabel}` : label(item)}
         aria-description={item.description}
         aria-controls={`${baseId}-view`}
         className="panel-tab"

@@ -7,11 +7,13 @@ import { listen } from '../../lib/tauriTransport';
 import type { Message, MessageStatus, TimelineItem } from '../../lib/types';
 import { activeRoot, useStore } from '../../state/store';
 import { isCompleteList, workerOutcome, type WorkerOutcome } from '../../lib/activityCenter';
-import { activityOperations, layoutTurn, operationKind, summarizeActivity, TIMELINE_LIMIT } from '../../lib/turnActivity';
+import { activityOperations, layoutTurn, operationKind, summarizeActivity } from '../../lib/turnActivity';
+import type { ActivityFilter } from '../../lib/activityTimeline';
+import { ActivityTimeline } from './ActivityTimeline';
 import { diffStats } from '../../lib/diff';
 import { Mascot } from '../mascot/Mascot';
 import { TurnAgent } from '../../lib/turnAgent';
-import { changeLines, openDiffTab, TimelineEntry } from '../chat/TimelineItems';
+import { changeLines, openDiffTab } from '../chat/TimelineItems';
 import { collectChanges } from '../chat/Messages';
 import { ChangeRows } from './DiffParts';
 import { fmt, tr } from '../../i18n';
@@ -98,8 +100,8 @@ function TurnSummary({ turn, messages }: { turn: Message; messages: Message[] })
   const insights = useInsights(turn);
   // La respuesta final no es una nota de trabajo: el resumen cuenta solo la actividad.
   const summary = useMemo(() => summarizeActivity(layoutTurn(items, !!run).activity), [items, run]);
-  const { operations, problems, timeline } = useMemo(() => activityOperations(items), [items]);
-  const [expanded, setExpanded] = useState(false);
+  const { operations } = useMemo(() => activityOperations(items), [items]);
+  const [filter, setFilter] = useState<ActivityFilter>('all');
   const imported = !!turn.contextNote?.imported;
   const status: MessageStatus = run ? 'running' : turn.status;
   const agent = turn.agent!;
@@ -136,29 +138,28 @@ function TurnSummary({ turn, messages }: { turn: Message; messages: Message[] })
           <button type="button" className="btn-icon" aria-label={tr('Ir al turno en la conversación')} data-tip={tr('Ir al turno')}
             onClick={() => goToTurn(turn.id)}><ArrowUpRight size={15} aria-hidden /></button>
         </div>
-        <dl className="ap-facts">
-          <div><dt>{tr('Inicio')}</dt><dd><time dateTime={new Date(turn.createdAt).toISOString()}>{fmt.dateTime(turn.createdAt, { timeStyle: 'short' })}</time></dd></div>
-          <div><dt>{tr('Duración')}</dt><dd>{duration ? fmtDuration(duration) : '—'}</dd></div>
+        {/* 1.0.22: una sola fila de datos que nunca se parte; la barra desglosada va debajo, con
+            leyenda compacta (número + tipo) que se reduce a número + color en anchos estrechos. */}
+        <dl className="ap-facts ap-facts-v2">
+          <div><dt>{tr('Duración')}</dt><dd>{duration ? fmtDuration(duration) : status === 'running' ? '…' : '—'}</dd></div>
           <div><dt>{tr('Operaciones')}</dt><dd>{operations.length}</dd></div>
-          <div data-tone={incidents ? 'error' : undefined}><dt>{tr('Incidencias de operaciones')}</dt><dd>{incidents}</dd></div>
-        </dl>
-      </header>
-
-      {(kinds.length > 0 || extras.length > 0) && (
-        <section className="ap-composition" aria-label={tr('Operaciones')}>
-          <div className="ap-section">
-          {kinds.length > 0 && <>
-            <div className="ap-bar" role="img" aria-label={kinds.map((k) => k.label).join(', ')}>
-              {kinds.map((k) => <span key={k.kind} data-kind={k.kind} style={{ flexGrow: k.count }} />)}
-            </div>
-            <ul className="ap-legend">
-              {kinds.map((k) => <li key={k.kind} data-kind={k.kind}><i aria-hidden />{k.label}</li>)}
-            </ul>
-          </>}
-          {extras.length > 0 && <p className="ap-note">{extras.join(' · ')}</p>}
+          <div data-tone={incidents ? 'error' : undefined}>
+            <dt>{tr('Incidencias')}</dt>
+            <dd>{incidents ? <button type="button" className="ap-facts-link" onClick={() => setFilter('errors')}
+              aria-label={tr('Ver {n} incidencias en la línea de tiempo', { n: incidents })}>{incidents}</button> : 0}</dd>
           </div>
-        </section>
-      )}
+          <div><dt>{tr('Inicio')}</dt><dd><time dateTime={new Date(turn.createdAt).toISOString()}>{fmt.dateTime(turn.createdAt, { timeStyle: 'short' })}</time></dd></div>
+        </dl>
+        {kinds.length > 0 && <div className="ap-mix">
+          <div className="ap-bar" role="img" aria-label={kinds.map((k) => k.label).join(', ')}>
+            {kinds.map((k) => <span key={k.kind} data-kind={k.kind} style={{ flexGrow: k.count }} />)}
+          </div>
+          <ul className="ap-legend ap-legend-v2" aria-hidden>
+            {kinds.map((k) => <li key={k.kind} data-kind={k.kind}><i /><b>{k.count}</b><span>{kindName(k.kind, k.count)}</span></li>)}
+          </ul>
+        </div>}
+        {extras.length > 0 && <p className="ap-note ap-hero-note">{extras.join(' · ')}</p>}
+      </header>
 
       <div className="ap-body">
       {!!run?.approvals.length && (
@@ -175,13 +176,6 @@ function TurnSummary({ turn, messages }: { turn: Message; messages: Message[] })
         </div>
       )}
 
-
-      {problems.length > 0 && (
-        <section className="ap-section" aria-label={tr('Errores y rechazos')}>
-          <h3><CircleAlert size={13} aria-hidden /> {tr('Errores y rechazos')}</h3>
-          <div className="ap-list">{problems.map((item) => <TimelineEntry key={item.id} item={item} />)}</div>
-        </section>
-      )}
 
       {changes.length > 0 && (
         <section className="ap-section">
@@ -211,17 +205,7 @@ function TurnSummary({ turn, messages }: { turn: Message; messages: Message[] })
       )}
 
 
-      {timeline.length > 0 && (
-        <section className="ap-section">
-          <h3>{tr('Línea de tiempo')} <span className="ap-count">{timeline.length}</span></h3>
-          <div className="ap-list ap-timeline">{(expanded ? timeline : timeline.slice(0, TIMELINE_LIMIT)).map((item) => <TimelineEntry key={item.id} item={item} live={status === 'running'} />)}</div>
-          {timeline.length > TIMELINE_LIMIT && (
-            <button type="button" className="btn ap-more" aria-expanded={expanded} onClick={() => setExpanded((open) => !open)}>
-              {expanded ? tr('Ver menos') : tr('Ver las {n} restantes', { n: timeline.length - TIMELINE_LIMIT })}
-            </button>
-          )}
-        </section>
-      )}
+      <ActivityTimeline items={operations} live={status === 'running'} root={root ?? undefined} filter={filter} setFilter={setFilter} />
       {!operations.length && status !== 'running' && <p className="ap-note">{imported
         ? tr('Historial importado: la sesión original no conserva el registro de operaciones.')
         : status === 'failed'
@@ -255,6 +239,9 @@ const kindLabel = (kind: Kind, n: number) => ({
   web: n === 1 ? tr('{n} consulta web', { n }) : tr('{n} consultas web', { n }),
   tool: n === 1 ? tr('{n} herramienta', { n }) : tr('{n} herramientas', { n }),
 })[kind];
+
+/** Nombre corto del tipo para la leyenda compacta («12 comandos» → número + «comandos»). */
+const kindName = (kind: Kind, n: number) => kindLabel(kind, n).replace(/^\S+\s/, '');
 
 /** Reparto de las operaciones del turno por tipo, en un orden fijo para que los colores no bailen. */
 function composition(operations: TimelineItem[]) {

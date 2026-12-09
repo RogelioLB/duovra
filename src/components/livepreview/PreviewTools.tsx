@@ -6,7 +6,7 @@ import { useStore } from '../../state/store';
 import { useLivePreview, type Drawer, type NewPreviewRef } from '../../state/livePreview';
 import { errorText } from '../../lib/ipc';
 import { rootOf } from '../../lib/worktrees';
-import { captureLabel, lpApi, portOf, shortUrl, type Capture, type ConsoleEntry, type NetEntry, type ServerView } from '../../lib/livePreview';
+import { captureLabel, isLocalUrl, lpApi, portOf, shortUrl, type Capture, type ConsoleEntry, type NetEntry, type ServerView } from '../../lib/livePreview';
 import { confirmDialog } from '../ui/Dialog';
 import { Badge, IconButton } from './LivePreview';
 import { tr, useTr } from '../../i18n';
@@ -207,7 +207,7 @@ function ServerPane({ space }: { space: string }) {
   };
   const startConfirmed = async (cmd: string) => {
     lp.setConfig(space, { command: cmd });
-    const busy = config.url ? await lpApi.portOpen(config.url).catch(() => false) : false;
+    const busy = config.url && isLocalUrl(config.url) ? await lpApi.portOpen(config.url).catch(() => false) : false;
     const ok = await confirmDialog({
       title: tr('¿Iniciar el servidor de desarrollo?'),
       body: [

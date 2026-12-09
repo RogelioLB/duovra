@@ -13,6 +13,8 @@ export interface SpaceConfig {
   command: string;
   viewport: Viewport;
   recent: string[];
+  /** 1.0.22: recargar la página cuando un agente termina de editar archivos de este espacio. */
+  autoReload: boolean;
 }
 
 /** Omit sobre cada variante de la unión (Omit directo la aplanaría). */
@@ -23,7 +25,7 @@ interface SelectionIdentity { conversationId: string; space: string; instance: s
 export interface NoteDraft { selectionId: number; text: string; include: boolean; capture: Capture | null; confirmed: boolean; invalidated?: boolean }
 
 const SETTING = 'ui.livePreview';
-const EMPTY: SpaceConfig = { url: '', command: '', viewport: DEFAULT_VIEWPORT, recent: [] };
+const EMPTY: SpaceConfig = { url: '', command: '', viewport: DEFAULT_VIEWPORT, recent: [], autoReload: false };
 
 interface LpState {
   configs: Record<string, SpaceConfig>;
@@ -77,7 +79,8 @@ function loaded(): Record<string, SpaceConfig> {
       url: typeof value.url === 'string' ? value.url : '',
       command: typeof value.command === 'string' ? value.command : '',
       viewport: { ...DEFAULT_VIEWPORT, ...(value.viewport ?? {}) },
-      recent: Array.isArray(value.recent) ? value.recent.filter((u): u is string => typeof u === 'string').slice(0, 8) : [],
+      recent: Array.isArray(value.recent) ? value.recent.filter((u): u is string => typeof u === 'string').slice(0, 12) : [],
+      autoReload: value.autoReload === true,
     };
   }
   return out;
@@ -137,7 +140,7 @@ export const useLivePreview = create<LpState>((set, get) => ({
   },
   remember(space, url) {
     const current = get().config(space);
-    get().setConfig(space, { url, recent: [url, ...current.recent.filter((u) => u !== url)].slice(0, 8) });
+    get().setConfig(space, { url, recent: [url, ...current.recent.filter((u) => u !== url)].slice(0, 12) });
   },
   setLive(summary) {
     const app = useStore.getState();

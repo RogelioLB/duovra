@@ -479,6 +479,69 @@ impl Workspace {
         let out = self.command(&filters, &args, MAX_DIFF).await?.checked()?;
         Ok(GitDiff { diff: String::from_utf8_lossy(&out.data).into_owned(), limited: out.limited })
     }
+
+    async fn mutate(&self, args: &[&str]) -> Result<()> {
+        self.command(&[], args, 32_768).await?.checked().map(|_| ())
+    }
+
+    /// 1.0.22: prepara, quita del índice o descarta cambios de rutas concretas del espacio.
+    /// Rechaza repositorios con filtros (LFS, clean/smudge): Duovra los neutraliza al leer, y
+    /// escribir sin ellos guardaría contenido distinto del que Git espera.
+    pub async fn git_apply(&self, action: GitAction, paths: &[String]) -> Result<()> {
+        if paths.is_empty() { bail!("Selecciona al menos un archivo."); }
+        if paths.len() > MAX_ENTRIES { bail!("Demasiadas rutas para una sola operación Git."); }
+        for path in paths {
+            if path.ends_with('/') { bail!("{path} tiene su propio repositorio Git; gestiónalo desde esa carpeta."); }
+            let relative = self.relative(path, false)?;
+            if relative.as_os_str().is_empty() { bail!("Selecciona un archivo."); }
+        }
+        let status = self.git_status_paths(None, paths).await?;
+        if !status.repository { bail!("La carpeta no pertenece a un repositorio Git."); }
+        // Solo importa si estas rutas usan un filtro (`.gitattributes`); `check-attr` no ejecuta nada.
+        if !self.filters().await?.is_empty() {
+            let mut args = vec!["check-attr", "-z", "filter", "--"];
+            args.extend(paths.iter().map(String::as_str));
+            let out = self.command(&[], &args, MAX_DIFF).await?.checked()?;
+            let fields: Vec<&[u8]> = out.data.split(|&c| c == 0).collect();
+            if out.limited || fields.chunks(3).any(|f| f.len() == 3 && !matches!(f[2], b"unspecified" | b"unset")) {
+                bail!("Estos archivos usan filtros Git (por ejemplo LFS). Por seguridad, prepáralos o descártalos desde la terminal.");
+            }
+        }
+        let refs: Vec<&str> = paths.iter().map(String::as_str).collect();
+        match action {
+            GitAction::Stage => {
+                let mut args = vec!["add", "--all", "--"];
+                args.extend(&refs);
+                self.mutate(&args).await
+            }
+            GitAction::Unstage => {
+                let head = self.command(&[], &["rev-parse", "--verify", "-q", "HEAD"], 8192).await?;
+                let mut args = if head.code == Some(0) { vec!["restore", "--staged", "--"] } else { vec!["rm", "--cached", "-q", "--"] };
+                args.extend(&refs);
+                self.mutate(&args).await
+            }
+            GitAction::Discard => {
+                let mut untracked = Vec::new();
+                let mut tracked = Vec::new();
+                for entry in &status.entries {
+                    if entry.worktree == "?" { untracked.push(entry.path.as_str()); }
+                    else if entry.worktree != "." { tracked.push(entry.path.as_str()); }
+                }
+                if untracked.is_empty() && tracked.is_empty() { bail!("No hay cambios sin preparar que descartar."); }
+                if !tracked.is_empty() {
+                    let mut args = vec!["restore", "--worktree", "--"];
+                    args.extend(&tracked);
+                    self.mutate(&args).await?;
+                }
+                if !untracked.is_empty() {
+                    let mut args = vec!["clean", "-f", "-q", "--"];
+                    args.extend(&untracked);
+                    self.mutate(&args).await?;
+                }
+                Ok(())
+            }
+        }
+    }
 }
 
 /// Identidad y nombres NTFS de un archivo (DUO-SEC-0008).
@@ -588,6 +651,14 @@ pub struct GitEntry {
     path: String,
     index: String,
     worktree: String,
+}
+
+#[derive(serde::Deserialize, Clone, Copy)]
+#[serde(rename_all = "camelCase")]
+pub enum GitAction {
+    Stage,
+    Unstage,
+    Discard,
 }
 
 #[derive(serde::Deserialize)]
@@ -860,5 +931,42 @@ mod tests {
         assert!(ws.git_diff("new.txt", DiffScope::Untracked).await.unwrap().diff.contains("+actual"));
         assert!(ws.git_diff("../new.txt", DiffScope::Unstaged).await.is_err());
         assert_eq!(fs::read(fixture.0.join(".git/index")).unwrap(), index);
+    }
+
+    #[tokio::test]
+    async fn duovra_1022_preparar_quitar_y_descartar() {
+        let fixture = Fixture::new();
+        let ws = fixture.workspace();
+        fixture.git(&["init", "-b", "qa"]);
+        fs::write(fixture.0.join("first.txt"), "uno\n").unwrap();
+        // Repositorio sin commits: quitar del índice usa `rm --cached`.
+        ws.git_apply(GitAction::Stage, &["first.txt".into()]).await.map_err(|e| format!("{e:#}")).unwrap();
+        assert!(ws.git_status().await.unwrap().entries.iter().any(|e| e.path == "first.txt" && e.index == "A"));
+        ws.git_apply(GitAction::Unstage, &["first.txt".into()]).await.map_err(|e| format!("{e:#}")).unwrap();
+        assert!(ws.git_status().await.unwrap().entries.iter().any(|e| e.path == "first.txt" && e.worktree == "?"));
+        fixture.git(&["add", "."]);
+        fixture.git(&["-c", "user.name=QA", "-c", "user.email=qa@example.test", "-c", "commit.gpgsign=false",
+            "-c", "core.hooksPath=.git/disabled", "commit", "-m", "Fixture"]);
+        fs::write(fixture.0.join("first.txt"), "dos\n").unwrap();
+        ws.git_apply(GitAction::Stage, &["first.txt".into()]).await.map_err(|e| format!("{e:#}")).unwrap();
+        assert!(ws.git_status().await.unwrap().entries.iter().any(|e| e.path == "first.txt" && e.index == "M" && e.worktree == "."));
+        ws.git_apply(GitAction::Unstage, &["first.txt".into()]).await.map_err(|e| format!("{e:#}")).unwrap();
+        assert!(ws.git_status().await.unwrap().entries.iter().any(|e| e.path == "first.txt" && e.index == "." && e.worktree == "M"));
+        fs::write(fixture.0.join("nuevo.txt"), "x\n").unwrap();
+        ws.git_apply(GitAction::Discard, &["first.txt".into(), "nuevo.txt".into()]).await.map_err(|e| format!("{e:#}")).unwrap();
+        // `core.autocrlf` global puede restaurar con CRLF en Windows.
+        assert_eq!(fs::read_to_string(fixture.0.join("first.txt")).unwrap().replace("\r\n", "\n"), "uno\n");
+        assert!(!fixture.0.join("nuevo.txt").exists());
+        assert!(ws.git_status_kind(None).await.unwrap().entries.is_empty());
+        assert!(ws.git_apply(GitAction::Stage, &["../fuera.txt".into()]).await.is_err());
+        assert!(ws.git_apply(GitAction::Stage, &[]).await.is_err());
+        assert!(ws.git_apply(GitAction::Discard, &["first.txt".into()]).await.is_err());
+        // Rutas con filtro (LFS, clean/smudge): se rechazan; el resto sigue funcionando.
+        fixture.git(&["config", "filter.qa.clean", "cat"]);
+        fs::write(fixture.0.join(".gitattributes"), "*.bin filter=qa
+").unwrap();
+        fs::write(fixture.0.join("data.bin"), "x").unwrap();
+        assert!(ws.git_apply(GitAction::Stage, &["data.bin".into()]).await.is_err());
+        ws.git_apply(GitAction::Stage, &[".gitattributes".into()]).await.map_err(|e| format!("{e:#}")).unwrap();
     }
 }

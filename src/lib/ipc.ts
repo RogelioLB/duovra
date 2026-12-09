@@ -62,6 +62,7 @@ export interface WorkspaceDocument {
 export interface GitEntry { path: string; index: string; worktree: string }
 export interface GitStatus { repository: boolean; branch: string; initial: boolean; limited: boolean; entries: GitEntry[] }
 export type GitScope = 'staged' | 'unstaged' | 'untracked';
+export type GitAction = 'stage' | 'unstage' | 'discard';
 
 export const api = {
   bootstrap: () => invoke<Bootstrap>('bootstrap'),
@@ -162,6 +163,8 @@ export const api = {
   gitStatus: (projectId: string, untracked: boolean | null = false, statusPaths?: string[]) => invoke<GitStatus>('workspace_git_status', { projectId, untracked, statusPaths }),
   gitDiff: (projectId: string, path: string, scope: GitScope) =>
     invoke<{ diff: string; limited: boolean }>('workspace_git_diff', { projectId, path, scope }),
+  /** 1.0.22: preparar, quitar del índice o descartar cambios de rutas concretas. */
+  gitApply: (projectId: string, action: GitAction, paths: string[]) => invoke<void>('workspace_git_apply', { projectId, action, paths }),
   /** Ruta del archivo escrito, o `null` si el usuario cancela el selector. */
   exportConversation: (id: string, options?: ExportOptions) => trackOperation(invoke<string | null>('export_conversation', { id, options: options ?? null }), 'export', 'export'),
   // Session Manager (1.0.11, fase 3)

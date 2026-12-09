@@ -5,7 +5,7 @@ import {
 } from 'lucide-react';
 import type { AgentId } from '../../lib/types';
 import {
-  claudeModes, codexApprovals, codexSandboxes, googleModes, isRestricted, permissionSummary, riskOf, type PermissionOption, type Permissions, type Risk,
+  claudeModes, codexApprovals, codexSandboxes, googleModes, isRestricted, riskOf, type PermissionOption, type Permissions, type Risk,
 } from '../../lib/permissions';
 import { tr } from '../../i18n';
 import { PROVIDERS } from '../../lib/providers';
@@ -40,16 +40,14 @@ interface Pending { key: keyof Permissions; option: PermissionOption; base: Perm
  * Menú de permisos del compositor (1.0.9). Claude Code: un modo. Codex: sandbox y aprobación por
  * separado, nunca confundidos. Las opciones que desactivan protecciones piden confirmación aquí mismo.
  */
-export function PermissionMenu({ agent, value, suggested, busy, open, onChange }: {
+export function PermissionMenu({ agent, value, busy, open, onChange }: {
   agent: AgentId;
   value: Permissions;
-  suggested?: Permissions;
   busy: boolean;
   /** El menú está abierto. Al reabrirlo se vuelve a la lista; al cerrarse conserva lo que mostraba. */
   open: boolean;
   onChange: (next: Permissions) => void;
 }) {
-  const [confirmHabitual, setConfirmHabitual] = useState(false);
   const [pending, setPending] = useState<Pending | null>(null);
   // Se reinicia al abrir, no al cerrar: así la confirmación no cambia de contenido (ni de tamaño)
   // mientras el menú se desvanece, y el popover no se recoloca ni reaparece un instante.
@@ -57,7 +55,6 @@ export function PermissionMenu({ agent, value, suggested, busy, open, onChange }
   if (open !== wasOpen) {
     setWasOpen(open);
     if (open && pending) setPending(null);
-    if (open && confirmHabitual) setConfirmHabitual(false);
   }
   const choose = (key: keyof Permissions, option: PermissionOption) => {
     if (value[key] === option.value) return onChange(value);
@@ -125,22 +122,6 @@ export function PermissionMenu({ agent, value, suggested, busy, open, onChange }
 
   return (
     <div className="mp perm-menu">
-      {suggested && !busy && (confirmHabitual ? (
-        <div className="perm-group">
-          <p className="perm-confirm-text">{tr('¿Reducir las protecciones?')} {permissionSummary(agent, suggested)}</p>
-          <div className="perm-confirm-actions">
-            <button type="button" className="btn" role="menuitem" tabIndex={-1} onClick={() => setConfirmHabitual(false)}>{tr('Cancelar')}</button>
-            <button type="button" className="btn perm-confirm-go" data-risk={riskOf(agent, suggested)} role="menuitem" tabIndex={-1}
-              onClick={() => onChange(suggested)}>{tr('Activar')}</button>
-          </div>
-        </div>
-      ) : (
-        <button type="button" role="menuitem" tabIndex={-1} className="perm-row" data-risk={riskOf(agent, suggested)}
-          onClick={() => setConfirmHabitual(true)}>
-          <TriangleAlert className="perm-icon" size={15} aria-hidden />
-          {tr('Permiso habitual: {summary}', { summary: permissionSummary(agent, suggested) })}
-        </button>
-      ))}
       {agent === 'claude'
         ? group(tr('Permisos de Claude Code'), 'mode', claudeModes())
         : agent === 'google'

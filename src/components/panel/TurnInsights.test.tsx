@@ -30,7 +30,7 @@ describe('información de turnos sin operaciones y fallos', () => {
       const failed = renderTurn('failed');
       expect(failed).toContain(locale === 'es' ? 'No se registraron operaciones antes del fallo.' : 'No operations were recorded before the failure.');
       expect(failed).not.toContain(locale === 'es' ? 'el agente solo respondió' : 'the agent only replied');
-      expect(failed).toContain(locale === 'es' ? 'Incidencias de operaciones' : 'Operation issues');
+      expect(failed).toContain(locale === 'es' ? '<dt>Incidencias</dt><dd>0</dd>' : '<dt>Issues</dt><dd>0</dd>');
       expect(failed).toContain('Fallo de prueba');
       expect(failed).toContain('<dd>0</dd>');
     }
@@ -38,7 +38,7 @@ describe('información de turnos sin operaciones y fallos', () => {
 
   it('mantiene una incidencia de operación aunque el turno también haya fallado', () => {
     const html = renderTurn('failed', [{ id: 'op', kind: 'command', command: 'check', status: 'failed', exitCode: 1 }]);
-    expect(html).toContain('Incidencias de operaciones</dt><dd>1</dd>');
+    expect(html).toMatch(/<dt>Incidencias<\/dt><dd><button[^>]*>1<\/button><\/dd>/);
     expect(html).not.toContain('No se registraron operaciones');
   });
 
@@ -53,16 +53,17 @@ describe('información de turnos sin operaciones y fallos', () => {
     const failed: TimelineItem = { id: 'bad', kind: 'command', command: 'falla-unico', status: 'failed', exitCode: 2 };
     const ok: TimelineItem = { id: 'ok', kind: 'command', command: 'bien-unico', status: 'completed', exitCode: 0 };
     const html = renderTurn('done', [plan('p1'), plan('p2'), plan('p3'), failed, ok]);
-    expect(html.match(/falla-unico/g)).toHaveLength(1); // solo en «Errores y rechazos»
-    expect(html).toContain('Incidencias de operaciones</dt><dd>1</dd>');
+    // 1.0.22: el error vive solo en su fila de la línea de tiempo (sin sección aparte que lo repita).
+    expect(html.match(/>falla-unico</g)).toHaveLength(1);
+    expect(html).toMatch(/<dt>Incidencias<\/dt><dd><button[^>]*>1<\/button><\/dd>/);
     expect(html).toContain('<dt>Operaciones</dt><dd>3</dd>'); // última revisión del plan + 2 comandos
   });
 
-  it('la línea de tiempo muestra 50 operaciones y ofrece ver el resto', () => {
-    const commands: TimelineItem[] = Array.from({ length: 75 }, (_, i) => ({ id: `c${i}`, kind: 'command', command: `cmd-${i}`, status: 'completed', exitCode: 0 }));
+  it('la línea de tiempo muestra 60 operaciones y ofrece ver el resto', () => {
+    const commands: TimelineItem[] = Array.from({ length: 85 }, (_, i) => ({ id: `c${i}`, kind: 'command', command: `cmd-${i}`, status: 'completed', exitCode: 0 }));
     const html = renderTurn('done', commands);
-    expect(html).toContain('cmd-49');
-    expect(html).not.toContain('cmd-50');
+    expect(html).toContain('>cmd-59<');
+    expect(html).not.toContain('cmd-60');
     expect(html).toContain('Ver las 25 restantes');
   });
 });
