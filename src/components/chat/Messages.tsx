@@ -259,7 +259,7 @@ function ErrorBody({ m }: { m: Message }) {
       case 'agent': s.requestComposer(cid, 'agent'); break;
       case 'permissions': s.requestComposer(cid, 'perm'); break;
       case 'reauth': s.setView('settings', 'providers'); break;
-      case 'limits': s.setView('settings', 'providers'); break;
+      case 'limits': s.setView('settings', 'usage'); break;
       case 'resume': {
         const conv = s.conversations.find((c) => c.id === cid);
         const project = s.projects.find((p) => p.id === conv?.projectId);

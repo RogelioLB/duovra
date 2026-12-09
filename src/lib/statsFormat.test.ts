@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it } from 'vitest';
 import { setLocale } from '../i18n';
 import { delta, fmtDelta, fmtNum, fmtPct, fmtSeconds, fmtTokensCompact, fmtUsd } from './statsFormat';
-import { dailySeries, kpiCards, modelRows, projectRanking, valueOf, type StatsOverview, type TokenRow } from './statsOverview';
+import { dailySeries, kpiCards, modelRows, projectRanking, providerSplit, valueOf, type StatsOverview, type TokenRow } from './statsOverview';
 
 /** Ninguna cifra visible con más de 2 decimales (separador «,» o «.»). */
 const maxDecimals = (text: string) => Math.max(0, ...[...text.matchAll(/\d[.,](\d+)/g)].map((m) => (m[1].length === 3 && /\d[.,]\d{3}\b/.test(m[0]) ? 0 : m[1].length)));
@@ -77,11 +77,16 @@ describe('cálculos de la vista de Estadísticas', () => {
     expect(v.priced).toBe(6); // Orchestrator no tiene tarifa API publicada.
   });
 
-  it('KPI con variación respecto al periodo anterior', () => {
-    const [value, saved, turns, reliability] = kpiCards(overview());
-    expect(value.delta).toBeCloseTo(((0.625 - 0.075) / 0.075) * 100, 8);
-    expect(saved.previous).toBe(0);
-    expect(saved.delta).toBeNull();
+  it('KPI con coste real con caché y variación respecto al periodo anterior', () => {
+    const [value, turns, reliability, cache] = kpiCards(overview());
+    // Periodo anterior: 0,5M·0,10 + 0,05M·0,50 = 0,075 sin caché facturable (igual con caché).
+    expect(value.id).toBe('value');
+    expect(value.value).toBeCloseTo(0.265, 10);
+    expect(value.delta).toBeCloseTo(((0.265 - 0.075) / 0.075) * 100, 8);
+    expect(cache.id).toBe('cache');
+    expect(cache.value).toBeCloseTo((0.36 / 0.625) * 100, 8);
+    expect(cache.previous).toBe(0);
+    expect(cache.delta).toBeNull();
     expect(turns.value).toBe(6);
     expect(turns.delta).toBe(50);
     expect(reliability.value).toBeCloseTo(85.714, 2);
@@ -97,9 +102,23 @@ describe('cálculos de la vista de Estadísticas', () => {
     const days = dailySeries(o, 0);
     expect(days.map((d) => d.day)).toEqual([86_400_000 * 10, 86_400_000 * 11, 86_400_000 * 12]);
     expect(days[0].values.claude).toBe(0);
-    expect(days[1].values.claude).toBeCloseTo(0.55, 10);
+    expect(days[1].values.claude).toBeCloseTo(0.19, 10);
+    expect(days[1].noCache.claude).toBeCloseTo(0.55, 10);
     expect(projectRanking(o).map((p) => p.project)).toEqual(['Alfa', 'Beta']);
     expect(modelRows(o, 'duration', 'desc')[0].model).toBe('haiku');
     expect(modelRows(o, 'value', 'asc')[0].value).toBeNull();
+    const haiku = modelRows(o, 'turns', 'desc')[0];
+    expect(haiku.value).toBeCloseTo(0.19, 10);
+    expect(haiku.cache).toBeCloseTo((0.36 / 0.55) * 100, 8);
+    expect(projectRanking(o)[0].value).toBeCloseTo(0.19, 10);
+  });
+
+  it('reparto por proveedor con el coste real con caché', () => {
+    const split = providerSplit(overview());
+    expect(split.map((p) => p.agent)).toEqual(['claude', 'codex', 'google']);
+    expect(split[0].value).toBeCloseTo(0.19, 10);
+    expect(split[0].share).toBeCloseTo((0.19 / 0.265) * 100, 8);
+    expect(split[2]).toMatchObject({ value: 0, share: 0, turns: 1 });
+    expect(split.reduce((n, p) => n + p.share, 0)).toBeCloseTo(100, 8);
   });
 });

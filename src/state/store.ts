@@ -41,6 +41,7 @@ import { getLocale, tr } from '../i18n';
 import { displayTitle } from '../lib/format';
 import { useActivityCenter } from './activityCenter';
 import { useQuota } from './quota';
+import { forceQuotaRefresh, scheduleTurnRefresh } from './quotaAuto';
 import { capLiveOutput } from '../lib/liveOutput';
 import { PROVIDERS, RUNNABLE_IDS } from '../lib/providers';
 
@@ -61,13 +62,18 @@ export interface SendOptions {
   providerCommand?: boolean;
 }
 
-export type SettingsSection = 'general' | 'providers' | 'workflow' | 'data';
-export const SETTINGS_SECTIONS: readonly SettingsSection[] = ['general', 'providers', 'workflow', 'data'];
-/** Secciones anteriores (0.5.1 – 1.0.19) que se fusionaron en las cuatro de 1.0.20: los enlaces antiguos llevan a su nueva sección. */
+/** Nueve bloques temáticos cortos (1.0.21), en el orden del índice de Ajustes. */
+export type SettingsSection =
+  | 'general' | 'providers' | 'models' | 'agents' | 'permissions'
+  | 'preview' | 'usage' | 'shortcuts' | 'data';
+export const SETTINGS_SECTIONS: readonly SettingsSection[] = [
+  'general', 'providers', 'models', 'agents', 'permissions', 'preview', 'usage', 'shortcuts', 'data',
+];
+/** Secciones anteriores (0.5.1 – 1.0.20): los enlaces antiguos llevan a su nuevo bloque. */
 const LEGACY_SECTION: Record<string, SettingsSection> = {
-  appearance: 'general', background: 'general', updates: 'general', experimental: 'general',
-  agents: 'providers', accounts: 'providers', models: 'providers', usage: 'providers', duo: 'providers',
-  conversations: 'workflow', context: 'workflow',
+  appearance: 'general', background: 'general', experimental: 'general',
+  updates: 'data', accounts: 'providers', duo: 'agents',
+  conversations: 'agents', workflow: 'agents', context: 'models',
 };
 
 export function mergeRunUsage(
@@ -1700,7 +1706,9 @@ export const useStore = create<State>((set, get) => ({
         const msg = ev.message ? sanitizeMessage(ev.message) : null;
         const errMsg = msg?.error ?? '';
         const isQuotaErr = /quota|rate.?limit|usage.?limit|429|limit exceeded|l[ií]mite de uso/i.test(errMsg);
-        void useQuota.getState().refreshForAgent(run.agent, { force: true, manual: isQuotaErr });
+        // El consumo cambia al terminar o abortar un turno: refresco con debounce; un error de cuota, inmediato.
+        if (isQuotaErr) void forceQuotaRefresh(run.agent);
+        else scheduleTurnRefresh(run.agent);
         set({
           runs,
           activityFinish: state.activeConversationId !== ev.conversationId ? state.activityFinish

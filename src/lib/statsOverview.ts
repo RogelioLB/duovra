@@ -1,7 +1,8 @@
 /**
  * Estadísticas a pantalla completa (1.0.20): tipos del comando `stats_overview` y cálculos de
  * presentación. El backend filtra y agrupa (SQLite v2, solo lectura); aquí se aplica la tarifa API
- * de `pricing.ts` para obtener el valor equivalente sin caché y el ahorro estimado por caché.
+ * de `pricing.ts`. Desde 1.0.21 el importe principal es siempre el coste real con caché aplicado
+ * (`sin caché − ahorro por caché`); la eficiencia de la caché queda como dato secundario.
  */
 import type { AgentId } from './types';
 import { rateFor } from './pricing';
@@ -94,35 +95,46 @@ export function valueOf(rows: readonly TokenRow[]): Value {
   return out;
 }
 
+/** Porcentaje del valor sin caché que ahorró la caché (0–100), o `null` sin valor tarifado. */
+export function cacheEfficiency(v: Value): number | null {
+  return v.noCache > 0 ? (v.saved / v.noCache) * 100 : null;
+}
+
 export interface KpiCard {
-  id: 'value' | 'saved' | 'turns' | 'reliability';
+  id: 'value' | 'turns' | 'reliability' | 'cache';
   value: number | null;
   previous: number | null;
   delta: number | null;
 }
 
-/** Las cuatro tarjetas superiores con su variación respecto al periodo anterior. */
+/**
+ * Las cuatro tarjetas superiores con su variación respecto al periodo anterior: coste real con
+ * caché, turnos completados, fiabilidad y eficiencia de la caché.
+ */
 export function kpiCards(o: StatsOverview): KpiCard[] {
   const now = valueOf(o.models);
   const before = o.previousModels ? valueOf(o.previousModels) : null;
   const card = (id: KpiCard['id'], value: number | null, previous: number | null): KpiCard =>
     ({ id, value, previous, delta: o.previousKpis ? delta(value, previous) : null });
   return [
-    card('value', now.noCache, before?.noCache ?? null),
-    card('saved', now.saved, before?.saved ?? null),
+    card('value', now.withCache, before?.withCache ?? null),
     card('turns', o.kpis.completed, o.previousKpis?.completed ?? null),
     card('reliability', o.kpis.reliability, o.previousKpis?.reliability ?? null),
+    card('cache', cacheEfficiency(now), before ? cacheEfficiency(before) : null),
   ];
 }
 
 export interface DayPoint {
   day: number;
+  /** Coste real con caché por proveedor. */
   values: Record<AgentId, number>;
+  /** Valor sin caché por proveedor (base para la eficiencia de la caché del tooltip). */
+  noCache: Record<AgentId, number>;
   turns: Record<AgentId, number>;
 }
 
 /**
- * Serie diaria continua (días sin actividad a cero) con el valor sin caché apilado por proveedor.
+ * Serie diaria continua (días sin actividad a cero) con el coste real con caché por proveedor.
  * El historial completo se limita a sus últimos 90 días para que la gráfica siga siendo legible.
  */
 export function dailySeries(o: StatsOverview, offsetMs: number, maxDays = 90): DayPoint[] {
@@ -135,14 +147,16 @@ export function dailySeries(o: StatsOverview, offsetMs: number, maxDays = 90): D
   const points: DayPoint[] = [];
   const index = new Map<number, DayPoint>();
   for (let t = start; t <= end; t += DAY) {
-    const p: DayPoint = { day: t, values: { claude: 0, codex: 0, google: 0 }, turns: { claude: 0, codex: 0, google: 0 } };
+    const p: DayPoint = { day: t, values: { claude: 0, codex: 0, google: 0 }, noCache: { claude: 0, codex: 0, google: 0 }, turns: { claude: 0, codex: 0, google: 0 } };
     points.push(p);
     index.set(t, p);
   }
   for (const row of o.daily) {
     const p = index.get(row.day);
     if (!p || !isProviderId(row.agent)) continue;
-    p.values[row.agent] += valueOf([row]).noCache;
+    const v = valueOf([row]);
+    p.values[row.agent] += v.withCache;
+    p.noCache[row.agent] += v.noCache;
     p.turns[row.agent] += row.turns;
   }
   return points;
@@ -151,21 +165,49 @@ export function dailySeries(o: StatsOverview, offsetMs: number, maxDays = 90): D
 export interface ProjectStat { projectId: string; project: string; path: string; turns: number; sessions: number; value: number }
 
 export function projectRanking(o: StatsOverview): ProjectStat[] {
-  return o.projects.map((p) => ({ ...p, value: valueOf(o.projectModels.filter((m) => m.projectId === p.projectId)).noCache }))
+  return o.projects.map((p) => ({ ...p, value: valueOf(o.projectModels.filter((m) => m.projectId === p.projectId)).withCache }))
     .sort((a, b) => b.turns - a.turns || b.value - a.value || a.project.localeCompare(b.project));
 }
 
 export type ModelSort = 'turns' | 'value' | 'success' | 'duration';
 
-export interface ModelStatRow { agent: AgentId; model: string; turns: number; value: number | null; successRate: number | null; avgSeconds: number | null }
+export interface ModelStatRow {
+  agent: AgentId; model: string; turns: number;
+  /** Coste real con caché (`null`: sin tarifa o sin desglose de tokens). */
+  value: number | null;
+  /** Ahorro por caché sobre el valor sin caché, 0–100. */
+  cache: number | null;
+  successRate: number | null; avgSeconds: number | null;
+}
 
 export function modelRows(o: StatsOverview, sort: ModelSort, dir: 'asc' | 'desc'): ModelStatRow[] {
   const rows = o.models.map((m) => {
     const v = valueOf([m]);
-    return { agent: m.agent, model: m.model, turns: m.turns, value: v.priced > 0 ? v.noCache : null, successRate: m.successRate, avgSeconds: m.avgSeconds };
+    const priced = v.priced > 0;
+    return { agent: m.agent, model: m.model, turns: m.turns, value: priced ? v.withCache : null, cache: priced ? cacheEfficiency(v) : null, successRate: m.successRate, avgSeconds: m.avgSeconds };
   });
   const key = (r: ModelStatRow) => sort === 'turns' ? r.turns : sort === 'value' ? r.value ?? -1 : sort === 'success' ? r.successRate ?? -1 : r.avgSeconds ?? -1;
   const sign = dir === 'asc' ? 1 : -1;
   return rows.sort((a, b) => sign * (key(a) - key(b)) || b.turns - a.turns || a.model.localeCompare(b.model));
 }
 
+
+export interface ProviderShare { agent: AgentId; value: number; noCache: number; turns: number; share: number }
+
+/** Reparto del coste real con caché por proveedor (donut). `share` es 0–100 sobre el total con caché. */
+export function providerSplit(o: StatsOverview): ProviderShare[] {
+  const out = new Map<AgentId, ProviderShare>();
+  for (const m of o.models) {
+    if (!isProviderId(m.agent)) continue;
+    const v = valueOf([m]);
+    const cur = out.get(m.agent) ?? { agent: m.agent, value: 0, noCache: 0, turns: 0, share: 0 };
+    cur.value += v.withCache;
+    cur.noCache += v.noCache;
+    cur.turns += m.turns;
+    out.set(m.agent, cur);
+  }
+  const rows = [...out.values()];
+  const total = rows.reduce((n, r) => n + r.value, 0);
+  for (const r of rows) r.share = total > 0 ? (r.value / total) * 100 : 0;
+  return rows.sort((a, b) => b.value - a.value || b.turns - a.turns);
+}

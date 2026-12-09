@@ -156,6 +156,9 @@ pub async fn refresh(studio: Arc<Studio>, manual: bool) -> Result<Value> {
     let key = target.account_id.clone().unwrap_or_else(|| "default".into());
     if !manual {
         if let Some((_,next,status)) = studio.claude_quota.retries.lock().get(&key).filter(|(_,next,_)| *next > started) { return Ok(json!({"status":status,"nextAt":next})); }
+        // Lectura automática repetida al poco de otra válida: se reutiliza sin arrancar la CLI.
+        let last = studio.db.get_setting("quota.claude").and_then(|all| all[key.as_str()]["receivedAt"].as_i64());
+        if super::quota_reading_is_recent(last, started) { return Ok(json!({"status":"fresh"})); }
     }
     let scratch = std::env::temp_dir().join(format!("duovra-quota-{}", crate::util::new_id()));
     std::fs::create_dir(&scratch)?;

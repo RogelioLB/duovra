@@ -156,7 +156,8 @@ export default function App() {
             <LayoutGroup>
               <div className="app-body relative flex min-h-0 flex-1" data-panel={layout.panelMode}>
                 <Dock openPalette={() => setPalette(true)} />
-                <Sidebar rail={layout.rail} compactNav={layout.compactNav} reduced={effective === 'reduced'} />
+                {/* Estadísticas ocupa todo el ancho: solo queda el Dock de iconos (1.0.21). */}
+                {view !== 'stats' && <Sidebar rail={layout.rail} compactNav={layout.compactNav} reduced={effective === 'reduced'} />}
                 <main id="workspace-main" tabIndex={-1} className="relative flex min-h-0 min-w-0 flex-1">
                   <AnimatePresence mode="wait" initial={false}>
                     <motion.div
