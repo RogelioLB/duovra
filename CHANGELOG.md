@@ -2,6 +2,30 @@
 
 All notable changes to Duovra are documented here. Older entries keep their original language.
 
+## 1.0.20
+
+**Continuity**
+
+### Español
+
+- **Relevo entre agentes.** Al cambiar entre Claude, Codex y Google, el agente que entra recibe el objetivo inicial, las decisiones tomadas y los archivos leídos o modificados, dentro del presupuesto de contexto y sin alterar el mensaje visible. Cada proveedor conserva su propia sesión nativa: ya no se envía la sesión de un proveedor o de otra cuenta a la CLI de otro.
+- **Medidor de contexto fiable.** La ventana de contexto suma correctamente las lecturas y escrituras de caché de Claude y Google, no retrocede a 0 durante el streaming salvo tras una compactación y recupera el último valor válido al recargar una conversación.
+- **Cuotas más rápidas.** Las cuotas de los tres proveedores se consultan en paralelo con un límite de 5 segundos cada una: se muestran al instante los últimos datos guardados y se actualizan en segundo plano al terminar cada turno, al agotarse una cuota y al cambiar de proveedor o modelo.
+- **Acciones de Google y estabilidad.** Cada acción de Google muestra el comando o la ruta real (lecturas, ediciones, búsquedas y terminal). Se corrige el error «Cannot read properties of null» que podían provocar campos vacíos en el streaming o en conversaciones guardadas.
+- **Ajustes y Estadísticas.** Estadísticas se abre a pantalla completa con cifras de hasta dos decimales, los Ajustes se reorganizan y se corrigen los desplegables de modelos. Se retira el modo Duo experimental, y la mascota de Google pierde su aura fija para igualarse a las demás.
+- **Enlaces y tablas.** Con un espacio activo, los enlaces del chat se abren en Live Preview (Ctrl/Cmd+clic sigue usando el navegador). Las tablas Markdown se desplazan en horizontal, alinean las cifras y ya no parpadean mientras se escriben, y el panel de cambios identifica bien al proveedor del último turno.
+- **Seguridad.** Dependencias actualizadas por avisos de Dependabot: `dompurify` 3.5.1 y `cookie` 0.18.3.
+
+### English
+
+- **Agent handoff.** When switching between Claude, Codex and Google, the incoming agent receives the initial goal, the decisions made and the files read or changed, within the context budget and without altering the visible message. Each provider keeps its own native session: one provider's (or another account's) session is no longer sent to another provider's CLI.
+- **Reliable context meter.** The context window now adds Claude and Google cache reads and writes correctly, no longer drops to 0 while streaming except after a compaction, and restores the last valid reading when a conversation is reloaded.
+- **Faster quotas.** Quotas for all three providers are fetched in parallel with a 5-second limit each: the last saved data appears instantly and refreshes in the background after each turn, when a quota runs out and when switching provider or model.
+- **Google actions and stability.** Every Google action shows the real command or path (reads, edits, searches and terminal). Fixes the “Cannot read properties of null” error that empty fields in streaming or saved conversations could cause.
+- **Settings and Statistics.** Statistics opens full screen with figures rounded to two decimals, Settings are reorganized and the model dropdowns are fixed. The experimental Duo mode is removed, and Google's mascot drops its fixed aura to match the others.
+- **Links and tables.** With an active workspace, chat links open in Live Preview (Ctrl/Cmd+click still uses the browser). Markdown tables scroll horizontally, align numbers and no longer flicker while streaming, and the changes panel correctly names the provider of the latest turn.
+- **Security.** Dependencies updated for Dependabot advisories: `dompurify` 3.5.1 and `cookie` 0.18.3.
+
 ## 1.0.19
 
 **Three Providers**
