@@ -12,26 +12,22 @@ export function claudeProbeNote(status: string | null): string | null {
   return null;
 }
 
-export const AUTO_REFRESH_MS = 5 * 60_000;
-
-/** Solo Halo programa el sondeo; Ajustes reutiliza exactamente el mismo estado y acción. */
-export function useClaudeQuota(poll = false) {
+/**
+ * Estado compartido de la cuota de Claude. Las lecturas las programa `state/quotaAuto.ts` (inicio,
+ * fin de turno, foco y sondeo visible); `clock` solo mantiene al día el envejecimiento de la lectura.
+ */
+export function useClaudeQuota(clock = false) {
   const stored = useStore((s) => s.settings['quota.claude']) as Record<string, ClaudeSnapshot> | undefined;
   const active = useStore((s) => (s.settings['accounts.active.claude'] as string | null) || null);
-  const ready = useStore((s) => s.ready);
   const switching = useStore((s) => !!s.accountChanges.claude);
   const query = useQuota((s) => s.claude);
   const refresh = useQuota((s) => s.refreshClaude);
   const [now, setNow] = useState(Date.now);
   useEffect(() => {
-    if (!poll || !ready || switching) return;
-    // Lectura automática independiente de los turnos (sin mensajes de chat): al abrir, al cambiar de cuenta
-    // y cada AUTO_REFRESH_MS. El backend aplica backoff si falla y la omite mientras haya turnos activos.
-    void useQuota.getState().refreshClaude(false);
-    const clock = window.setInterval(() => setNow(Date.now()), 60_000);
-    const auto = window.setInterval(() => void useQuota.getState().refreshClaude(false), AUTO_REFRESH_MS);
-    return () => { window.clearInterval(clock); window.clearInterval(auto); };
-  }, [poll, ready, active, switching]);
+    if (!clock) return;
+    const timer = window.setInterval(() => setNow(Date.now()), 60_000);
+    return () => window.clearInterval(timer);
+  }, [clock]);
   const snapshot = switching ? undefined : stored?.[active ?? 'default'];
   const status = query.accountId === active ? query.status : null;
   const windows = claudeWindows(snapshot);

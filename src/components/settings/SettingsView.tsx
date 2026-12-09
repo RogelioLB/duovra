@@ -1,7 +1,10 @@
 import { AnimatePresence, motion } from 'motion/react';
 import {
   Activity,
+  AppWindow,
   Bot,
+  BrainCircuit,
+  ChartNoAxesCombined,
   Check,
   ChevronRight,
   Copy,
@@ -10,13 +13,16 @@ import {
   ExternalLink,
   BookMarked,
   FolderOpen,
+  Gauge,
+  Keyboard,
   MessagesSquare,
-  Palette,
+  Plug,
   Plus,
   RefreshCw,
   RotateCcw,
+  ShieldCheck,
+  SlidersHorizontal,
   Trash2,
-  Workflow,
   X,
 } from 'lucide-react';
 import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type ReactNode } from 'react';
@@ -54,17 +60,28 @@ import { QuotaCard } from '../quota/QuotaCard';
 import { restoreConfirmBody } from '../../lib/backups';
 import { useClaudeQuota } from '../../hooks/useClaudeQuota';
 import { useTelemetryStatus, telemetryStateLabel } from '../../lib/telemetry';
+import { forceQuotaRefresh } from '../../state/quotaAuto';
+import { actions, paletteShortcut } from '../../lib/actions';
 import { TelemetryPrivacyCard } from './TelemetryPrivacy';
 
 const REPO = 'https://github.com/yagues1/duovra';
 
 // Getters: las etiquetas se traducen al leerlas, así cambian de idioma sin reiniciar.
 // 1.0.20: cuatro secciones, sin grupos intermedios.
-const SECTIONS: { id: SettingsSection; label: string; group: string; icon: (size: number) => ReactNode }[] = [
-  { id: 'general', get label() { return tr('General y apariencia'); }, group: '', icon: (n) => <Palette size={n} /> },
-  { id: 'providers', get label() { return tr('Proveedores, agentes y modelos'); }, group: '', icon: (n) => <Bot size={n} /> },
-  { id: 'workflow', get label() { return tr('Flujo de trabajo y Nexo'); }, group: '', icon: (n) => <Workflow size={n} /> },
-  { id: 'data', get label() { return tr('Datos, privacidad y diagnóstico'); }, group: '', icon: (n) => <Database size={n} /> },
+/**
+ * Índice de Ajustes (1.0.21): nueve bloques cortos agrupados. La columna izquierda es la navegación
+ * rápida: un clic (o ↑/↓, Inicio/Fin) salta directamente a cualquier bloque.
+ */
+const SECTIONS: { id: SettingsSection; label: string; hint: string; group: string; icon: (size: number) => ReactNode }[] = [
+  { id: 'general', get label() { return tr('General e interfaz'); }, get hint() { return tr('Idioma, aspecto, fondo y cómo se abre Duovra.'); }, get group() { return tr('General'); }, icon: (n) => <SlidersHorizontal size={n} /> },
+  { id: 'providers', get label() { return tr('Proveedores y conexiones'); }, get hint() { return tr('CLIs instaladas y cuentas de cada proveedor. Duovra no guarda ni reutiliza credenciales.'); }, get group() { return tr('Agentes'); }, icon: (n) => <Plug size={n} /> },
+  { id: 'models', get label() { return tr('Modelos y contexto'); }, get hint() { return tr('Modelo y razonamiento predeterminados, contexto compartido y catálogo de modelos.'); }, get group() { return tr('Agentes'); }, icon: (n) => <BrainCircuit size={n} /> },
+  { id: 'agents', get label() { return tr('Agentes y sesiones'); }, get hint() { return tr('Agente de las conversaciones nuevas, escritura, avisos y worktrees.'); }, get group() { return tr('Agentes'); }, icon: (n) => <Bot size={n} /> },
+  { id: 'permissions', get label() { return tr('Herramientas y permisos'); }, get hint() { return tr('Qué puede ejecutar cada agente y qué funciones admite.'); }, get group() { return tr('Agentes'); }, icon: (n) => <ShieldCheck size={n} /> },
+  { id: 'preview', get label() { return tr('Live Preview y navegador'); }, get hint() { return tr('Dónde se abren los enlaces web de las conversaciones.'); }, get group() { return tr('Espacio de trabajo'); }, icon: (n) => <AppWindow size={n} /> },
+  { id: 'usage', get label() { return tr('Costes y cuotas'); }, get hint() { return tr('Cuota restante de cada proveedor, actualizada automáticamente.'); }, get group() { return tr('Espacio de trabajo'); }, icon: (n) => <Gauge size={n} /> },
+  { id: 'shortcuts', get label() { return tr('Atajos de teclado'); }, get hint() { return tr('Combinaciones disponibles en Duovra.'); }, get group() { return tr('Espacio de trabajo'); }, icon: (n) => <Keyboard size={n} /> },
+  { id: 'data', get label() { return tr('Privacidad, datos y sistema'); }, get hint() { return tr('Actualizaciones, datos locales, copias de seguridad, privacidad y diagnóstico.'); }, get group() { return tr('Sistema'); }, icon: (n) => <Database size={n} /> },
 ];
 
 const FOCUSABLE = 'button:not(:disabled), [href], input:not(:disabled):not([type="hidden"]), select:not(:disabled), textarea:not(:disabled), summary, [tabindex]:not([tabindex="-1"])';
@@ -290,7 +307,12 @@ function SettingsFrame({ open, intensity }: { open: boolean; intensity: Intensit
                 <ErrorBoundary area={visibleSections.find((x) => x.id === activeSection)?.label ?? tr('esta sección')} resetKey={activeSection} compact>
                   {activeSection === 'general' && <General effectiveIntensity={intensity} onPeek={showPreview} />}
                   {activeSection === 'providers' && <Providers />}
-                  {activeSection === 'workflow' && <WorkflowSection />}
+                  {activeSection === 'models' && <ModelsSection />}
+                  {activeSection === 'agents' && <AgentsSection />}
+                  {activeSection === 'permissions' && <PermissionsSection />}
+                  {activeSection === 'preview' && <PreviewSection />}
+                  {activeSection === 'usage' && <UsageSection />}
+                  {activeSection === 'shortcuts' && <ShortcutsSection />}
                   {activeSection === 'data' && <DataSection />}
                 </ErrorBoundary>
               </motion.div>
@@ -373,28 +395,19 @@ function useSetting<T>(key: string, fallback: T): [T, (v: T) => void] {
 
 /** Vista previa sin escribir en disco: actualiza el estado en memoria mientras se arrastra. */
 
-function Header({ title, text }: { title: string; text?: string }) {
-  const icon = SECTIONS.find((s) => s.label === title)?.icon(20);
+/** Cabecera de cada bloque: icono, título y resumen tomados del índice. */
+function Header({ id }: { id: SettingsSection }) {
+  const section = SECTIONS.find((s) => s.id === id)!;
   return (
     <div className="settings-section-head">
-      {icon && <span className="settings-section-icon" aria-hidden>{icon}</span>}
+      <span className="settings-section-icon" aria-hidden>{section.icon(20)}</span>
       <div className="min-w-0">
-        <h2>{title}</h2>
-        {text && <p>{text}</p>}
+        <h2>{section.label}</h2>
+        <p>{section.hint}</p>
       </div>
     </div>
   );
 }
-
-// ---------- General ----------
-
-const shortcuts = (): [string, string][] => [
-  [tr('Nueva conversación'), 'Ctrl+N'],
-  [tr('Abrir Ajustes'), 'Ctrl+,'],
-  [tr('Abrir estadísticas'), 'Ctrl+Shift+E'],
-  [tr('Mostrar u ocultar la barra lateral'), 'Ctrl+B'],
-  [tr('Cerrar panel o capa'), 'Esc'],
-];
 
 /** Bloque plegable con aspecto de tarjeta: ajustes avanzados que no hace falta ver siempre. */
 function Fold({ title, hint, children }: { title: string; hint?: string; children: ReactNode }) {
@@ -449,19 +462,9 @@ function Providers() {
   const detection = useStore((s) => s.detection);
   const refresh = useStore((s) => s.refreshDetection);
   const [busy, setBusy] = useState(false);
-  const [summaries, setSummaries] = useSetting('claude.thinkingSummaries', true);
-  const [agent, setAgent] = useSetting<AgentId>('defaults.agent', 'codex');
   return (
     <>
-      <Header title={tr('Proveedores, agentes y modelos')} text={tr('Duovra usa las CLIs oficiales instaladas en este equipo, con su propia configuración. No guarda ni reutiliza credenciales. Cada conversación recuerda su propio agente, modelo y razonamiento.')} />
-      <Card title={tr('Conversaciones nuevas')}>
-        <Field label={tr('Agente predeterminado')} hint={tr('Siempre puedes cambiarlo en el cuadro de escritura, mensaje a mensaje.')}>
-          <Segmented id="def-agent" value={agent} onChange={setAgent} options={RUNNABLE_IDS.map((value) => ({ value, label: PROVIDERS[value].name }))} />
-        </Field>
-        <DefaultModel agent="claude" />
-        <DefaultModel agent="codex" />
-        <DefaultModel agent="google" />
-      </Card>
+      <Header id="providers" />
       <Card
         title={tr('Instalaciones detectadas')}
         actions={
@@ -477,18 +480,34 @@ function Providers() {
           );
         })}
       </Card>
-      <ErrorBoundary area={tr('Capacidades de los agentes')} compact>
-        <AgentCapabilities />
-      </ErrorBoundary>
-      <p className="settings-subhead">{tr('Cuentas y uso')}</p>
+      <p className="settings-subhead">{tr('Cuentas')}</p>
       <AccountCard agent="claude" />
       <AccountCard agent="codex" />
       <GoogleAccountCard />
+    </>
+  );
+}
+
+// ---------- Modelos y contexto ----------
+
+function ModelsSection() {
+  const [summaries, setSummaries] = useSetting('claude.thinkingSummaries', true);
+  return (
+    <>
+      <Header id="models" />
+      <Card title={tr('Modelos predeterminados')}>
+        <DefaultModel agent="claude" />
+        <DefaultModel agent="codex" />
+        <DefaultModel agent="google" />
+      </Card>
       <Card title="Claude Code">
         <Field label={tr('Resúmenes de razonamiento')} hint={tr('Pide a Claude Code los resúmenes de pensamiento oficiales (showThinkingSummaries) solo en las sesiones que abre Duovra. Algunos modelos no los entregan; si no llegan, no se muestra nada.')}>
           <Switch label={tr('Resúmenes de razonamiento')} checked={summaries} onChange={setSummaries} />
         </Field>
       </Card>
+      <ErrorBoundary area={tr('Contexto y memoria')} compact>
+        <ContextSettings header={<p className="settings-subhead">{tr('Contexto y memoria')}</p>} />
+      </ErrorBoundary>
       <Fold title={tr('Avanzado · Catálogo de modelos')} hint={tr('Todos los modelos que informa cada agente para la cuenta activa.')}>
         <p className="mb-1 mt-1 text-[12.5px] faint">{tr('Que un modelo aparezca aquí no garantiza que tu plan pueda usarlo: si el proveedor lo rechaza, verás el error en la conversación.')}</p>
         {RUNNABLE_IDS.map((a) => (
@@ -501,6 +520,20 @@ function Providers() {
   );
 }
 
+// ---------- Herramientas y permisos ----------
+
+function PermissionsSection() {
+  return (
+    <>
+      <Header id="permissions" />
+      <PermissionCards />
+      <ErrorBoundary area={tr('Capacidades de los agentes')} compact>
+        <AgentCapabilities />
+      </ErrorBoundary>
+    </>
+  );
+}
+
 /** Permisos de ejecución de herramientas y terminal de cada agente (Flujo de trabajo). */
 function PermissionCards() {
   const [approval, setApproval] = useSetting('codex.approvalPolicy', 'on-request');
@@ -509,7 +542,6 @@ function PermissionCards() {
   const [googlePerm, setGooglePerm] = useSetting('google.permissionMode', 'acceptEdits');
   return (
     <>
-      <p className="settings-subhead">{tr('Permisos de herramientas y terminal')}</p>
       <Card title="Codex">
         <Field label={tr('Aprobaciones')} hint={tr('Cuándo pide Codex permiso antes de ejecutar comandos o salir del sandbox.')}>
           <Select label={tr('Política de aprobación')} value={approval} onChange={setApproval} options={[
@@ -771,7 +803,6 @@ function AccountCard({ agent }: { agent: AgentId }) {
         </div>
       </div>
       <AccountStatus agent={agent} status={status} />
-      {agent === 'claude' ? <ClaudeQuota /> : <CodexQuota />}
       <details className="account-management">
         <summary>{tr('Cambiar o gestionar cuentas')}</summary>
         <div className="mt-1 flex flex-col gap-1 pb-2">
@@ -837,7 +868,6 @@ function GoogleAccountCard() {
           <span>{tr('Inicia sesión ejecutando «agy» en una terminal.')}</span>
         </div>
       </div>
-      <GoogleQuota />
     </Card>
   );
 }
@@ -870,7 +900,7 @@ function CodexQuota() {
   const summary = summarize(windows, { now: Date.now(), loading: switching || quota.loading, error: quota.accountId === active && !!quota.error });
   return (
     <div className="settings-provider-quota">
-      <QuotaCard agent="codex" summary={summary} refreshing={quota.loading} refreshDisabled={switching} onRefresh={() => void refresh(active)}
+      <QuotaCard agent="codex" summary={summary} refreshing={quota.loading} refreshDisabled={switching} onRefresh={() => void forceQuotaRefresh('codex')}
         error={quota.accountId === active ? quota.error : null}
         note={!windows.length && data ? tr('Codex no informa ventanas de uso para esta cuenta.') : null}>
         {plan.credits && <p className="halo-note">
@@ -883,11 +913,11 @@ function CodexQuota() {
 
 /** Última instantánea oficial de la cuenta activa; se actualiza sola y a demanda, sin enviar mensajes. */
 function ClaudeQuota() {
-  const { snapshot, stored, active: activeId, windows, summary, refresh, loading, note } = useClaudeQuota();
+  const { snapshot, stored, active: activeId, windows, summary, loading, note } = useClaudeQuota();
   const others = Object.entries(stored ?? {}).filter(([key]) => key !== (activeId ?? 'default'));
   return (
     <div className="settings-provider-quota">
-      <QuotaCard agent="claude" summary={summary} refreshing={loading} onRefresh={() => void refresh(true)} note={note}>
+      <QuotaCard agent="claude" summary={summary} refreshing={loading} onRefresh={() => void forceQuotaRefresh('claude')} note={note}>
         {!snapshot && <p className="halo-note">
           {tr('Claude Code comunica el uso de la suscripción al terminar cada respuesta. Aparecerá aquí después del primer turno con esta cuenta. Con una API key o un proveedor en la nube puede no comunicarse.')}
         </p>}
@@ -1026,15 +1056,14 @@ function Appearance({ effectiveIntensity, onPeek }: { effectiveIntensity: Intens
   );
 }
 
-// ---------- General y apariencia ----------
+// ---------- General e interfaz ----------
 
 function General({ effectiveIntensity, onPeek }: { effectiveIntensity: Intensity; onPeek: () => void }) {
   return (
     <>
-      <Header title={tr('General y apariencia')} text={tr('Idioma, aspecto, cómo se abre Duovra y sus actualizaciones.')} />
-      <Appearance effectiveIntensity={effectiveIntensity} onPeek={onPeek} />
+      <Header id="general" />
       <StartupCard />
-      <Updates />
+      <Appearance effectiveIntensity={effectiveIntensity} onPeek={onPeek} />
     </>
   );
 }
@@ -1062,15 +1091,20 @@ function StartupCard() {
 /** Clave de la preferencia de enlaces: un clic normal en un enlace web lo abre en Workbench. */
 export const LINKS_IN_WORKBENCH_KEY = 'links.openInWorkbench';
 
-function WorkflowSection() {
+function AgentsSection() {
+  const [agent, setAgent] = useSetting<AgentId>('defaults.agent', 'codex');
   const [enterSends, setEnterSends] = useSetting('composer.enterToSend', true);
   const [chatWidth, setChatWidth] = useSetting<'narrow' | 'normal' | 'wide'>('ui.chatWidth', 'normal');
   const [codeScale, setCodeScale] = useSetting('ui.codeScale', 1);
   const [worktreeDir, setWorktreeDir] = useSetting<string>('worktrees.location', '');
-  const [linksInWorkbench, setLinksInWorkbench] = useSetting(LINKS_IN_WORKBENCH_KEY, true);
   return (
     <>
-      <Header title={tr('Flujo de trabajo y Nexo')} text={tr('Cómo escribes, qué pueden ejecutar los agentes, cómo se comparte el contexto y dónde se abren los enlaces.')} />
+      <Header id="agents" />
+      <Card title={tr('Conversaciones nuevas')}>
+        <Field label={tr('Agente predeterminado')} hint={tr('Siempre puedes cambiarlo en el cuadro de escritura, mensaje a mensaje.')}>
+          <Segmented id="def-agent" value={agent} onChange={setAgent} options={RUNNABLE_IDS.map((value) => ({ value, label: PROVIDERS[value].name }))} />
+        </Field>
+      </Card>
       <Card title={tr('Escritura y lectura')}>
         <Field label={tr('Enviar mensajes con')} hint={enterSends ? tr('Enter envía y Mayús+Enter añade una línea.') : tr('Ctrl+Enter envía y Enter añade una línea.')}>
           <Segmented id="enter-send" value={enterSends ? 'enter' : 'ctrl'} onChange={(v) => setEnterSends(v === 'enter')} options={[
@@ -1094,15 +1128,7 @@ function WorkflowSection() {
           ]} />
         </Field>
       </Card>
-      <Card title={tr('Workbench')}>
-        <Field label={tr('Abrir enlaces en Workbench')} hint={tr('Un clic en un enlace web lo abre en la vista previa de Workbench. Ctrl+clic, el clic central y las páginas de inicio de sesión se abren siempre en el navegador.')}>
-          <Switch label={tr('Abrir enlaces en Workbench')} checked={linksInWorkbench !== false} onChange={setLinksInWorkbench} />
-        </Field>
-      </Card>
-      <PermissionCards />
-      <ErrorBoundary area={tr('Contexto y memoria')} compact>
-        <ContextSettings header={<p className="settings-subhead">{tr('Contexto y memoria')}</p>} />
-      </ErrorBoundary>
+      <TaskNotices />
       <Card title="Worktrees">
         <Field label={tr('Ubicación de los worktrees')} hint={worktreeDir
           ? tr('Los nuevos worktrees se crean en {dir} › <repositorio> › <nombre>. Siempre puedes cambiarla al crear uno.', { dir: worktreeDir })
@@ -1116,27 +1142,85 @@ function WorkflowSection() {
           </div>
         </Field>
       </Card>
-      <Fold title={tr('Atajos de teclado')}>
-        <div className="kbd-list">
-          {[...shortcuts(), [tr('Enviar mensaje'), enterSends ? 'Enter' : 'Ctrl+Enter'], [tr('Nueva línea'), enterSends ? tr('Mayús+Enter') : 'Enter']].map(([label, keys]) => (
-            <div key={label}><span>{label}</span><span className="kbd">{keys}</span></div>
-          ))}
-        </div>
-      </Fold>
     </>
   );
 }
 
-// ---------- Notificaciones y actualizaciones ----------
+// ---------- Live Preview y navegador ----------
 
-function Updates() {
+function PreviewSection() {
+  const [linksInWorkbench, setLinksInWorkbench] = useSetting(LINKS_IN_WORKBENCH_KEY, true);
+  return (
+    <>
+      <Header id="preview" />
+      <Card title={tr('Enlaces')}>
+        <Field label={tr('Abrir enlaces en Workbench')} hint={tr('Un clic en un enlace web lo abre en la vista previa de Workbench. Ctrl+clic, el clic central y las páginas de inicio de sesión se abren siempre en el navegador.')}>
+          <Switch label={tr('Abrir enlaces en Workbench')} checked={linksInWorkbench !== false} onChange={setLinksInWorkbench} />
+        </Field>
+      </Card>
+    </>
+  );
+}
+
+// ---------- Costes y cuotas ----------
+
+function UsageSection() {
+  const setView = useStore((s) => s.setView);
+  return (
+    <>
+      <Header id="usage" />
+      <Card title={tr('Cuota restante')}>
+        <p className="settings-card-sub mt-1 text-[12.5px] faint">{tr('Se actualiza sola al terminar cada turno, al volver a Duovra y cada 45 s mientras la ventana está activa. Si una consulta falla se conserva el último valor válido.')}</p>
+        <ClaudeQuota />
+        <CodexQuota />
+        <GoogleQuota />
+      </Card>
+      <Card title={tr('Coste de uso')}>
+        <Field label={tr('Estadísticas')} hint={tr('Coste real con caché por proveedor, modelo y proyecto, con su evolución diaria.')}>
+          <button className="btn" onClick={() => setView('stats')}><ChartNoAxesCombined size={13} aria-hidden /> {tr('Abrir estadísticas')}</button>
+        </Field>
+      </Card>
+    </>
+  );
+}
+
+// ---------- Atajos de teclado ----------
+
+function ShortcutsSection() {
+  const enterSends = useStore((s) => s.settings['composer.enterToSend'] !== false);
+  const rows: [string, string][] = [
+    ...actions.filter((a) => a.shortcut).map((a): [string, string] => [a.id === 'nav' ? tr('Mostrar u ocultar la barra lateral') : a.label, a.shortcut!.label]),
+    [tr('Paleta de comandos'), paletteShortcut.label],
+    [tr('Cerrar panel o capa'), 'Esc'],
+  ];
+  return (
+    <>
+      <Header id="shortcuts" />
+      <Card title={tr('Navegación')}>
+        <div className="kbd-list">
+          {rows.map(([label, keys]) => <div key={label}><span>{label}</span><span className="kbd">{keys}</span></div>)}
+        </div>
+      </Card>
+      <Card title={tr('Cuadro de escritura')}>
+        <div className="kbd-list">
+          {([[tr('Enviar mensaje'), enterSends ? 'Enter' : 'Ctrl+Enter'], [tr('Nueva línea'), enterSends ? tr('Mayús+Enter') : 'Enter']] as [string, string][]).map(([label, keys]) => (
+            <div key={label}><span>{label}</span><span className="kbd">{keys}</span></div>
+          ))}
+        </div>
+        <p className="settings-card-sub mt-2 text-[12.5px] faint">{tr('Cambia la tecla de envío en Agentes y sesiones › Escritura y lectura.')}</p>
+      </Card>
+    </>
+  );
+}
+
+// ---------- Avisos de tareas ----------
+
+function TaskNotices() {
   const [toast, setToast] = useSetting('notify.taskToast', true);
   const [attention, setAttention] = useSetting('notify.taskAttention', true);
   const [native, setNative] = useSetting('notify.native', true);
   return (
     <>
-      <p className="settings-subhead">{tr('Actualizaciones y avisos')}</p>
-      <UpdateSettings />
       <Card title={tr('Avisos de tareas')}>
         <Field label={tr('Aviso al terminar una tarea')} hint={tr('Mensaje dentro de Duovra cuando un agente termina en una conversación que no estás viendo.')}>
           <Switch label={tr('Aviso al terminar una tarea')} checked={toast} onChange={setToast} />
@@ -1152,7 +1236,7 @@ function Updates() {
   );
 }
 
-// ---------- Datos y diagnóstico ----------
+// ---------- Privacidad, datos y sistema ----------
 
 function DataFeature({ icon, title, status, action, children }: { icon: ReactNode; title: string; status: string; action: string; children: ReactNode }) {
   const [open, setOpen] = useState(false);
@@ -1197,7 +1281,8 @@ function DataSection() {
   };
   return (
     <>
-      <Header title={tr('Datos, privacidad y diagnóstico')} text={tr('Dónde guarda Duovra tus datos y la información técnica útil para resolver problemas. El diagnóstico de esta pantalla no se envía automáticamente.')} />
+      <Header id="data" />
+      <UpdateSettings />
       <Card title={tr('Datos y privacidad')}>
         <DataFeature icon={<Activity size={17} aria-hidden />} title={tr('Estadísticas de uso')} status={telemetryStateLabel(telemetry)} action={tr('Configurar')}><TelemetryPrivacyCard /></DataFeature>
         <DataFeature icon={<Database size={17} aria-hidden />} title={tr('Copias de seguridad')} status={tr('Almacenamiento local')} action={tr('Gestionar')}><BackupCard /></DataFeature>

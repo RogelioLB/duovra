@@ -117,7 +117,7 @@ pub fn model_arg(model: &str, effort: Option<&str>) -> String {
 
 pub async fn cli_info_for(studio: &Arc<Studio>) -> Result<Value> {
     let exe = studio.executable("google")?;
-    let text = run_short(&exe, &["models"], 30).await?;
+    let text = run_short(&exe, &["models"], Duration::from_secs(30)).await?;
     let models = parse_models(&text);
     if models.is_empty() {
         return Err(anyhow!("Antigravity CLI no devolvió modelos. Revisa el inicio de sesión de Google."));
@@ -126,10 +126,10 @@ pub async fn cli_info_for(studio: &Arc<Studio>) -> Result<Value> {
     Ok(json!({ "source": "Antigravity CLI · agy models", "models": models, "version": version }))
 }
 
-async fn run_short(exe: &Path, args: &[&str], timeout: u64) -> Result<String> {
+async fn run_short(exe: &Path, args: &[&str], timeout: Duration) -> Result<String> {
     let mut cmd = hidden_command(exe);
     cmd.args(args).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null()).kill_on_drop(true);
-    let out = tokio::time::timeout(Duration::from_secs(timeout), crate::process_tree::output(&mut cmd)).await
+    let out = tokio::time::timeout(timeout, crate::process_tree::output(&mut cmd)).await
         .map_err(|_| anyhow!("agy {} no respondió", args.join(" ")))??;
     if !out.status.success() {
         return Err(anyhow!("agy {} terminó con error", args.join(" ")));
@@ -833,9 +833,22 @@ pub fn normalize_usage(raw: &Value, now_ms: i64) -> Option<Value> {
     (!out.is_empty()).then(|| json!({ "groups": out, "receivedAt": now_ms }))
 }
 
+/// Lectura automática: si la última es de hace menos de `QUOTA_FRESH_MS` se devuelve sin lanzar `agy`.
+/// La manual (clic del usuario) siempre consulta.
+pub async fn quota_refresh(studio: &Arc<Studio>, manual: bool) -> Result<Value> {
+    if !manual {
+        if let Some(cached) = studio.db.get_setting("quota.google") {
+            if super::quota_reading_is_recent(cached["receivedAt"].as_i64(), crate::util::now_ms()) {
+                return Ok(cached);
+            }
+        }
+    }
+    quota(studio).await
+}
+
 pub async fn quota(studio: &Arc<Studio>) -> Result<Value> {
     let exe = studio.executable("google")?;
-    let text = run_short(&exe, &["usage", "--json"], super::QUOTA_TIMEOUT.as_secs()).await?;
+    let text = run_short(&exe, &["usage", "--json"], super::QUOTA_TIMEOUT).await?;
     let raw: Value = text.lines().rev().find_map(|l| serde_json::from_str(l).ok())
         .ok_or_else(|| anyhow!("Antigravity CLI no devolvió una lectura de cuota válida."))?;
     if raw["status"] != "SUCCESS" {

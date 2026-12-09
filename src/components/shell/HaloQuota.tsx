@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { useStore, accountSelectionPending } from '../../state/store';
 import { useClaudeQuota as useSharedClaudeQuota } from '../../hooks/useClaudeQuota';
 import { useQuota } from '../../state/quota';
+import { forceQuotaRefresh, quotaUpdatedAt, startQuotaAutoRefresh } from '../../state/quotaAuto';
 import { codexWindows, googleWindows, summarize, quotaTone, windowLabel, formatQuotaPercent, type QuotaSummary, type QuotaWindowView } from '../../lib/quota';
 import type { AgentId } from '../../lib/types';
 import { PROVIDERS } from '../../lib/providers';
@@ -19,6 +20,12 @@ import { tr, useLocale, useTr } from '../../i18n';
  */
 export function QuotaOrbs() {
   useTr();
+  const ready = useStore((s) => s.ready);
+  // Planificador único de cuotas (1.0.21): va primero para hidratar la caché antes que las lecturas.
+  useEffect(() => {
+    if (!ready) return;
+    return startQuotaAutoRefresh();
+  }, [ready]);
   const claude = useClaudeQuota();
   const codex = useCodexQuota();
   const google = useGoogleQuota();
@@ -49,7 +56,7 @@ interface Detail {
 function useClaudeQuota(): Detail {
   const q = useSharedClaudeQuota(true);
   return { summary: q.summary, note: q.note,
-    refresh: () => void q.refresh(true), refreshing: q.loading };
+    refresh: () => void forceQuotaRefresh('claude'), refreshing: q.loading };
 }
 
 function useCodexQuota(): Detail {
@@ -75,28 +82,19 @@ function useCodexQuota(): Detail {
       summary: summarize(windows, { loading: switching || (codex.loading && !data), error: currentAccount && !!codex.error, now: Date.now() }),
       error: currentAccount ? codex.error : null,
       note: data && !windows.length ? tr('Codex no informa ventanas de uso para esta cuenta.') : null,
-      refresh: () => { if (!accountSelectionPending('codex')) void refreshCodex(active); },
+      refresh: () => { if (!accountSelectionPending('codex')) void forceQuotaRefresh('codex'); },
       refreshing: codex.loading,
     };
   }, [codex, active, switching, refreshCodex, locale]);
 }
 
-/** Google: hidrata al instante desde caché local y refresca al iniciar si la CLI está instalada. */
+/** Google: hidrata al instante desde caché local; las lecturas las programa `quotaAuto`. */
 export function useGoogleQuota(): Detail {
-  const ready = useStore((s) => s.ready);
-  const installed = useStore((s) => !!s.detection?.find((d) => d.agent === 'google')?.installed);
   const cached = useStore((s) => {
     const raw = s.settings['quota.google'];
     return raw && typeof raw === 'object' ? raw as Record<string, unknown> : null;
   });
   const google = useQuota((s) => s.google);
-  const refreshGoogle = useQuota((s) => s.refreshGoogle);
-  useEffect(() => {
-    if (!ready || !installed) return;
-    const current = useQuota.getState().google;
-    if (current.data || current.loading) return;
-    void refreshGoogle();
-  }, [ready, installed, refreshGoogle]);
   const locale = useLocale();
   return useMemo(() => {
     const data = google.data ?? cached;
@@ -105,11 +103,11 @@ export function useGoogleQuota(): Detail {
       summary: summarize(windows, { loading: google.loading && !data, error: !!google.error, now: Date.now() }),
       error: google.error,
       note: data && !windows.length ? tr('Google no informa ventanas de uso para esta sesión.') : null,
-      refresh: () => void refreshGoogle(true),
+      refresh: () => void forceQuotaRefresh('google'),
       refreshing: google.loading,
     };
   // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [google, cached, refreshGoogle, locale]);
+  }, [google, cached, locale]);
 }
 
 const fmtPct = formatQuotaPercent;
@@ -146,15 +144,38 @@ function windowBlocked(w: QuotaWindowView, summary: QuotaSummary) {
   return w.remaining === 0 || !!summary.weeklyBlocked && w.scope !== 'specific';
 }
 
+/** «hace 12 s», «hace 3 min»…: antigüedad compacta de la última lectura válida. */
+export function quotaAge(at: number | null, now = Date.now()): string {
+  if (at == null) return tr('Sin lectura todavía');
+  const s = Math.max(0, Math.round((now - at) / 1000));
+  if (s < 60) return tr('Actualizado hace {n} s', { n: s });
+  if (s < 3600) return tr('Actualizado hace {n} min', { n: Math.round(s / 60) });
+  return tr('Actualizado hace {n} h', { n: Math.round(s / 3600) });
+}
+
+/** Reloj que solo avanza mientras el orbe está bajo el puntero o con foco (tooltip vivo). */
+function useHoverClock() {
+  const [now, setNow] = useState(Date.now);
+  const [active, setActive] = useState(false);
+  useEffect(() => {
+    if (!active) return;
+    setNow(Date.now());
+    const timer = window.setInterval(() => setNow(Date.now()), 1000);
+    return () => window.clearInterval(timer);
+  }, [active]);
+  return { now, on: () => { setNow(Date.now()); setActive(true); }, off: () => setActive(false) };
+}
+
 function HaloOrb({ agent, summary, detail }: { agent: AgentId; summary: QuotaSummary; detail: Detail }) {
   const ref = useRef<HTMLButtonElement>(null);
   const [open, setOpen] = useState(false);
+  const clock = useHoverClock();
   const point = useMemo(() => (open ? besideDock(ref.current, 'bottom') : undefined), [open]);
   const general = summary.windows.filter((w) => w.scope !== 'specific');
   const weekly = general.find((w) => w.windowDurationMins === 10080);
   const outer = general.find((w) => w !== weekly);
   const inner = weekly ?? general[1];
-  const label = orbLabel(agent, summary);
+  const label = `${orbLabel(agent, summary)} · ${quotaAge(quotaUpdatedAt(agent), clock.now)}`;
   const showData = summary.windows.length > 0;
   const outerExhausted = !!(showData && outer && windowBlocked(outer, summary));
   const innerExhausted = !!(showData && inner && windowBlocked(inner, summary));
@@ -165,7 +186,12 @@ function HaloOrb({ agent, summary, detail }: { agent: AgentId; summary: QuotaSum
     <>
       <button ref={ref} type="button" className="halo-orb" data-agent={agent} data-state={summary.state} data-blocked={summary.weeklyBlocked || undefined}
         data-tone={showData ? summary.tone ?? undefined : undefined} aria-label={label} data-tip={label} data-tip-side="right"
-        aria-haspopup="dialog" aria-expanded={open} data-active={open || undefined} onClick={() => setOpen((o) => !o)}>
+        aria-haspopup="dialog" aria-expanded={open} data-active={open || undefined} onPointerEnter={clock.on} onPointerLeave={clock.off} onFocus={clock.on} onBlur={clock.off}
+        onClick={() => {
+          // El clic es también una lectura forzada: inmediata, sin debounce ni espera al sondeo.
+          if (!open) void forceQuotaRefresh(agent);
+          setOpen((o) => !o);
+        }}>
         <svg viewBox="0 0 56 56" className="halo-svg" aria-hidden focusable="false">
           {agent === 'google' && (
             <defs>

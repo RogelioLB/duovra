@@ -26,10 +26,10 @@ export async function withTimeout<T>(promise: Promise<T>, ms = QUOTA_TIMEOUT_MS,
 }
 
 /**
- * Última lectura de la cuota de Codex compartida por el Dock y Ajustes (1.0.15). Las fuentes son las
- * que Duovra ya usaba: `codex_rate_limits` (account/rateLimits/read) y la notificación
- * `account/rateLimits/updated` que llega durante un turno. Sin sondeo: se lee al iniciar, al cambiar
- * de cuenta, manualmente o durante el seguimiento acotado de una continuación autorizada.
+ * Última lectura de la cuota de Codex compartida por el Dock y Ajustes (1.0.15). Las fuentes son
+ * `codex_rate_limits` (account/rateLimits/read) y la notificación `account/rateLimits/updated` que
+ * llega durante un turno. Desde 1.0.21 el planificador `quotaAuto.ts` decide cuándo se lee
+ * (inicio, fin de turno, foco y sondeo visible); los fallos automáticos conservan la última lectura.
  */
 interface CodexQuota {
   data: Record<string, unknown> | null;
@@ -49,21 +49,27 @@ interface GoogleQuota { data: Record<string, unknown> | null; error: string | nu
 interface QuotaStore {
   codex: CodexQuota;
   google: GoogleQuota;
-  refreshGoogle: (manual?: boolean) => Promise<void>;
+  /** Resuelve `true` si hay una lectura válida (o ya había otra consulta en curso). */
+  refreshGoogle: (manual?: boolean) => Promise<boolean>;
   publishGoogle: (data: unknown) => void;
   claude: { accountId: string | null; loading: boolean; status: string | null; epoch: number };
   /** `manual` (botón) ignora el backoff del backend y muestra el giro; la lectura automática no. */
-  refreshClaude: (manual?: boolean) => Promise<void>;
-  refreshCodex: (accountId: string | null) => Promise<void>;
+  refreshClaude: (manual?: boolean) => Promise<boolean>;
+  /** `silent`: un fallo con datos previos no se muestra como error (se reintenta en segundo plano). */
+  refreshCodex: (accountId: string | null, opts?: { silent?: boolean }) => Promise<boolean>;
+  /** Hidrata la última lectura persistida de Codex (SWR) con su hora real de recepción. */
+  hydrateCodex: (accountId: string | null, data: unknown, receivedAt: number) => void;
   /** Publica una lectura hecha por otra vista (Ajustes) para no repetir la consulta. */
   publishCodex: (accountId: string | null, value: Record<string, unknown> | { error: string }) => void;
   applyCodexEvent: (accountId: string | null, data: unknown) => void;
   resetCodex: (accountId: string | null) => void;
   refreshAll: (manual?: boolean, timeoutMs?: number) => Promise<void>;
-  refreshForAgent: (agent: AgentId, opts?: { manual?: boolean; force?: boolean }) => Promise<void>;
+  refreshForAgent: (agent: AgentId, opts?: { manual?: boolean; force?: boolean }) => Promise<boolean>;
 }
 
 let claudePending: Promise<{ status: string }> | null = null;
+/** Estados del sondeo de Claude que no son un fallo visible: la lectura anterior sigue siendo válida. */
+const CLAUDE_TRANSIENT = new Set(['busy', 'cancelled', 'failed']);
 const MIN_SPIN_MS = 600;
 
 const EMPTY: CodexQuota = {
@@ -73,14 +79,13 @@ const EMPTY: CodexQuota = {
 
 const codexHistory = new Map<string | null, { windows: QuotaWindowView[]; providerAccountId: string | null }>();
 let observation = 0;
-let codexPending: { accountId: string | null; generation: number; promise: Promise<void> } | undefined;
+let codexPending: { accountId: string | null; generation: number; promise: Promise<boolean> } | undefined;
 
 function accountView(accountId: string | null, generation: number): CodexQuota {
   return { ...EMPTY, ...codexHistory.get(accountId), accountId, generation };
 }
 
-function codexReading(current: CodexQuota, data: Record<string, unknown>, official: boolean, observed: number): CodexQuota {
-  const now = Date.now();
+function codexReading(current: CodexQuota, data: Record<string, unknown>, official: boolean, observed: number, now = Date.now()): CodexQuota {
   const identity = typeof data.accountId === 'string' && data.accountId ? data.accountId : null;
   const differentIdentity = !!identity && !!current.providerAccountId && identity !== current.providerAccountId;
   const complete = official && completeCodexReading(data, now);
@@ -98,7 +103,7 @@ function codexReading(current: CodexQuota, data: Record<string, unknown>, offici
   };
 }
 
-let googlePending: Promise<void> | null = null;
+let googlePending: Promise<boolean> | null = null;
 
 export const useQuota = create<QuotaStore>((set, get) => ({
   codex: EMPTY,
@@ -110,7 +115,7 @@ export const useQuota = create<QuotaStore>((set, get) => ({
     const started = Date.now();
     googlePending = (async () => {
       try {
-        const data = await withTimeout(api.googleQuotaRefresh(), QUOTA_TIMEOUT_MS, 'Google quota timeout');
+        const data = await withTimeout(api.googleQuotaRefresh(manual), QUOTA_TIMEOUT_MS, 'Google quota timeout');
         if (manual) await new Promise((resolve) => setTimeout(resolve, Math.max(0, MIN_SPIN_MS - (Date.now() - started))));
         set({ google: { data, error: null, loading: false } });
         if (data && typeof data === 'object') {
@@ -118,8 +123,11 @@ export const useQuota = create<QuotaStore>((set, get) => ({
             useStore.setState((st) => ({ settings: { ...st.settings, 'quota.google': data } }));
           });
         }
+        return true;
       } catch (e) {
-        set((s) => ({ google: { ...s.google, loading: false, error: errorText(e) } }));
+        // Fallo automático con datos previos: se conserva la última lectura sin aviso (reintento silencioso).
+        set((s) => ({ google: { ...s.google, loading: false, error: !manual && s.google.data ? s.google.error : errorText(e) } }));
+        return false;
       } finally {
         googlePending = null;
       }
@@ -134,11 +142,14 @@ export const useQuota = create<QuotaStore>((set, get) => ({
     const { useStore } = await import('./store');
     const accountId = (useStore.getState().settings['accounts.active.claude'] as string | null) || null;
     if (get().claude.loading) {
-      if (get().claude.accountId === accountId) return;
+      if (get().claude.accountId === accountId) return true;
       await claudePending?.catch(() => undefined);
-      if (get().claude.loading && get().claude.accountId === accountId) return;
-      if (((useStore.getState().settings['accounts.active.claude'] as string | null) || null) !== accountId) return;
+      if (get().claude.loading && get().claude.accountId === accountId) return true;
+      if (((useStore.getState().settings['accounts.active.claude'] as string | null) || null) !== accountId) return true;
     }
+    const stored = useStore.getState().settings['quota.claude'] as Record<string, unknown> | undefined;
+    // Con una lectura válida de esta cuenta, un fallo automático no sustituye su estado: se reintenta.
+    const silent = !manual && !!stored?.[accountId ?? 'default'];
     const epoch = get().claude.epoch + 1;
     // La actualización es «in-place»: el estado anterior de la misma cuenta se conserva mientras se consulta,
     // de modo que la tarjeta no cambia de contenido ni de tamaño. Otra cuenta no hereda el estado.
@@ -151,13 +162,19 @@ export const useQuota = create<QuotaStore>((set, get) => ({
       const result = await pending;
       // El giro es visible al menos MIN_SPIN_MS aunque el backend responda al instante (busy, backoff…).
       if (manual) await new Promise((resolve) => setTimeout(resolve, Math.max(0, MIN_SPIN_MS - (Date.now() - started))));
-      if (get().claude.epoch !== epoch || ((useStore.getState().settings['accounts.active.claude'] as string | null) || null) !== accountId) return;
-      set({ claude: { accountId, loading: false, status: result.status, epoch } });
+      if (get().claude.epoch !== epoch || ((useStore.getState().settings['accounts.active.claude'] as string | null) || null) !== accountId) return true;
+      const ok = result.status === 'fresh';
+      const status = !ok && silent && CLAUDE_TRANSIENT.has(result.status) ? previous : result.status;
+      set({ claude: { accountId, loading: false, status, epoch } });
       // Los datos se publican exclusivamente mediante el evento ordenado del backend.
-    } catch { if (get().claude.epoch === epoch) set({ claude: { accountId, loading: false, status: 'failed', epoch } }); }
+      return ok;
+    } catch {
+      if (get().claude.epoch === epoch) set({ claude: { accountId, loading: false, status: silent ? previous : 'failed', epoch } });
+      return false;
+    }
     finally { if (get().claude.epoch === epoch && get().claude.loading) set((s) => ({ claude: { ...s.claude, loading: false } })); }
   },
-  refreshCodex(accountId) {
+  refreshCodex(accountId, opts = {}) {
     const current = get().codex;
     if (codexPending?.accountId === accountId && codexPending.generation === current.generation) return codexPending.promise;
     const generation = current.generation + 1;
@@ -169,15 +186,27 @@ export const useQuota = create<QuotaStore>((set, get) => ({
         if (get().codex.generation === generation) {
           set({ codex: { ...codexReading(get().codex, data, true, observed), loading: false } });
         }
+        return true;
       } catch (e) {
-        if (get().codex.generation === generation) set((s) => ({ codex: { ...s.codex, loading: false, error: errorText(e) } }));
+        if (get().codex.generation === generation) {
+          set((s) => ({ codex: { ...s.codex, loading: false, error: opts.silent && s.codex.windows.length ? s.codex.error : errorText(e) } }));
+        }
+        return false;
       } finally {
         if (codexPending?.promise === promise) codexPending = undefined;
       }
     });
     codexPending = { accountId, generation, promise };
-    set({ codex: { ...(current.accountId === accountId ? current : accountView(accountId, generation)), generation, loading: true, error: null } });
+    const base = current.accountId === accountId ? current : accountView(accountId, generation);
+    set({ codex: { ...base, generation, loading: true, error: opts.silent ? base.error : null } });
     return promise;
+  },
+  hydrateCodex(accountId, data, receivedAt) {
+    const current = get().codex;
+    if (current.accountId !== accountId && current.accountId !== null) return;
+    if (current.windows.length || !data || typeof data !== 'object' || !codexWindows(data).length) return;
+    const base = current.accountId === accountId ? current : accountView(accountId, current.generation);
+    set({ codex: { ...codexReading(base, data as Record<string, unknown>, true, ++observation, receivedAt), loading: current.loading } });
   },
   publishCodex(accountId, value) {
     const current = get().codex;
@@ -233,16 +262,12 @@ export const useQuota = create<QuotaStore>((set, get) => ({
     const force = !!opts.force || manual;
     const now = Date.now();
     const last = lastAutoRefreshAt.get(agent) ?? 0;
-    if (!force && now - last < AUTO_REFRESH_COOLDOWN_MS) return;
+    if (!force && now - last < AUTO_REFRESH_COOLDOWN_MS) return true;
     lastAutoRefreshAt.set(agent, now);
-    if (agent === 'claude') {
-      await get().refreshClaude(manual);
-    } else if (agent === 'google') {
-      await get().refreshGoogle(manual);
-    } else {
-      const { useStore } = await import('./store');
-      const codexAccount = (useStore.getState().settings['accounts.active.codex'] as string | null | undefined) || null;
-      await get().refreshCodex(codexAccount);
-    }
+    if (agent === 'claude') return get().refreshClaude(manual);
+    if (agent === 'google') return get().refreshGoogle(manual);
+    const { useStore } = await import('./store');
+    const codexAccount = (useStore.getState().settings['accounts.active.codex'] as string | null | undefined) || null;
+    return get().refreshCodex(codexAccount, { silent: !manual });
   },
 }));

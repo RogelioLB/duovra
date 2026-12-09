@@ -1012,8 +1012,8 @@ pub async fn tool_artifact_read(studio: S<'_>, id: String, conversation_id: Stri
 
 /// Cuota de Google (`agy usage --json`): solo lectura, sin turnos ni prompts.
 #[tauri::command]
-pub async fn google_quota_refresh(studio: S<'_>) -> Res<Value> {
-    crate::agents::google::quota(studio.inner()).await.map_err(e)
+pub async fn google_quota_refresh(studio: S<'_>, manual: Option<bool>) -> Res<Value> {
+    crate::agents::google::quota_refresh(studio.inner(), manual.unwrap_or(false)).await.map_err(e)
 }
 
 #[tauri::command]

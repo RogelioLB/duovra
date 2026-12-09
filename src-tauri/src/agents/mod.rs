@@ -511,7 +511,17 @@ fn grant_key(scope: &Value, session: &str, tool: &str, input: &Value) -> String 
 }
 
 /// Timeout estricto por proveedor para consultas de cuota en paralelo.
-pub const QUOTA_TIMEOUT: Duration = Duration::from_secs(5);
+/// Límite estricto por proveedor (1.0.21): por debajo del de la interfaz (5 s), de modo que el backend
+/// termina y limpia su propio subproceso antes de que la vista dé la lectura por perdida.
+pub const QUOTA_TIMEOUT: Duration = Duration::from_millis(4500);
+/// Una lectura automática más reciente que esto se reutiliza sin arrancar otro subproceso de la CLI:
+/// el planificador de la interfaz puede pedir varias seguidas (fin de turno + foco + sondeo).
+pub const QUOTA_FRESH_MS: i64 = 10_000;
+
+/// `true` si `received_at` (ms) es una lectura válida de hace menos de `QUOTA_FRESH_MS`.
+pub(crate) fn quota_reading_is_recent(received_at: Option<i64>, now_ms: i64) -> bool {
+    received_at.is_some_and(|at| at <= now_ms && now_ms - at < QUOTA_FRESH_MS)
+}
 
 /// Ejecuta en paralelo hasta tres consultas de cuota acotadas por `timeout`, de modo que
 /// un proveedor lento o colgado nunca bloquee a los demás.
@@ -1995,5 +2005,17 @@ mod tests {
         assert_eq!(c.unwrap()["ok"], "claude");
         assert!(x.is_err(), "el proveedor lento debe expirar por timeout");
         assert_eq!(g.unwrap()["ok"], "google");
+    }
+
+    #[test]
+    fn lectura_de_cuota_reciente_evita_otro_subproceso() {
+        let now = 1_000_000;
+        assert!(quota_reading_is_recent(Some(now - 1), now));
+        assert!(quota_reading_is_recent(Some(now - QUOTA_FRESH_MS + 1), now));
+        assert!(!quota_reading_is_recent(Some(now - QUOTA_FRESH_MS), now));
+        assert!(!quota_reading_is_recent(None, now));
+        // Un reloj que retrocede no convierte una lectura futura en «reciente».
+        assert!(!quota_reading_is_recent(Some(now + 5_000), now));
+        assert!(QUOTA_TIMEOUT < Duration::from_secs(5), "el backend expira antes que la interfaz");
     }
 }
