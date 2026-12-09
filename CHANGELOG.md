@@ -2,6 +2,28 @@
 
 All notable changes to Duovra are documented here. Older entries keep their original language.
 
+## 1.0.22
+
+**Workbench**
+
+### Español
+
+- **Workbench más cómodo.** El panel se redimensiona arrastrando su borde izquierdo y recuerda el ancho. Un botón de la cabecera alterna entre el ancho estándar y la vista amplia (50 %). Las pestañas muestran badges de errores y cambios.
+- **Actividad más clara.** Un resumen compacto muestra duración, operaciones, incidencias y el reparto por tipo. La línea de tiempo se filtra por ediciones, comandos o errores; cada fila indica el archivo o comando real, su duración y su estado, agrupa las lecturas seguidas y se despliega para ver la salida, los parámetros o el fragmento editado.
+- **Archivos con búsqueda.** Búsqueda instantánea, filtro de modificados, iconos por extensión y estado Git (M, U, A). Al pasar el ratón puedes mencionar el archivo en el chat con `@ruta` o copiar su ruta relativa, y el visor integrado muestra números de línea y resaltado.
+- **Cambios con acciones de Git.** Alterna entre el último turno del agente y el estado de Git, con contadores de preparados, sin preparar y sin seguimiento. Prepara, quita del índice o descarta (con confirmación) por archivo o por grupo, y revisa el diff con navegación entre cambios y vista unificada o dividida.
+- **Live Preview más directo.** La barra de direcciones entiende puertos, `localhost`, dominios y archivos `.html`, con historial. Solo se comprueban puertos de hosts locales, por lo que desaparece el falso aviso del puerto 443. Muestra los servidores que escuchan, inicia el servidor dev del proyecto, ofrece tamaños Escritorio, Tablet y Móvil, recarga al terminar las ediciones del agente y envía errores de consola o capturas al chat.
+- **Mascota y permisos sin sobresaltos.** La mascota ya no aparece a la izquierda ni salta desde el centro al abrir un chat. El botón de permisos pierde el punto ámbar y su menú empieza directamente en los permisos del agente.
+
+### English
+
+- **A more comfortable Workbench.** Resize the panel by dragging its left edge; it remembers the width. A header button switches between the standard width and the wide view (50%). Tabs show badges for errors and changes.
+- **Clearer Activity.** A compact summary shows duration, operations, issues and the breakdown by type. The timeline can be filtered by edits, commands or errors; each row shows the actual file or command, its duration and status, groups consecutive reads and expands to show the output, parameters or edited snippet.
+- **Files with search.** Instant search, a modified-files filter, icons by extension and Git status (M, U, A). On hover you can mention the file in the chat with `@path` or copy its relative path, and the built-in viewer shows line numbers and highlighting.
+- **Changes with Git actions.** Switch between the agent's last turn and the Git status, with counters for staged, unstaged and untracked files. Stage, unstage or discard (with confirmation) per file or per group, and review the diff with change navigation and a unified or split view.
+- **More direct Live Preview.** The address bar understands ports, `localhost`, domains and `.html` files, with history. Only local hosts are port-checked, so the false port 443 warning is gone. It lists listening servers, starts the project's dev server, offers Desktop, Tablet and Mobile sizes, reloads when the agent finishes editing and sends console errors or screenshots to the chat.
+- **Steadier mascot and permissions.** The mascot no longer appears on the left or jumps from the center when a chat opens. The permissions button drops its amber dot and its menu now starts directly with the agent's permissions.
+
 ## 1.0.21
 
 **Clarity**
